@@ -1,5 +1,5 @@
 //! M2b · 研究推理链四页：现象与异常 / 问题·假设·方案 / 实验·运行·判定 / 结论·判据·五问。
-//! 遵循 S7 语境隐含建边原则：用户在具体上下文按钮上操作，不暴露 27 种底层关系下拉菜单。
+//! 遵循 S7 语境隐含建边原则：用户在具体上下文按钮上操作，通过上下文建立关系。
 
 use super::{badge, id_pill, warn_box, JumpTarget};
 use crate::history::{Change, Command, Submit};

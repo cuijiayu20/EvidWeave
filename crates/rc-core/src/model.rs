@@ -632,7 +632,7 @@ pub struct GraphNode {
     pub code_ref: Option<CodeRef>,
 }
 
-/// 静态计算图（V5.2 S4：不再内嵌单份 `grad_trace`，动态张量/梯度归属 `Trace`）。
+/// 旧卡片直接引用的计算图；基线快照中的算子图使用 `StaticComputeGraph`。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ComputeGraph {
     pub id: Id,
@@ -942,7 +942,7 @@ pub struct GapDoc {
     pub body: Vec<Block>,
 }
 
-/// 差距（R6）：GapDoc 里一个锚点块，带两侧卡片引用与空间领域卡本地摘录（V5.2 S1）。
+/// 差距：GapDoc 里一个锚点块，带两侧卡片引用与空间领域卡本地摘录（V5.2 S1）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Gap {
     pub id: Id,
