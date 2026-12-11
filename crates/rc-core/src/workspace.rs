@@ -308,6 +308,28 @@ pub fn upgrade_project_v1_to_v2(store: &Store) -> Result<usize, StoreError> {
     Ok(patterns.len())
 }
 
+/// 升级后仍挂在旧卡片上的计算图（设计.md §5）：原件保留，由研究者认领到基线版本的组件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyGraphClaim {
+    pub graph_id: String,
+    pub card_id: String,
+    /// 原文件里还留着旧 `grad_trace`，认领时需另建 Trace。
+    pub has_grad_trace: bool,
+}
+
+pub fn legacy_graph_claims(store: &Store, db: &Db) -> Vec<LegacyGraphClaim> {
+    db.graphs
+        .values()
+        .map(|g| {
+            let has_grad_trace = fs::read(store.entity_path(Kind::ComputeGraph, &g.id))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                .is_some_and(|v| v.get("grad_trace").is_some_and(|t| !t.is_null()));
+            LegacyGraphClaim { graph_id: g.id.clone(), card_id: g.card_id.clone(), has_grad_trace }
+        })
+        .collect()
+}
+
 fn has_local_source(field: &crate::Sourced) -> bool {
     field.source.is_some() || field.candidates.iter().any(has_local_source)
 }
@@ -724,6 +746,34 @@ mod tests {
         assert_eq!(second, 0, "二次升级应幂等返回 0");
         let (again, _) = store.load().unwrap();
         assert_eq!(again.phenomena.len(), phen_count);
+    }
+
+    #[test]
+    fn upgrade_keeps_legacy_card_graphs_byte_for_byte_and_reports_them() {
+        let dir = tmpdir("m2b-upgrade-graph");
+        let (store, db) = Store::init_project(&dir, "旧图项目").unwrap();
+        let mut proj = db.project.clone().unwrap();
+        proj.schema_version = 1;
+        store.save_project(&proj).unwrap();
+        let card_id = db.cards.keys().next().unwrap().clone();
+        let path = store.entity_path(Kind::ComputeGraph, "cg_old");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let raw = serde_json::to_vec_pretty(&serde_json::json!({
+            "id": "cg_old", "card_id": card_id, "nodes": [], "edges": [], "grad_trace": {"loss": 0.5}
+        }))
+        .unwrap();
+        fs::write(&path, &raw).unwrap();
+
+        upgrade_project_v1_to_v2(&store).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), raw);
+        let (upgraded, _) = store.load().unwrap();
+        assert_eq!(
+            legacy_graph_claims(&store, &upgraded),
+            vec![LegacyGraphClaim { graph_id: "cg_old".into(), card_id, has_grad_trace: true }]
+        );
+        assert!(validate::validate(&upgraded)
+            .iter()
+            .any(|i| i.at == "cg_old" && i.message.starts_with("需认领")));
     }
 
     #[test]

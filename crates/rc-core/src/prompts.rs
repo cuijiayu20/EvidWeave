@@ -8,7 +8,7 @@ use std::io::{ErrorKind, Write};
 use crate::SCHEMA_VERSION;
 use std::path::Path;
 
-pub const TEMPLATE_VERSION: &str = "v5.2.1";
+pub const TEMPLATE_VERSION: &str = "v5.2.2";
 
 pub(crate) fn ensure_project_guide(root: &Path) -> Result<(), StoreError> {
     let path = root.join("WORKSPACE.md");
@@ -94,7 +94,7 @@ impl PromptTemplate {
                 "基于平台导出的本周摘要与证据附录润色成组会周报，忠实保留所有实测数值、eval_id、适用范围与反证，不得夸大未在某基线上验证的结论。"
             }
             Self::ComputeGraph => {
-                "从指定代码文件与符号整理静态算子级计算图（ComputeGraph：nodes + edges + code_ref），供挂接到对应基线组件的 static_graph_id。"
+                "从指定代码文件与符号整理静态算子级计算图，以新的结构快照（kind = snapshot）提交：以该版本当前快照为底复制组件与连线，在 graphs 中为组件写 StaticComputeGraph（cg_ 前缀的 id、lineage_id、commit、含 code_ref 的 nodes、edges），并把对应组件的 static_graph_id 指向它；hash 填空字符串，由平台计算。已有快照只读，不要改写；要让版本使用新快照，另提交 parent_id 指向原版本的新版本。旧卡片计算图（compute_graph）不再接受提交。"
             }
         }
     }
@@ -202,7 +202,7 @@ pub fn build_prompt(
           \"template_version\": \"{TEMPLATE_VERSION}\",\n\
           \"context\": {{ \"project_id\": \"{proj_id}\" }},\n\
           \"operations\": [\n\
-            {{ \"op\": \"upsert_entity\", \"kind\": \"card|paper|phenomenon|hypothesis|experiment|run|slice|anomaly|criterion|solution|method_map|trace|compute_graph\", \"entity\": {{ ... }} }},\n\
+            {{ \"op\": \"upsert_entity\", \"kind\": \"card|paper|phenomenon|hypothesis|experiment|run|slice|anomaly|criterion|solution|method_map|trace|snapshot|version\", \"entity\": {{ ... }} }},\n\
             {{ \"op\": \"update_card_fields\", \"card_id\": \"card_...\", \"fields\": {{ \"字段名\": {{ \"value\": \"...\", \"status\": \"unverified\", \"source\": {{ \"material_id\": \"mat_...\", \"snapshot_hash\": \"...\", \"path\": \"...\" }} }} }} }},\n\
             {{ \"op\": \"add_link\", \"link\": {{ \"from\": \"...\", \"role\": \"...\", \"to\": \"...\", \"author\": \"codex\" }} }}\n\
           ]\n\
@@ -234,5 +234,14 @@ mod tests {
         let text = build_prompt(PromptTemplate::PaperCard, &root, &db, &PromptContext::default());
         assert!(text.contains("project.json"));
         assert!(!text.contains("WORKSPACE.md"));
+    }
+
+    #[test]
+    fn compute_graph_prompt_targets_structure_snapshots() {
+        let root = crate::testutil::tmpdir("graph-prompt");
+        let (_, db) = crate::Store::init_project(&root, "示例").unwrap();
+        let text = build_prompt(PromptTemplate::ComputeGraph, &root, &db, &PromptContext::default());
+        assert!(text.contains("kind = snapshot") && text.contains("static_graph_id"));
+        assert!(!text.contains("|compute_graph"));
     }
 }

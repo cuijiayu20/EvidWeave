@@ -121,6 +121,15 @@ fn run(args: &[String]) -> Result<bool, String> {
             let migrated =
                 workspace::upgrade_project_v1_to_v2(&store).map_err(|e| e.to_string())?;
             println!("升级完成：迁移 {migrated} 条旧错误模式为现象");
+            let (db, _) = store.load().map_err(|e| e.to_string())?;
+            let claims = workspace::legacy_graph_claims(&store, &db);
+            if !claims.is_empty() {
+                println!("需认领：{} 张旧卡片计算图保留原件，未归入基线结构快照", claims.len());
+                for c in &claims {
+                    let trace = if c.has_grad_trace { "，含旧 grad_trace" } else { "" };
+                    println!("  {}（卡片 {}{trace}）", c.graph_id, c.card_id);
+                }
+            }
             validate(Path::new(root))
         }
         [cmd, root] if cmd == "import-rc" => {

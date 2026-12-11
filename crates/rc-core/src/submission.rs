@@ -649,6 +649,12 @@ fn validate_submission(sub: &Submission, db: &Db, space_db: Option<&Db>) -> Vec<
                     ));
                     continue;
                 }
+                if *kind == Kind::ComputeGraph {
+                    errs.push(format!(
+                        "op[{idx}] 旧卡片计算图只读，不再接受新建或改写；静态算子图请写入新结构快照的 graphs，并在组件上填 static_graph_id"
+                    ));
+                    continue;
+                }
                 let Some(id) = entity_id_from_value(entity) else {
                     errs.push(format!("op[{idx}] 缺少实体 id"));
                     continue;
@@ -1066,12 +1072,17 @@ fn apply_in_memory(
                     continue;
                 }
                 let id = entity_id_from_value(entity).ok_or_else(|| invalid("缺少实体 ID"))?;
-                if !safe_name(&id) || Kind::of_id(&id) != Some(*kind) || is_human_only_kind(*kind) {
+                if !safe_name(&id) || Kind::of_id(&id) != Some(*kind) || is_human_only_kind(*kind) || *kind == Kind::ComputeGraph {
                     return Err(invalid("实体 ID 或创建权限不正确"));
                 }
-                let merged = merged_entity(db, *kind, &id, entity);
+                let mut merged = merged_entity(db, *kind, &id, entity);
                 if *kind == Kind::Snapshot {
-                    let new: StructureSnapshot = serde_json::from_value(merged.clone())?;
+                    let mut new: StructureSnapshot = serde_json::from_value(merged.clone())?;
+                    // 新快照的 hash 可以留空，由平台按规范内容计算。
+                    if new.hash.is_empty() && !db.snapshots.contains_key(&id) {
+                        new.hash = new.compute_hash();
+                        merged = serde_json::to_value(&new)?;
+                    }
                     if db.snapshots.get(&id).is_some_and(|old| *old != new) {
                         return Err(invalid(format!("历史结构快照 {id} 只读，请创建新快照")));
                     }
@@ -1616,6 +1627,28 @@ mod tests {
             &[OpResolution::Accept, OpResolution::Accept],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn legacy_card_graphs_are_read_only_and_new_snapshots_get_their_hash() {
+        let (store, mut db) = demo("m2a-graph-submit");
+        let graph = json!({"id": "cg_new", "card_id": "card_d1", "nodes": [], "edges": []});
+        let scan = propose(&store, &db, "legacy_graph", vec![upsert(Kind::ComputeGraph, graph)]);
+        assert_eq!(scan.newly_rejected.len(), 1);
+        assert!(scan.newly_rejected[0].1.errors[0].contains("旧卡片计算图只读"));
+        assert!(!store.entity_path(Kind::ComputeGraph, "cg_new").exists());
+
+        let path = store.entity_path(Kind::Snapshot, "snap_a0");
+        let mut snapshot: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        snapshot["id"] = json!("snap_new");
+        snapshot["hash"] = json!("");
+        snapshot["components"][0]["params"]["new_window"] = json!(Sourced::confirmed(2048));
+        let review = propose(&store, &db, "new_snapshot", vec![upsert(Kind::Snapshot, snapshot)])
+            .pending
+            .remove(0);
+        apply_submission(&store, &mut db, &review, &[OpResolution::Accept]).unwrap();
+        let saved = &db.snapshots["snap_new"];
+        assert_eq!(saved.hash, saved.compute_hash());
     }
 
     #[test]
