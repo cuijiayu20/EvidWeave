@@ -176,12 +176,9 @@ impl App {
         }
     }
     fn commands(&self) -> Vec<(String, Action)> {
-        let mut items = vec![
-            ("今日".to_owned(), Action::Page(Page::Today)),
-            ("空间总画布".to_owned(), Action::Page(Page::Board)),
-            ("共享领域与文献".to_owned(), Action::Page(Page::SpaceDomain)),
-            ("收集箱".to_owned(), Action::Page(Page::Inbox)),
-        ];
+        let mut items: Vec<_> = crate::navigation::WORKSPACE_PAGES.iter()
+            .map(|&p| (p.name().to_owned(), Action::Page(p)))
+            .collect();
         for kind in [
             DialogKind::NewProject,
             DialogKind::Register,
@@ -205,22 +202,8 @@ impl App {
             )
         }));
         if let Some((_, db)) = &self.project {
-            for p in [
-                Page::Compare,
-                Page::Domain,
-                Page::Ideal,
-                Page::Metro,
-                Page::MethodMaps,
-                Page::Baselines,
-                Page::Phenomena,
-                Page::Research,
-                Page::Experiments,
-                Page::Claims,
-                Page::RunsCompare,
-                Page::Submissions,
-                Page::Outputs,
-            ] {
-                items.push((p.name().into(), Action::Page(p)));
+            for p in std::iter::once(&Page::Guide).chain(crate::navigation::STEPS).chain(crate::navigation::TOOLS) {
+                items.push((p.name().into(), Action::Page(*p)));
             }
             items.extend(db.method_maps.values().map(|m| {
                 (

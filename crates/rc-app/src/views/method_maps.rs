@@ -661,7 +661,7 @@ impl MethodMapsState {
                                             );
                                         }
                                     });
-                                let target_kinds = ["基线组件 (lin_)", "脚本条件", "代码位置", "服务调用"];
+                                let target_kinds = ["基线版本中的组件", "脚本条件", "代码位置", "服务调用"];
                                 egui::ComboBox::from_id_salt("mm_map_tk")
                                     .selected_text(target_kinds[self.map_target_kind])
                                     .show_ui(ui, |ui| {

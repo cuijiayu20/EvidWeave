@@ -40,6 +40,7 @@ impl OutputsState {
         db: &mut Db,
         space_db: &Db,
         space_store: &Store,
+        clipboard: &mut crate::clipboard::Clipboard,
     ) -> Result<Option<JumpTarget>, String> {
         let mut jump = None;
         let palette = Palette::from_ui(ui);
@@ -57,7 +58,7 @@ impl OutputsState {
             // 左栏：研究决策日志 + 可反查导出结论
             let left = &mut cols[0];
             left.label(
-                theme::text("研究决策日志（Decision · 记录选择、舍弃方案与理由）", theme::TITLE)
+                theme::text("研究决策 · 记录采用和舍弃的方案及理由", theme::TITLE)
                     .strong(),
             );
             left.add_space(6.0);
@@ -87,7 +88,7 @@ impl OutputsState {
                     ui.horizontal(|ui| -> Result<(), String> {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.new_about_id)
-                                .hint_text("关联对象 ID（可选，如 sol_1）")
+                                .hint_text("关联记录的编号（选填）")
                                 .desired_width(180.0),
                         );
                         if ui.small_button("＋ 记录决策").clicked()
@@ -188,10 +189,10 @@ impl OutputsState {
             // 导出结论快速反查入口
             left.add_space(8.0);
             left.separator();
-            left.strong("导出结论的证据反查入口（点选直达人工判定 / eval_id）");
+            left.strong("点选结论，查看相关判定和评测");
             for clm in db.claims.values() {
                 left.horizontal_wrapped(|ui| {
-                    if id_pill(ui, &format!("C{}", clm.seq)).clicked() {
+                    if id_pill(ui, &format!("结论 {}", clm.seq)).clicked() {
                         jump = Some(JumpTarget::Claim(clm.id.clone()));
                     }
                     ui.small(&clm.statement);
@@ -273,18 +274,24 @@ impl OutputsState {
             };
 
             if right.small_button("复制当前导出全文").clicked() {
-                let (project, space) = read_export_inputs(store, space_store)?;
-                if let Some(issue) = rc_core::validate::validate(&project).into_iter().chain(rc_core::validate::validate(&space)).find(|i| i.level == rc_core::Level::Error) {
-                    return Err(issue.to_string());
-                }
-                let copy = match self.tab {
-                    PreviewTab::Weekly => export_weekly_report_md(&project, Some(&space)),
-                    PreviewTab::PaperMd => export_paper_table_md(&project, Some(&space)),
-                    PreviewTab::PaperTex => export_paper_table_latex(&project, Some(&space)),
-                    PreviewTab::Appendix => export_evidence_appendix_md(&project, Some(&space)),
-                };
-                right.ctx().copy_text(copy);
-                self.last_exported = Some("已复制当前导出内容到剪贴板。".into());
+                let project_store = store.clone();
+                let space_store = space_store.clone();
+                let tab = self.tab;
+                clipboard.copy_with(right.ctx(), "导出全文", move || {
+                    let (project, space) = read_export_inputs(&project_store, &space_store)?;
+                    let issues = rc_core::validate::validate(&project)
+                        .into_iter()
+                        .chain(rc_core::validate::validate(&space));
+                    if let Some(issue) = issues.into_iter().find(|i| i.level == rc_core::Level::Error) {
+                        return Err(format!("无法复制导出材料：{issue}"));
+                    }
+                    Ok(match tab {
+                        PreviewTab::Weekly => export_weekly_report_md(&project, Some(&space)),
+                        PreviewTab::PaperMd => export_paper_table_md(&project, Some(&space)),
+                        PreviewTab::PaperTex => export_paper_table_latex(&project, Some(&space)),
+                        PreviewTab::Appendix => export_evidence_appendix_md(&project, Some(&space)),
+                    })
+                });
             }
             right.add_space(4.0);
 

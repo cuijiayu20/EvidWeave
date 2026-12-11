@@ -2,8 +2,29 @@ use super::data;
 use crate::history::Submit;
 use egui::{ComboBox, Context, Id, Modal, ScrollArea, TextEdit, Ui};
 use rc_core::{
-    new_id, Block, BlockKind, Card, Db, EdgeStyle, Kind, Port, PortDir, PortRef, Sourced,
+    new_id, Block, BlockKind, Card, CardRole, Db, EdgeStyle, Kind, ModelKind, Port, PortDir,
+    PortRef, Sourced,
 };
+
+pub(super) fn roles(kind: ModelKind) -> &'static [CardRole] {
+    use CardRole::*;
+    match kind {
+        ModelKind::Domain => &[Route, Direction, Mechanism, Assumption],
+        ModelKind::Ideal => &[Capability, Condition, Constraint],
+    }
+}
+
+pub(crate) fn role_help(role: CardRole) -> &'static str {
+    match role {
+        CardRole::Route => "记录已有方法怎么做。例如，先分段检索，再合并证据。",
+        CardRole::Direction => "概括一类研究要解决的问题。例如，长文本推理。",
+        CardRole::Mechanism => "解释方法为什么起作用。例如，重排能把相关证据移到前面。",
+        CardRole::Assumption => "写出方法成立需要的前提。例如，每个段落都含有足够的上下文。",
+        CardRole::Capability => "写出希望模型做到什么。例如，能把跨段落的证据组合起来回答问题。",
+        CardRole::Condition => "记录在哪些情况下考察能力。例如，证据分散在十个段落中。",
+        CardRole::Constraint => "记录需要遵守的上限或要求。例如，单次回答不超过两秒。",
+    }
+}
 
 fn editor_dialog(ctx: &Context, id: Id, title: &str, contents: impl FnOnce(&mut Ui)) {
     Modal::new(id).show(ctx, |ui| {
@@ -20,12 +41,23 @@ pub(super) struct CardEditor {
     pub draft: Card,
     field_name: String,
     field_value: String,
+    empty_body_id: Option<String>,
 }
 
 impl CardEditor {
-    pub fn new(card: Card) -> Self {
+    pub fn new(mut card: Card) -> Self {
+        let empty_body_id = card.body.is_empty().then(|| {
+            let id = format!("blk_{}", new_id(Kind::Card));
+            card.body.push(Block {
+                id: id.clone(),
+                kind: BlockKind::Paragraph,
+                text: String::new(),
+            });
+            id
+        });
         Self {
             draft: card,
+            empty_body_id,
             field_name: String::new(),
             field_value: String::new(),
         }
@@ -39,26 +71,56 @@ impl CardEditor {
     ) -> Result<bool, String> {
         let mut save = false;
         let mut cancel = false;
+        let creating = !db.cards.contains_key(&self.draft.id);
+        let kind = db
+            .models
+            .get(&self.draft.model_id)
+            .ok_or("找不到卡片所属的画布")?
+            .kind;
         editor_dialog(
             ctx,
             Id::unique(("canvas_card", &self.draft.model_id)),
-            "卡片详情",
+            if creating {
+                "新建卡片"
+            } else {
+                "编辑卡片"
+            },
             |ui| {
-                ui.label("名称");
-                ui.text_edit_singleline(&mut self.draft.title);
-                ui.label("组件类型");
-                let tag = self.draft.component_type.get_or_insert_with(String::new);
-                ui.add(TextEdit::singleline(tag).hint_text("用于跨模型匹配"));
-                ui.separator();
-                ui.label("说明（支持 $...$ 行内公式与 $$...$$ 独立公式）");
+                ui.label("卡片名称（必填）");
+                ui.add(
+                    TextEdit::singleline(&mut self.draft.title)
+                        .hint_text(if kind == ModelKind::Domain {
+                            "例如：分段检索"
+                        } else {
+                            "例如：跨段证据整合"
+                        })
+                        .desired_width(f32::INFINITY),
+                );
+                ui.label("这张卡用来记录什么？");
+                ComboBox::from_id_salt("card_role")
+                    .selected_text(self.draft.role.map(CardRole::label).unwrap_or("普通卡片"))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.draft.role, None, "普通卡片");
+                        for &role in roles(kind) {
+                            ui.selectable_value(&mut self.draft.role, Some(role), role.label());
+                        }
+                    });
+                ui.weak(
+                    self.draft
+                        .role
+                        .map(role_help)
+                        .unwrap_or("随手记录想法，或用来归拢子卡片。"),
+                );
+                ui.label("说明（选填）");
                 for b in &mut self.draft.body {
                     ui.add(
                         TextEdit::multiline(&mut b.text)
+                            .hint_text("用自己的话写一两句；公式可以放在 $…$ 中")
                             .layouter(&mut crate::theme::body_layout)
                             .desired_rows(2)
                             .desired_width(f32::INFINITY),
                     );
-                    if crate::math::contains_math(&b.text) {
+                    if b.kind != BlockKind::Code && crate::math::contains_math(&b.text) {
                         crate::math::show_rich_math_text(ui, &b.text, crate::theme::BODY);
                     }
                 }
@@ -70,64 +132,69 @@ impl CardEditor {
                     });
                 }
                 ui.separator();
-                ui.label("模型字段");
-                for (key, s) in &self.draft.fields {
-                    let val = s
-                        .value
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| s.value.to_string());
-                    if ui
-                        .selectable_label(self.field_name == *key, format!("{key}  ·  {val}"))
-                        .clicked()
-                    {
-                        self.field_name = key.clone();
-                        self.field_value = val;
-                    }
-                }
-                ui.horizontal(|ui| {
-                    ui.add(
-                        TextEdit::singleline(&mut self.field_name)
-                            .hint_text("字段名")
-                            .desired_width(97.),
-                    );
-                    ui.add(
-                        TextEdit::singleline(&mut self.field_value)
-                            .hint_text("文本值")
-                            .desired_width(116.),
-                    );
-                    if ui
-                        .add_enabled(
-                            !self.field_name.trim().is_empty(),
-                            egui::Button::new("写入"),
-                        )
-                        .clicked()
-                    {
-                        self.apply_field();
-                    }
-                });
-                ui.separator();
-                ui.collapsing("输入与输出端口", |ui| {
-                    for p in &mut self.draft.ports {
-                        ui.horizontal(|ui| {
-                            ui.label(if p.dir == PortDir::In {
-                                "输入"
-                            } else {
-                                "输出"
-                            });
-                            ui.text_edit_singleline(&mut p.name);
-                        });
+                ui.collapsing("更多选项：自定义属性与连线端口", |ui| {
+                    ui.label("组件类型（用于匹配两张画布上的同类组件）");
+                    let tag = self.draft.component_type.get_or_insert_with(String::new);
+                    ui.add(TextEdit::singleline(tag).hint_text("例如：检索器"));
+                    ui.label("自定义属性（例如，窗口大小 = 512）");
+                    for (key, s) in &self.draft.fields {
+                        let val = s
+                            .value
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| s.value.to_string());
+                        if ui
+                            .selectable_label(self.field_name == *key, format!("{key}  ·  {val}"))
+                            .clicked()
+                        {
+                            self.field_name = key.clone();
+                            self.field_value = val;
+                        }
                     }
                     ui.horizontal(|ui| {
-                        for (name, dir) in [("输入", PortDir::In), ("输出", PortDir::Out)] {
-                            if ui.small_button(format!("＋ {name}")).clicked() {
-                                self.draft.ports.push(Port {
-                                    id: format!("port_{}", new_id(Kind::Card)),
-                                    name: name.into(),
-                                    dir,
-                                });
-                            }
+                        ui.add(
+                            TextEdit::singleline(&mut self.field_name)
+                                .hint_text("字段名")
+                                .desired_width(97.),
+                        );
+                        ui.add(
+                            TextEdit::singleline(&mut self.field_value)
+                                .hint_text("文本值")
+                                .desired_width(116.),
+                        );
+                        if ui
+                            .add_enabled(
+                                !self.field_name.trim().is_empty(),
+                                egui::Button::new("写入"),
+                            )
+                            .clicked()
+                        {
+                            self.apply_field();
                         }
+                    });
+                    ui.separator();
+                    ui.collapsing("输入与输出端口", |ui| {
+                        for p in &mut self.draft.ports {
+                            ui.horizontal(|ui| {
+                                ui.label(if p.dir == PortDir::In {
+                                    "输入"
+                                } else {
+                                    "输出"
+                                });
+                                ui.text_edit_singleline(&mut p.name);
+                            });
+                        }
+                        ui.horizontal(|ui| {
+                            for (name, dir) in [("输入", PortDir::In), ("输出", PortDir::Out)] {
+                                if ui.small_button(format!("＋ {name}")).clicked() {
+                                    self.draft.ports.push(Port {
+                                        id: format!("port_{}", new_id(Kind::Card)),
+                                        name: name.into(),
+                                        dir,
+                                    });
+                                }
+                            }
+                        });
                     });
                 });
                 ui.separator();
@@ -137,7 +204,11 @@ impl CardEditor {
                             !self.draft.title.trim().is_empty()
                                 && (!self.field_name.trim().is_empty()
                                     || self.field_value.trim().is_empty()),
-                            egui::Button::new("保存卡片"),
+                            egui::Button::new(if creating {
+                                "创建卡片"
+                            } else {
+                                "保存修改"
+                            }),
                         )
                         .clicked();
                     cancel = ui.button("取消").clicked();
@@ -148,6 +219,9 @@ impl CardEditor {
             self.apply_field();
             let mut card = self.draft.clone();
             card.title = card.title.trim().to_owned();
+            card.body.retain(|block| {
+                Some(&block.id) != self.empty_body_id.as_ref() || !block.text.trim().is_empty()
+            });
             card.component_type = card
                 .component_type
                 .and_then(|s| (!s.trim().is_empty()).then(|| s.trim().to_owned()));

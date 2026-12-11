@@ -1,6 +1,9 @@
+mod navigation;
+mod backup;
 mod board;
 mod canvas;
 mod compare;
+mod clipboard;
 mod dialogs;
 mod history;
 #[cfg(target_os = "macos")]
@@ -49,6 +52,8 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
                 result.page = Some(match args.next().as_deref().and_then(|s| s.to_str()) {
                     Some("today") => StartPage::Work(shell::Page::Today),
                     Some("board") => StartPage::Work(shell::Page::Board),
+                    Some("guide") => StartPage::Work(shell::Page::Guide),
+                    Some("backup") => StartPage::Work(shell::Page::Backup),
                     Some("space_domain") => StartPage::Work(shell::Page::SpaceDomain),
                     Some("inbox") => StartPage::Work(shell::Page::Inbox),
                     Some("compare") => StartPage::Work(shell::Page::Compare),
@@ -67,7 +72,7 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
                     Some("splash") => StartPage::Splash,
                     _ => {
                         return Err(
-                            "--page 需要 today|board|space_domain|inbox|compare|domain|ideal|metro|method_maps|baselines|phenomena|research|experiments|claims|runs_compare|submissions|outputs|splash"
+                            "--page 需要 guide|backup|today|board|space_domain|inbox|compare|domain|ideal|metro|method_maps|baselines|phenomena|research|experiments|claims|runs_compare|submissions|outputs|splash"
                                 .into(),
                         )
                     }
@@ -82,7 +87,7 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
             }
             Some("--demo") => result.demo = true,
             Some("-h" | "--help") => {
-                println!("rc-app [--space <目录>] [--demo] [--page board|compare|domain|ideal|splash] [--appearance light|dark] [--screenshot <PNG>]");
+                println!("rc-app [--space <目录>] [--demo] [--page guide|backup|board|compare|domain|ideal|…] [--appearance light|dark] [--screenshot <PNG>]");
                 std::process::exit(0);
             }
             Some(a) if a.starts_with("-psn_") => {}

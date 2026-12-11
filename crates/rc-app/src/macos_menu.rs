@@ -43,6 +43,8 @@ define_class!(
                 9 => MenuCommand::Run(Action::Dialog(DialogKind::Migrate)),
                 10 => MenuCommand::Undo,
                 11 => MenuCommand::Redo,
+                12 => MenuCommand::Run(Action::Page(Page::Guide)),
+                13 => MenuCommand::Run(Action::Page(Page::Backup)),
                 _ => return
             };
             self.ivars().pending.borrow_mut().push(command);
@@ -68,6 +70,7 @@ impl Menu {
                 "文件",
                 &[
                     (5, "打开空间…", "o"),
+                    (13, "备份与恢复…", ""),
                     (6, "新建空间…", ""),
                     (7, "新建项目…", "n"),
                     (8, "关联已有项目…", ""),
@@ -79,10 +82,11 @@ impl Menu {
                 "视图",
                 &[
                     (0, "命令面板…", "k"),
-                    (1, "空间总画布", "1"),
-                    (2, "模型对照", "2"),
-                    (3, "领域模型", "3"),
-                    (4, "理想模型", "4"),
+                    (1, "项目总览", "1"),
+                    (12, "研究导航", ""),
+                    (2, "对照现状与目标", "2"),
+                    (3, "梳理领域知识", "3"),
+                    (4, "定义理想能力", "4"),
                 ][..],
             ),
         ] {

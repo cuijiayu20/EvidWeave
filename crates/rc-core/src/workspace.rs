@@ -308,6 +308,10 @@ pub fn upgrade_project_v1_to_v2(store: &Store) -> Result<usize, StoreError> {
     Ok(patterns.len())
 }
 
+fn has_local_source(field: &crate::Sourced) -> bool {
+    field.source.is_some() || field.candidates.iter().any(has_local_source)
+}
+
 /// 将项目内「项目补充」领域卡无损提升至空间共享领域模型：保持原卡 ID 不变，
 /// 原项目内指向它的跨界边原子上移到空间 `links/links.jsonl`。
 pub fn promote_supplement_card(
@@ -316,48 +320,111 @@ pub fn promote_supplement_card(
     card_id: &str,
 ) -> Result<(), StoreError> {
     require_space(space)?;
-    let (mut sdb, _) = space.load()?;
-    let (mut pdb, _) = project_store.load()?;
-    let proj_id = pdb
+    let (mut sdb, space_issues) = space.load()?;
+    let (mut pdb, project_issues) = project_store.load()?;
+    if space_issues
+        .iter()
+        .chain(&project_issues)
+        .any(|i| i.level == crate::Level::Error)
+    {
+        return Err(invalid(
+            "空间或项目有文件无法读取。请先恢复这些文件，再共享卡片。",
+        ));
+    }
+    let proj_id = &pdb
         .project
         .as_ref()
         .ok_or_else(|| invalid("不是项目目录"))?
-        .id
-        .clone();
+        .id;
+    if !sdb
+        .space
+        .as_ref()
+        .is_some_and(|s| s.projects.iter().any(|p| &p.id == proj_id))
+    {
+        return Err(invalid("请先将该项目加入当前空间。"));
+    }
     let mut card = pdb
         .cards
         .get(card_id)
         .cloned()
-        .ok_or_else(|| invalid(format!("找不到卡片 {card_id}")))?;
-    let sp_model_id = space.ensure_space_domain(&mut sdb)?;
-    let sp_root = sdb.models[&sp_model_id].root_card_id.clone();
-    card.model_id = sp_model_id;
-    card.parent_id = Some(sp_root);
-    card.supplement = false;
-    space.save(&card)?;
-    let _ = space.pin_domain_revision(&mut sdb, &card)?;
-    sdb.put(card.clone());
-
-    // 将项目内指向该卡的跨界边上移到空间 links（保留原 ID）
-    let touching: Vec<crate::Link> = pdb
-        .links
-        .iter()
-        .filter(|l| l.touches(card_id))
-        .cloned()
-        .collect();
-    for l in touching {
-        pdb.links.remove(&l.from, l.role, &l.to);
-        let mut moved = l.clone();
+        .ok_or_else(|| invalid("找不到所选卡片"))?;
+    if card.parent_id.is_none()
+        || pdb
+            .model_of_kind(crate::ModelKind::Domain)
+            .is_none_or(|m| m.id != card.model_id)
+    {
+        return Err(invalid("请选择领域画布中的普通卡片。"));
+    }
+    if !pdb.children(card_id).is_empty() {
+        return Err(invalid("这张卡还有子卡片。请先将子卡移出，再共享到空间。"));
+    }
+    if pdb
+        .edges
+        .values()
+        .any(|e| e.from.card == card_id || e.to.card == card_id)
+    {
+        return Err(invalid(
+            "这张卡仍有画布连线。请先在「管理连线」中处理，再共享到空间。",
+        ));
+    }
+    if card.compute_graph_id.is_some() || pdb.graphs.values().any(|g| g.card_id == card_id) {
+        return Err(invalid("这张卡保存着项目计算图。请在项目中保留它。"));
+    }
+    if card.slice_id.is_some()
+        || card.criterion_target.is_some()
+        || card.fields.values().any(has_local_source)
+    {
+        return Err(invalid(
+            "这张卡依赖项目切片、判据或材料出处。请在项目中保留它。",
+        ));
+    }
+    if card.body.iter().any(|b| {
+        pdb.phenomena
+            .values()
+            .any(|p| p.source_block_id.as_deref() == Some(&b.id))
+            || pdb
+                .criteria
+                .values()
+                .any(|c| c.source_block_id.as_deref() == Some(&b.id))
+    }) {
+        return Err(invalid(
+            "这张卡的正文是项目研究记录的来源。请在项目中保留它。",
+        ));
+    }
+    // Check every link before writing either store.
+    for link in pdb.links.remove_touching(card_id) {
+        let mut moved = link;
         if moved.from != card_id {
             moved.from = format!("{proj_id}/{}", moved.from);
         }
         if moved.to != card_id {
             moved.to = format!("{proj_id}/{}", moved.to);
         }
-        if moved.check_shape(crate::Layer::Space).is_ok() {
-            let _ = sdb.links.insert(moved);
+        sdb.links
+            .insert_checked(moved.clone(), crate::Layer::Space)
+            .map_err(|_| {
+                invalid(format!(
+                    "「{}」关联只适用于当前项目。请先处理这条关联，再共享卡片。",
+                    moved.role.label()
+                ))
+            })?;
+        if sdb.links.find(&moved.from, moved.role, &moved.to) != Some(&moved) {
+            return Err(invalid("空间中已有一条内容不同的同类关联，请先核对。"));
         }
     }
+    let model = space.ensure_space_domain(&mut sdb)?;
+    card.parent_id = Some(sdb.models[&model].root_card_id.clone());
+    card.model_id = model;
+    card.supplement = false;
+    if sdb.cards.get(card_id).is_some_and(|c| c != &card) {
+        return Err(invalid(
+            "空间内已有内容不同的同名编号卡片，请先核对这两张卡。",
+        ));
+    }
+    // Save the complete destination first. A retry can reuse an identical copy.
+    space.save(&card)?;
+    space.pin_domain_revision(&mut sdb, &card)?;
+    space.save_links(&sdb.links)?;
     // 更新 Gap 保留摘录
     for gap in pdb.gaps.values_mut() {
         if gap.domain_cards.iter().any(|id| id == card_id)
@@ -367,10 +434,8 @@ pub fn promote_supplement_card(
             project_store.save(gap)?;
         }
     }
-    project_store.delete(Kind::Card, card_id)?;
-    pdb.take::<crate::Card>(card_id);
     project_store.save_links(&pdb.links)?;
-    space.save_links(&sdb.links)?;
+    project_store.delete(Kind::Card, card_id)?;
     Ok(())
 }
 
@@ -721,6 +786,19 @@ mod tests {
         proj_db.put(h);
         proj_db.links.insert(Link::new("h_p1", Role::Challenges, "card_supp_keep")).unwrap();
         proj_store.save_links(&proj_db.links).unwrap();
+
+        let mut child = proj_db.cards["card_supp_keep"].clone();
+        child.id = "card_child_to_keep".into();
+        child.parent_id = Some("card_supp_keep".into());
+        proj_store.save(&child).unwrap();
+        let refused = promote_supplement_card(&space, &proj_store, "card_supp_keep").unwrap_err();
+        assert!(refused.to_string().contains("子卡片"));
+        let (still_local, _) = proj_store.load().unwrap();
+        assert_eq!(still_local.cards[&child.id], child);
+        assert!(still_local.cards.contains_key("card_supp_keep"));
+        assert_eq!(still_local.links, proj_db.links);
+        assert!(!space.load().unwrap().0.cards.contains_key("card_supp_keep"));
+        proj_store.delete(Kind::Card, &child.id).unwrap();
 
         promote_supplement_card(&space, &proj_store, "card_supp_keep").unwrap();
 

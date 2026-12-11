@@ -382,7 +382,7 @@ impl BaselinesState {
                     ui.strong(ver.label.as_deref().unwrap_or(&ver.id));
                     badge(
                         ui,
-                        &format!("commit {} · fp {}", ver.commit, &ver.fingerprint[..ver.fingerprint.len().min(8)]),
+                        &format!("代码版本 {} · 版本指纹 {}", ver.commit, &ver.fingerprint[..ver.fingerprint.len().min(8)]),
                         palette.flow,
                         palette.flow_bg,
                     );
@@ -415,7 +415,7 @@ impl BaselinesState {
                         .inner_margin(8)
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
-                                ui.strong("自动推导差异（vs 父版）：");
+                                ui.strong("与上一版本的差异");
                                 if d.reused_snapshot {
                                     badge(ui, "复用结构快照（无结构改动）", palette.ok, palette.flow_bg);
                                 }
@@ -746,7 +746,7 @@ impl BaselinesState {
                             .and_then(|s| s.graphs.iter().find(|g| g.id == *gid))
                         {
                             ui.separator();
-                            ui.strong(format!("静态计算图 {} (commit {})", g.id, g.commit));
+                            ui.strong(format!("静态计算图 {}（代码版本 {}）", g.id, g.commit));
                             for node in &g.nodes {
                                 ui.horizontal_wrapped(|ui| {
                                     badge(ui, &node.id, palette.flow, palette.flow_bg);
@@ -767,7 +767,7 @@ impl BaselinesState {
                                 .collect();
                             if !traces.is_empty() {
                                 ui.add_space(4.0);
-                                ui.strong("动态 Trace 回放（按 Run / 样本切换）");
+                                ui.strong("回放执行轨迹（按运行或样本切换）");
                                 for tr in &traces {
                                     let sel = self.selected_trace.as_deref() == Some(tr.id.as_str());
                                     if ui
@@ -808,8 +808,15 @@ impl BaselinesState {
                                 }
                             }
                             for a in rel_an {
-                                if id_pill(ui, &a).clicked() {
-                                    jump = Some(JumpTarget::Phenomenon(a));
+                                if let Some(anomaly) = db.anomalies.get(&a) {
+                                    let phenomenon = db.links.targets(&a, Role::Exhibits).find(|id| db.phenomena.contains_key(*id));
+                                    let label = format!("异常样本 {}", anomaly.sample_key);
+                                    if id_pill(ui, &label).on_hover_text(&anomaly.description).clicked() {
+                                        jump = Some(match phenomenon {
+                                            Some(id) => JumpTarget::Phenomenon(id.clone()),
+                                            None => JumpTarget::RunEval { run_id: anomaly.run_id.clone(), eval_id: None },
+                                        });
+                                    }
                                 }
                             }
                         });

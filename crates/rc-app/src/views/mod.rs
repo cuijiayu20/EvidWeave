@@ -182,7 +182,8 @@ mod tests {
                 let _ = metro.show_diagnostics(ui, &proj_db, &space_db);
                 let _ = metro.show_coverage_matrix(ui, &proj_db, &space_db);
                 let mut subs = submissions::SubmissionsState::default();
-                let _ = subs.show(ui, &proj_store, &mut proj_db, &space_db).unwrap();
+                let mut clipboard = crate::clipboard::Clipboard::default();
+                let _ = subs.show(ui, &proj_store, &mut proj_db, &space_db, &mut clipboard).unwrap();
                 let mut rc_cmp = runs_compare::RunsCompareState::default();
                 let _ = rc_cmp.show(ui, &proj_store, &proj_db);
                 let mut outs = outputs::OutputsState::default();
@@ -194,6 +195,7 @@ mod tests {
                         &mut proj_db,
                         &space_db,
                         &space,
+                        &mut clipboard,
                     )
                     .unwrap();
                 crate::math::show_math_preview(ui, r"\frac{1}{N}\sum_{i=1}^{N} x_i", 15.0, true);

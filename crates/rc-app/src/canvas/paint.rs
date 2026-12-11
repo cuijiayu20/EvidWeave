@@ -89,7 +89,8 @@ pub(super) fn node(
         .component_type
         .as_deref()
         .filter(|s| !s.is_empty())
-        .unwrap_or("组件");
+        .or_else(|| card.role.map(rc_core::CardRole::label))
+        .unwrap_or("普通卡片");
     // 状态图标占用元数据行右侧，较长的类型名在图标前截断。
     let badges_left = status_marks(&text, card, db, draw_rect, zoom, c);
     let tag_painter = text.with_clip_rect(text.clip_rect().intersect(Rect::from_min_max(

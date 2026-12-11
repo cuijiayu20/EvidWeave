@@ -93,9 +93,14 @@ impl ResearchState {
     pub fn focus_experiment(&mut self, id: &str) {
         self.selected_experiment = Some(id.to_owned());
     }
-    pub fn focus_run_eval(&mut self, run_id: &str, eval_id: Option<&str>) {
+    pub fn focus_run_eval(&mut self, db: &Db, run_id: &str, eval_id: Option<&str>) -> bool {
+        let mut experiments = db.links.sources(run_id, Role::Uses).filter(|id| db.experiments.contains_key(*id));
+        if self.selected_experiment.as_ref().is_none_or(|id| db.links.find(id, Role::Uses, run_id).is_none()) {
+            self.selected_experiment = experiments.next().cloned();
+        }
         self.selected_run = Some(run_id.to_owned());
         self.selected_eval = eval_id.map(str::to_owned);
+        self.selected_experiment.is_some()
     }
     pub fn focus_verdict(&mut self, id: &str) {
         self.selected_verdict = Some(id.to_owned());
@@ -300,7 +305,7 @@ impl ResearchState {
                                     ui.weak(format!("解释成因 {} 个", hyps.len()));
                                     for hid in &hyps {
                                         if let Some(h) = db.hypotheses.get(hid) {
-                                            if id_pill(ui, &format!("H{}", h.seq)).clicked() {
+                                            if id_pill(ui, &format!("假设 {}", h.seq)).clicked() {
                                                 jump = Some(JumpTarget::Hypothesis(h.id.clone()));
                                             }
                                         }
@@ -433,7 +438,7 @@ impl ResearchState {
                 .inner?;
 
             right.add_space(8.0);
-            right.strong("关联样本异常（Exhibits）");
+            right.strong("显示该现象的异常样本");
             let anomalies: Vec<Anomaly> = db
                 .links
                 .sources(&pid, Role::Exhibits)
@@ -455,7 +460,7 @@ impl ResearchState {
                         if let Some(lin) = &a.observed_lineage_id {
                             ui.small(format!("观测组件：{lin}"));
                         }
-                        if id_pill(ui, &format!("Run {}", a.run_id)).clicked() {
+                        if id_pill(ui, &format!("运行 {}", a.run_id)).clicked() {
                             jump = Some(JumpTarget::RunEval {
                                 run_id: a.run_id.clone(),
                                 eval_id: None,
@@ -577,7 +582,7 @@ impl ResearchState {
                                     if ui
                                         .selectable_label(
                                             sel,
-                                            RichText::new(format!("H{} {}", h.seq, h.statement))
+                                            RichText::new(format!("假设 {} {}", h.seq, h.statement))
                                                 .strong(),
                                         )
                                         .clicked()
@@ -610,7 +615,7 @@ impl ResearchState {
                                     ui.horizontal_wrapped(|ui| {
                                         for eid in &exps {
                                             if let Some(e) = db.experiments.get(eid) {
-                                                if id_pill(ui, &format!("E{}", e.seq)).clicked() {
+                                                if id_pill(ui, &format!("实验 {}", e.seq)).clicked() {
                                                     jump = Some(JumpTarget::Experiment(e.id.clone()));
                                                 }
                                             }
@@ -635,7 +640,7 @@ impl ResearchState {
                         .corner_radius(CornerRadius::same(7))
                         .inner_margin(8)
                         .show(c1, |ui| -> Result<(), String> {
-                            ui.small(format!("从 H{} 提炼科学问题：", h.seq));
+                            ui.small(format!("从 假设 {} 提炼科学问题：", h.seq));
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.new_q_title)
                                     .hint_text("科学问题表述")
@@ -716,7 +721,7 @@ impl ResearchState {
                                     if ui
                                         .selectable_label(
                                             sel,
-                                            RichText::new(format!("Q{} {}", q.seq, q.title))
+                                            RichText::new(format!("问题 {} {}", q.seq, q.title))
                                                 .strong(),
                                         )
                                         .clicked()
@@ -730,12 +735,12 @@ impl ResearchState {
                                     }
                                 }
                                 if q.kind == QuestionKind::Scientific && !supported {
-                                    warn_box(ui, "尚无 Supports 成因判定作为证据基础");
+                                    warn_box(ui, "还没有实验判定支持这个成因");
                                 }
                                 if !unexcl.is_empty() {
                                     let names = unexcl
                                         .iter()
-                                        .map(|h| format!("H{} ({})", h.seq, h.statement))
+                                        .map(|h| format!("假设 {} ({})", h.seq, h.statement))
                                         .collect::<Vec<_>>()
                                         .join("；");
                                     warn_box(
@@ -748,10 +753,10 @@ impl ResearchState {
                     }
                 });
 
-            // 列 3：方案（区分完整实现 Full 与消融变体 Ablation）
+            // 列 3：方案（区分完整实现 与消融变体）
             let c2 = &mut cols[2];
             c2.label(
-                theme::text("方案（完整实现 Full vs 消融变体 Ablation）", theme::TITLE).strong(),
+                theme::text("方案及其完整实现和消融变体", theme::TITLE).strong(),
             );
             c2.add_space(6.0);
 
@@ -763,7 +768,7 @@ impl ResearchState {
                         .corner_radius(CornerRadius::same(7))
                         .inner_margin(8)
                         .show(c2, |ui| -> Result<(), String> {
-                            ui.small(format!("为 Q{} 提出方案：", q.seq));
+                            ui.small(format!("为 问题 {} 提出方案：", q.seq));
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.new_sol_title)
                                     .hint_text("方案名称")
@@ -855,7 +860,7 @@ impl ResearchState {
                                 if ui
                                     .selectable_label(
                                         sel,
-                                        RichText::new(format!("S{} {}", s.seq, s.title)).strong(),
+                                        RichText::new(format!("方案 {} {}", s.seq, s.title)).strong(),
                                     )
                                     .clicked()
                                 {
@@ -872,15 +877,15 @@ impl ResearchState {
                                     ui.horizontal_wrapped(|ui| {
                                         let (lbl, fg, bg) = match im.role {
                                             ImplRole::Full => {
-                                                ("完整实现 Full", palette.flow, palette.flow_bg)
+                                                ("完整实现", palette.flow, palette.flow_bg)
                                             }
                                             ImplRole::Ablation => {
-                                                ("消融变体 Ablation", palette.warn, palette.warn_bg)
+                                                ("消融变体", palette.warn, palette.warn_bg)
                                             }
                                         };
                                         badge(ui, lbl, fg, bg);
                                         ui.small(format!(
-                                            "{} · {} ({} Runs)",
+                                            "{} · {}（{} 次运行）",
                                             im.baseline_name,
                                             im.version_id,
                                             im.run_ids.len()
@@ -995,13 +1000,13 @@ impl ResearchState {
             }
             if !hyps.is_empty() {
                 egui::ComboBox::from_id_salt("exp_hyp_sel")
-                    .selected_text(format!("检验 H{}", hyps[self.new_exp_hyp_idx].seq))
+                    .selected_text(format!("检验 假设 {}", hyps[self.new_exp_hyp_idx].seq))
                     .show_ui(ui, |ui| {
                         for (i, h) in hyps.iter().enumerate() {
                             ui.selectable_value(
                                 &mut self.new_exp_hyp_idx,
                                 i,
-                                format!("H{} {}", h.seq, h.statement),
+                                format!("假设 {} {}", h.seq, h.statement),
                             );
                         }
                     });
@@ -1037,13 +1042,13 @@ impl ResearchState {
                 self.new_exp_title.clear();
             }
             ui.separator();
-            if ui.button("导入外部 rc 运行").clicked() {
+            if ui.button("导入实验运行记录").clicked() {
                 let imported = store.import_rc_runs(db).map_err(|e| e.to_string())?;
                 self.notice = Some(if imported.is_empty() {
                     "已扫描项目 runs/ 与登记目录，运行记录没有变化。".into()
                 } else {
                     format!(
-                        "已导入或更新 {} 条外部 rc 运行：{}",
+                        "已导入或更新 {} 条运行记录：{}",
                         imported.len(),
                         imported.join("、")
                     )
@@ -1125,7 +1130,7 @@ impl ResearchState {
                                     if ui
                                         .selectable_label(
                                             sel,
-                                            RichText::new(format!("E{} {}", e.seq, e.title)).strong(),
+                                            RichText::new(format!("实验 {} {}", e.seq, e.title)).strong(),
                                         )
                                         .clicked()
                                     {
@@ -1162,7 +1167,7 @@ impl ResearchState {
 
                     if let Some(eid) = self.selected_experiment.clone() {
                         ui.separator();
-                        ui.strong("关联运行（Run）与切片评测（eval_id）");
+                        ui.strong("关联实验运行与切片评测");
                         if self.draft_experiment.as_deref() != Some(&eid) {
                             self.draft_experiment = Some(eid.clone());
                             self.verdict_selected_ev.clear();
@@ -1175,7 +1180,7 @@ impl ResearchState {
                                 self.link_run = candidates.first().map(|id| (**id).clone()).unwrap_or_default();
                             }
                             if candidates.is_empty() {
-                                ui.weak("没有待关联的运行。请先导入外部 rc 运行。");
+                                ui.weak("没有待关联的运行。请先导入实验运行记录。");
                             } else {
                                 egui::ComboBox::from_id_salt("associate_run").selected_text(&self.link_run).show_ui(ui, |ui| {
                                     for id in candidates { ui.selectable_value(&mut self.link_run, id.clone(), id); }
@@ -1190,7 +1195,7 @@ impl ResearchState {
                                 }
                             }
                             let hyps: Vec<_> = db.hypotheses.values().filter(|h| db.links.find(&eid, Role::Tests, &h.id).is_none())
-                                .map(|h| (h.id.clone(),format!("关联检验 H{} {}",h.seq,h.statement))).collect();
+                                .map(|h| (h.id.clone(),format!("关联检验 假设 {} {}",h.seq,h.statement))).collect();
                             for (id,label) in hyps {
                                 if ui.button(label).clicked() { associate(db, submit, Link::new(&eid, Role::Tests, id), "关联检验假设")?; }
                             }
@@ -1311,7 +1316,7 @@ impl ResearchState {
                                                 ui.add(egui::TextEdit::singleline(&mut self.eval_protocol).hint_text("评测协议").desired_width(100.0));
                                                 ui.add(egui::TextEdit::singleline(&mut self.eval_script_version).hint_text("评测脚本版本").desired_width(95.0));
                                                 ui.add(egui::TextEdit::singleline(&mut self.eval_sample_count).hint_text("样本数").desired_width(65.0));
-                                                if ui.small_button("＋ 追加新 eval_id").clicked() {
+                                                if ui.small_button("＋ 添加切片评测").clicked() {
                                                     let slice = db.slices.get(&self.eval_slice).ok_or("请先登记数据集和切片")?;
                                                     let value = self.eval_value.trim().parse::<f64>().ok().filter(|v| v.is_finite()).ok_or("请输入有限的评测数值")?;
                                                     let sample_count = self.eval_sample_count.trim().parse::<u32>().ok().filter(|n| *n>0).ok_or("请输入正整数样本数")?;
@@ -1324,7 +1329,7 @@ impl ResearchState {
                                                         dataset_version:slice.dataset_version.clone(), slice_id:slice.id.clone(), slice_version:slice.version,
                                                         metric:self.eval_metric.trim().into(), protocol:self.eval_protocol.trim().into(), value, sample_count,
                                                         eval_script_version:self.eval_script_version.trim().into(), created_at:now_ms() });
-                                                    submit(db,Command::new(db,"追加切片评测 eval_id",vec![Change::put(db, updated)]))?;
+                                                    submit(db,Command::new(db,"添加切片评测",vec![Change::put(db, updated)]))?;
                                                     self.selected_eval=Some(eval_id);
                                                     self.eval_value.clear();
                                                 }
@@ -1351,7 +1356,7 @@ impl ResearchState {
             };
             right.label(
                 theme::text(
-                    "人工判定（Verdict · 绑定精确 eval_id 与领域卡摘录）",
+                    "写下实验判定，关联评测和领域卡摘录",
                     theme::TITLE,
                 )
                 .strong(),
@@ -1371,7 +1376,7 @@ impl ResearchState {
                 let h_lbl = db
                     .hypotheses
                     .get(&v.hypothesis_id)
-                    .map(|h| format!("H{} {}", h.seq, h.statement))
+                    .map(|h| format!("假设 {} {}", h.seq, h.statement))
                     .unwrap_or_else(|| v.hypothesis_id.clone());
                 Frame::new()
                     .fill(if is_sel { palette.flow_bg } else { palette.panel })
@@ -1451,13 +1456,13 @@ impl ResearchState {
                     if !hyp_pool.is_empty() {
                         ui.horizontal_wrapped(|ui| {
                             egui::ComboBox::from_id_salt("vd_hyp")
-                                .selected_text(format!("H{}", hyp_pool[self.verdict_hyp_idx].seq))
+                                .selected_text(format!("假设 {}", hyp_pool[self.verdict_hyp_idx].seq))
                                 .show_ui(ui, |ui| {
                                     for (i, h) in hyp_pool.iter().enumerate() {
                                         ui.selectable_value(
                                             &mut self.verdict_hyp_idx,
                                             i,
-                                            format!("H{} {}", h.seq, h.statement),
+                                            format!("假设 {} {}", h.seq, h.statement),
                                         );
                                     }
                                 });
@@ -1479,7 +1484,7 @@ impl ResearchState {
                         "已勾选左侧证据 ({})：{}",
                         self.verdict_selected_ev.len(),
                         if self.verdict_selected_ev.is_empty() {
-                            "未勾选则自动关联本实验所有 Run".into()
+                            "请勾选用来作出判定的运行或具体评测".into()
                         } else {
                             self.verdict_selected_ev.join("、")
                         }
@@ -1490,11 +1495,9 @@ impl ResearchState {
                             .desired_rows(3)
                             .desired_width(f32::INFINITY),
                     );
-                    let evidence: Vec<Id> = if self.verdict_selected_ev.is_empty() {
-                        db.links.runs_of(&eid).map(|(id,_)|id.clone()).collect()
-                    } else { self.verdict_selected_ev.clone() };
+                    let evidence = self.verdict_selected_ev.clone();
                     let reason = if hyp_pool.is_empty() { Some("请先关联本实验检验的假设") }
-                        else if evidence.is_empty() { Some("请先导入并关联本实验的运行，或勾选精确评测") }
+                        else if evidence.is_empty() { Some("请在左侧勾选至少一条运行或具体评测") }
                         else if self.verdict_note.trim().is_empty() { Some("请填写人工判定说明") } else { None };
                     if let Some(message) = reason { ui.weak(message); }
                     if ui.add_enabled(reason.is_none(), egui::Button::new("提交人工判定")).clicked() {
@@ -1580,7 +1583,7 @@ impl ResearchState {
             let left = &mut cols[0];
             left.label(
                 theme::text(
-                    "研究结论（Claim · 可逐级反查至 eval_id、Run、版本与当时领域卡摘录）",
+                    "研究结论 · 查看判定、评测、运行与版本",
                     theme::TITLE,
                 )
                 .strong(),
@@ -1663,7 +1666,7 @@ impl ResearchState {
                                 ui.horizontal_wrapped(|ui| {
                                     badge(
                                         ui,
-                                        &format!("C{}", clm.seq),
+                                        &format!("结论 {}", clm.seq),
                                         palette.flow,
                                         palette.flow_bg,
                                     );
@@ -1682,7 +1685,7 @@ impl ResearchState {
                                     );
                                 }
                                 ui.small(format!(
-                                    "引用 {} 条人工判定 · 反查去重 Run {} 个",
+                                    "引用 {} 条人工判定 · 反查去重 运行 {} 个",
                                     clm.verdict_ids.len(),
                                     runs.len()
                                 ));
@@ -1703,7 +1706,7 @@ impl ResearchState {
                                             if let Some(exp) = db.experiments.get(&v.experiment_id) {
                                                 if id_pill(
                                                     ui,
-                                                    &format!("E{} {}", exp.seq, exp.title),
+                                                    &format!("实验 {} {}", exp.seq, exp.title),
                                                 )
                                                 .clicked()
                                                 {
@@ -1730,7 +1733,7 @@ impl ResearchState {
                                                         });
                                                     }
                                                 } else if let Some(run) = db.runs.get(ev) {
-                                                    if id_pill(ui, &format!("Run {}", run.id))
+                                                    if id_pill(ui, &format!("运行 {}", run.id))
                                                         .clicked()
                                                     {
                                                         jump = Some(JumpTarget::RunEval {
@@ -1933,7 +1936,7 @@ impl ResearchState {
                     ui.add_space(10.0);
                     ui.separator();
                     ui.add_space(6.0);
-                    ui.label(theme::text("贡献自检五问（ContributionDoc）", theme::TITLE).strong());
+                    ui.label(theme::text("用五个问题自检研究贡献", theme::TITLE).strong());
                     ui.add_space(4.0);
 
                     if self.contrib_draft.is_none() {
@@ -1986,6 +1989,23 @@ mod workflow_tests {
     use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape};
 
     #[test]
+    fn following_a_run_selects_an_experiment_that_contains_it() {
+        let (space, _) = Store::init_space(rc_core::testutil::tmpdir("run-navigation"), "space").unwrap();
+        let (_, db) = rc_core::workspace::create_demo(&space).unwrap();
+        let experiment = db.experiments.values().find(|e| db.links.runs_of(&e.id).next().is_some()).unwrap();
+        let (run, _) = db.links.runs_of(&experiment.id).next().unwrap();
+        let mut state = ResearchState::default();
+        state.focus_experiment("other");
+        assert!(state.focus_run_eval(&db, run, None));
+        assert!(db.links.find(state.selected_experiment.as_deref().unwrap(), Role::Uses, run).is_some());
+        state.focus_experiment(&experiment.id);
+        assert!(state.focus_run_eval(&db, run, Some("eval-selected")));
+        assert_eq!(state.selected_experiment.as_ref(), Some(&experiment.id));
+        assert_eq!(state.selected_eval.as_deref(), Some("eval-selected"));
+        assert!(!state.focus_run_eval(&db, "unassigned", None));
+    }
+
+    #[test]
     fn submit_button_refuses_empty_or_foreign_evidence_and_accepts_local_evidence() {
         let (space,space_db)=Store::init_space(rc_core::testutil::tmpdir("verdict-button"),"space").unwrap();
         let (store, demo)=rc_core::workspace::create_demo(&space).unwrap();
@@ -1993,13 +2013,14 @@ mod workflow_tests {
         let eid=&original.experiment_id;
         let good=original.evidence.iter().find(|e|demo.find_eval(e).is_some()).unwrap();
         let foreign=demo.runs.values().find(|r|demo.links.find(eid,Role::Uses,&r.id).is_none() && !r.evals.is_empty()).unwrap().evals[0].eval_id.clone();
-        for (selection, clear_runs, expected) in [(vec![],true,false),(vec![foreign.clone()],false,false),(vec![good.clone()],false,true)] {
+        for (selection, clear_runs, expected) in [(vec![],true,false),(vec![],false,false),(vec![foreign.clone()],false,false),(vec![good.clone()],false,true)] {
             let mut db=demo.clone();
             db.verdicts.clear();
             if clear_runs {
                 let linked: Vec<_>=db.links.runs_of(eid).map(|(id,_)|id.clone()).collect();
                 for id in linked { db.links.remove(eid,Role::Uses,&id); }
             }
+            let expects_error = !clear_runs && !expected && !selection.is_empty();
             let mut state=ResearchState { selected_experiment:Some(eid.clone()), draft_experiment:Some(eid.clone()),
                 verdict_note:"人工对照结果".into(), verdict_selected_ev:selection, ..Default::default() };
             let ctx=Context::default();
@@ -2021,7 +2042,7 @@ mod workflow_tests {
                 frame(vec![Event::PointerButton { pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::default() }]);
             }
             assert_eq!(saved,usize::from(expected));
-            assert_eq!(surfaced_error,!clear_runs && !expected);
+            assert_eq!(surfaced_error,expects_error);
         }
     }
 }

@@ -123,7 +123,7 @@ impl CompareState {
                 let pane = &mut panes[side];
                 pane.label(theme::text(title, theme::TITLE).strong());
                 pane.add_space(6.0);
-                canvas.show(pane, submit, db, kind, hilites.unwrap_or(&empty), true)?;
+                canvas.show(pane, submit, db, kind, hilites.unwrap_or(&empty), true, None)?;
             }
 
             if let Some(gap) = gap {

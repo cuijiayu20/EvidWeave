@@ -224,7 +224,7 @@ impl MetroState {
                 warn_box(
                     ui,
                     &format!(
-                        "现实约束退化越界：{} — {} ({}) 实测 {:.2}，要求 {}{:.2} [eval: {}]",
+                        "现实约束退化越界：{} — {} ({}) 实测 {:.2}，要求 {}{:.2} ［评测 {}］",
                         cc.constraint_title,
                         cc.eval.baseline_name,
                         cc.eval.version_id,
@@ -255,7 +255,7 @@ impl MetroState {
                                 crit.slice_version
                             ));
                         } else {
-                            ui.weak("未配置达成标准 criterion_target");
+                            ui.weak("尚未设置要达到的指标");
                         }
                         ui.add_space(4.0);
                         for m in &diag.gap_matches {
@@ -275,7 +275,7 @@ impl MetroState {
                         }
                         if !diag.constraint_checks.is_empty() {
                             ui.separator();
-                            ui.strong("关联现实约束 (under)");
+                            ui.strong("需要满足的现实约束");
                             for cc in &diag.constraint_checks {
                                 let (tag,fg) = if let Some(reason) = &cc.eval.incomparable { (reason.as_str(), palette.muted) }
                                     else if cc.violated { ("越界", palette.warn) } else { ("达标", palette.flow) };
@@ -332,7 +332,7 @@ impl MetroState {
                     // ④ 追踪失效过程
                     diag_col(&mut cols[3], "④ 追踪失效过程", &palette, |ui| {
                         if diag.anomaly_ids.is_empty() && diag.trace_ids.is_empty() {
-                            ui.weak("暂无异常观测或动态 Trace。");
+                            ui.weak("还没有异常观测或执行轨迹。");
                         }
                         for aid in &diag.anomaly_ids {
                             if let Some(a) = db.anomalies.get(aid) {
@@ -347,14 +347,14 @@ impl MetroState {
                             if let Some(tr) = db.traces.get(tid) {
                                 badge(
                                     ui,
-                                    &format!("Trace {} ({} 节点)", tr.sample_key, tr.node_stats.len()),
+                                    &format!("执行轨迹 {}（{} 个节点）", tr.sample_key, tr.node_stats.len()),
                                     palette.flow,
                                     palette.flow_bg,
                                 );
                                 if let Some(run) = db.runs.get(&tr.run_id) {
                                     if let Some(mv) = db.versions.get(&run.version_id) {
                                         if let Some(bid) = &mv.baseline_id {
-                                            if id_pill(ui, "查看动态 Trace →").clicked() {
+                                            if id_pill(ui, "查看执行轨迹 →").clicked() {
                                                 jump = Some(JumpTarget::BaselineComponent {
                                                     baseline_id: bid.clone(),
                                                     version_id: mv.id.clone(),

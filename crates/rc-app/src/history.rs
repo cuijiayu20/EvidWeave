@@ -155,6 +155,7 @@ pub struct Command {
     pub label: String,
     pub changes: Vec<Change>,
     layer: Layer,
+    space_change: Option<Box<Change>>,
 }
 
 impl Command {
@@ -163,26 +164,55 @@ impl Command {
             label: label.to_owned(),
             changes,
             layer: db.layer(),
+            space_change: None,
         }
     }
-    fn replay(&self, forward: bool, store: &Store, db: &mut Db) -> Result<(), (String, bool)> {
-        let count = self.changes.len();
-        let index = |step: usize| if forward { step } else { count - 1 - step };
+    pub fn with_space_change(mut self, change: Change) -> Self {
+        self.space_change = Some(Box::new(change));
+        self
+    }
+
+    fn replay(
+        &self,
+        forward: bool,
+        store: &Store,
+        db: &mut Db,
+        mut space: Option<(&Store, &mut Db)>,
+    ) -> Result<(), (String, bool)> {
+        if self.space_change.is_some() && space.is_none() {
+            return Err(("请打开原工作空间后重试。".into(), false));
+        }
+        let count = self.changes.len() + usize::from(self.space_change.is_some());
+        let write =
+            |step: usize, direction: bool, db: &mut Db, space: &mut Option<(&Store, &mut Db)>| {
+                let index = if forward { step } else { count - 1 - step };
+                if let Some(change) = self.changes.get(index) {
+                    change.write(direction, store, db)
+                } else {
+                    let (s, d) = space.as_mut().expect("已检查空间");
+                    self.space_change
+                        .as_ref()
+                        .expect("空间变更")
+                        .write(direction, s, d)
+                }
+            };
         for step in 0..count {
-            if let Err(err) = self.changes[index(step)].write(forward, store, db) {
-                // 已成功的前缀按相反次序恢复，撤销和重做也沿用这条路径。
+            if let Err(err) = write(step, forward, db, &mut space) {
                 for done in (0..step).rev() {
-                    if let Err(restore) = self.changes[index(done)].write(!forward, store, db) {
-                        let result = match store.load() {
-                            Ok((loaded, _)) => {
-                                *db = loaded;
-                                "已重新读取磁盘".to_owned()
-                            }
+                    if let Err(restore) = write(done, !forward, db, &mut space) {
+                        let reload =
+                            |s: &Store, d: &mut Db| s.load().map(|(loaded, _)| *d = loaded);
+                        let mut result = reload(store, db);
+                        if let Some((s, d)) = space {
+                            result = result.and(reload(s, d));
+                        }
+                        let status = match result {
+                            Ok(()) => "已重新读取磁盘".to_owned(),
                             Err(read) => format!("重新读取磁盘失败：{read}"),
                         };
                         return Err((
                             format!(
-                                "{}失败：{err}。恢复失败：{restore}。{result}，已清空历史。",
+                                "{}失败：{err}。恢复失败：{restore}。{status}，已清空历史。",
                                 self.label
                             ),
                             true,
@@ -203,17 +233,21 @@ pub struct History {
 }
 
 impl History {
-    pub fn submit(
+    pub fn submit(&mut self, store: &Store, db: &mut Db, command: Command) -> Result<(), String> {
+        self.submit_with_space(store, db, command, None)
+    }
+    pub fn submit_with_space(
         &mut self,
         store: &Store,
         db: &mut Db,
         mut command: Command,
+        space: Option<(&Store, &mut Db)>,
     ) -> Result<(), String> {
         command.changes.retain(Change::changed);
-        if command.changes.is_empty() {
+        if command.changes.is_empty() && command.space_change.is_none() {
             return Ok(());
         }
-        match command.replay(true, store, db) {
+        match command.replay(true, store, db, space) {
             Ok(()) => {
                 self.undo.push(command);
                 self.redo.clear();
@@ -228,6 +262,15 @@ impl History {
             .map(|c| c.layer)
     }
     pub fn step(&mut self, redo: bool, store: &Store, db: &mut Db) -> Result<(), String> {
+        self.step_with_space(redo, store, db, None)
+    }
+    pub fn step_with_space(
+        &mut self,
+        redo: bool,
+        store: &Store,
+        db: &mut Db,
+        space: Option<(&Store, &mut Db)>,
+    ) -> Result<(), String> {
         let source = if redo { &mut self.redo } else { &mut self.undo };
         let Some(command) = source.last() else {
             return Ok(());
@@ -235,7 +278,7 @@ impl History {
         if command.layer != db.layer() {
             return Err("历史记录和当前存储不匹配".into());
         }
-        if let Err(failure) = command.replay(redo, store, db) {
+        if let Err(failure) = command.replay(redo, store, db, space) {
             return Err(self.recover(failure));
         }
         let command = source.pop().expect("已检查栈顶命令");

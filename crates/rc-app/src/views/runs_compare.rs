@@ -20,6 +20,14 @@ pub struct RunsCompareState {
 }
 
 impl RunsCompareState {
+    pub fn focus_run(&mut self, run_id: &str) {
+        self.initialized = true;
+        self.selected_runs.clear();
+        self.selected_runs.insert(run_id.to_owned());
+        self.trace_run_id = Some(run_id.to_owned());
+        self.trace_sample_key = None;
+    }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -44,13 +52,13 @@ impl RunsCompareState {
             // ==================== 左栏：并排运行对照（指标、参数、版本差异与曲线） ====================
             let left = &mut cols[0];
             left.label(
-                theme::text("并排运行与版本对照（指标 · eval_id · 参数 · 曲线）", theme::TITLE)
+                theme::text("对比各次运行的指标、切片评测、参数和曲线", theme::TITLE)
                     .strong(),
             );
             left.add_space(4.0);
 
             left.horizontal_wrapped(|ui| {
-                ui.small("勾选要对比的 Run：");
+                ui.small("勾选要对比的实验运行");
                 for r in &runs {
                     let mut on = self.selected_runs.contains(&r.id);
                     let vlabel = db
@@ -80,7 +88,7 @@ impl RunsCompareState {
                 .auto_shrink([false, false])
                 .show(left, |ui| {
                     if chosen.is_empty() {
-                        ui.weak("请勾选至少一个 Run 进行并排对比。");
+                        ui.weak("请勾选至少一次运行 进行并排对比。");
                         return;
                     }
 
@@ -108,7 +116,7 @@ impl RunsCompareState {
                         ui.add_space(8.0);
                     }
 
-                    ui.strong("并排指标与切片评测（eval_id）");
+                    ui.strong("对照指标与切片评测");
                     let metric_keys: BTreeSet<_> = chosen.iter().flat_map(|r|r.metrics.keys()).collect();
                     let eval_keys: BTreeSet<_> = chosen.iter().flat_map(|r|r.evals.iter().map(eval_scope)).collect();
 
@@ -141,7 +149,7 @@ impl RunsCompareState {
                                             }
                                             ui.end_row();
 
-                                            ui.small("Seed / Commit");
+                                            ui.small("随机种子 / 代码版本");
                                             for r in &chosen {
                                                 let commit = db
                                                     .versions
@@ -245,14 +253,14 @@ impl RunsCompareState {
                             }
                         }
                     } else {
-                        ui.weak("勾选 2 个及以上 Run 可自动对比版本结构与参数差异。");
+                        ui.weak("勾选 两次或更多运行 可自动对比版本结构与参数差异。");
                     }
                 });
 
             // ==================== 右栏：静态算子图 + 跨 Run / 样本 / 目标 Trace 回放 ====================
             let right = &mut cols[1];
             right.label(
-                theme::text("静态算子计算图 · 切换 Run / 样本 / 目标回放 Trace", theme::TITLE)
+                theme::text("计算图与执行轨迹 · 按运行、样本或目标查看", theme::TITLE)
                     .strong(),
             );
             right.add_space(4.0);
@@ -262,13 +270,13 @@ impl RunsCompareState {
                     .map(|t| t.run_id.clone()).or_else(|| runs.first().map(|r|r.id.clone()));
             }
             if !runs.is_empty() {
-                egui::ComboBox::from_id_salt("rc_trace_run").selected_text(format!("Run：{}", self.trace_run_id.as_deref().unwrap_or("—")))
+                egui::ComboBox::from_id_salt("rc_trace_run").selected_text(format!("运行：{}", self.trace_run_id.as_deref().unwrap_or("—")))
                     .show_ui(right,|ui| {
                         for r in &runs {
                             let snap = db.snapshot_of_version(&r.version_id);
                             let tag = match snap {
                                 None => "无结构快照",
-                                Some(s) if db.traces.values().any(|t| t.run_id == r.id && s.graphs.iter().any(|g| g.id == t.graph_id)) => "含Trace",
+                                Some(s) if db.traces.values().any(|t| t.run_id == r.id && s.graphs.iter().any(|g| g.id == t.graph_id)) => "有执行轨迹",
                                 Some(_) => "仅静态图",
                             };
                             if ui.selectable_value(&mut self.trace_run_id,Some(r.id.clone()),format!("{} [{tag}]",r.id)).changed() {
@@ -402,7 +410,7 @@ impl RunsCompareState {
                     .corner_radius(CornerRadius::same(7))
                     .inner_margin(8)
                     .show(right, |ui| {
-                        ui.weak("当前所选 Run 暂无动态 Trace，仅展示静态算子图结构与代码位置。");
+                        ui.weak("这次运行还没有执行轨迹，仅展示静态算子图结构与代码位置。");
                     });
             }
 
@@ -495,7 +503,7 @@ impl RunsCompareState {
                     pclip.text(
                         nr.min + vec2(8.0, 52.0),
                         Align2::LEFT_TOP,
-                        "静态算子（无 Trace）",
+                        "静态算子（无执行轨迹）",
                         FontId::proportional(theme::CAPTION),
                         palette.muted,
                     );
@@ -535,7 +543,7 @@ impl RunsCompareState {
                 // 查找怀疑该组件的假设
                 for hid in db.links.sources(&graph.lineage_id, rc_core::Role::Concerns) {
                     if let Some(h) = db.hypotheses.get(hid) {
-                        if id_pill(ui, &format!("假设 H{}", h.seq)).clicked() {
+                        if id_pill(ui, &format!("假设 {}", h.seq)).clicked() {
                             jump = Some(JumpTarget::Hypothesis(h.id.clone()));
                         }
                     }
@@ -556,13 +564,13 @@ type Curves = BTreeMap<String,Vec<(f64,f64)>>;
 fn parse_curves(data: &str) -> Result<Curves,String> {
     // 既有项目存储指标到坐标对的映射，Python recorder 每行写一条 step 与指标。
     if let Ok(curves) = serde_json::from_str::<Curves>(data) {
-        return Ok(curves.into_iter().filter(|(_,points)| !points.is_empty()).map(|(k,v)|(format!("{k} · step"),v)).collect());
+        return Ok(curves.into_iter().filter(|(_,points)| !points.is_empty()).map(|(k,v)|(format!("{k} · 训练步数"),v)).collect());
     }
     let mut curves = Curves::new();
     for (n,line) in data.lines().enumerate().filter(|(_,s)| !s.trim().is_empty()) {
         let row: serde_json::Map<String,serde_json::Value> = serde_json::from_str(line)
             .map_err(|e|format!("第 {} 行：{e}",n+1))?;
-        let (axis,x) = if let Some(step) = row.get("step").and_then(|v|v.as_f64()) { ("step",step) }
+        let (axis,x) = if let Some(step) = row.get("step").and_then(|v|v.as_f64()) { ("训练步数",step) }
             else { ("记录序号",(n+1) as f64) };
         for (metric,value) in row {
             if metric != "step" && metric != "ts" {
@@ -656,9 +664,9 @@ mod tests {
     fn recorder_jsonl_and_legacy_curves_share_step_axis() {
         let live=parse_curves("{\"step\":0,\"loss\":-1,\"ts\":90}\n{\"step\":1,\"loss\":-2,\"acc\":0.5}\n{\"loss\":0.3,\"ts\":100}").unwrap();
         let disk=parse_curves("{\"loss\":[[0,-1],[1,-2]]}").unwrap();
-        assert_eq!(live["loss · step"],disk["loss · step"]);
+        assert_eq!(live["loss · 训练步数"],disk["loss · 训练步数"]);
         assert_eq!(live["loss · 记录序号"],vec![(3.,0.3)]);
-        assert_eq!(live["acc · step"],vec![(1.,0.5)]);
+        assert_eq!(live["acc · 训练步数"],vec![(1.,0.5)]);
         assert!(!live.keys().any(|k| k.starts_with("ts")));
         assert!(parse_curves("{broken").is_err());
     }

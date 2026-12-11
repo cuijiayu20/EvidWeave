@@ -1,15 +1,18 @@
 //! Model canvas. IDs, ports, nested cards and edges are the same entities used by the validator.
 mod data;
 mod editor;
+pub(crate) use editor::role_help;
 mod navigation;
 mod paint;
+pub(crate) mod removal;
 
 use crate::history::{Change, Command, Submit};
 use crate::theme;
 use editor::{CardEditor, EdgeEditor};
 use egui::{vec2, Align2, Button, FontId, Pos2, Rect, Sense, Ui, Vec2};
 use navigation::{Camera, ParentView, Transition};
-use rc_core::{Card, Db, EdgeStyle, ModelKind, Pos};
+use rc_core::{Card, Db, EdgeStyle, Kind, ModelKind, Pos};
+use removal::DeleteRequest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -26,6 +29,7 @@ pub struct CanvasState {
     transition: Option<Transition>,
     fit: bool,
     edit: Option<CardEditor>,
+    deletion: Option<DeleteRequest>,
     edge: Option<EdgeEditor>,
     connecting: Option<String>,
     drag: Option<(String, Pos)>,
@@ -36,6 +40,7 @@ impl CanvasState {
         self.selected.retain(|id| db.cards.contains_key(id));
         self.edit = None;
         self.edge = None;
+        self.deletion = None;
         self.drag = None;
         self.connecting = None;
         self.card_rects.clear();
@@ -44,6 +49,7 @@ impl CanvasState {
 
     fn enter(&mut self, parent: &str) {
         self.transition = None;
+        self.deletion = None;
         self.parent = parent.to_owned();
         self.selected.clear();
         self.connecting = None;
@@ -142,7 +148,9 @@ impl CanvasState {
             }
             slot += 1;
         };
-        self.edit = Some(CardEditor::new(data::card(parent, "新卡片", pos)));
+        let mut draft = data::card(parent, "", pos);
+        draft.role = Some(editor::roles(kind)[0]);
+        self.edit = Some(CardEditor::new(draft));
     }
 
     pub fn show(
@@ -153,6 +161,7 @@ impl CanvasState {
         kind: ModelKind,
         highlights: &[String],
         compact: bool,
+        space_db: Option<&Db>,
     ) -> Result<(), String> {
         let time = ui.input(|i| i.time);
         let animate = ui.style().animation_time > 0.;
@@ -167,6 +176,7 @@ impl CanvasState {
             self.enter(&model.root_card_id);
             self.edit = None;
             self.edge = None;
+            self.deletion = None;
         }
         let mut target = None;
         if !compact || self.parent != model.root_card_id {
@@ -191,7 +201,25 @@ impl CanvasState {
             .ok_or("找不到模型根卡片")?;
         self.selected.retain(|id| db.cards.contains_key(id));
         if !compact {
-            self.toolbar(ui, submit, db, &parent)?;
+            self.toolbar(ui, submit, db, &parent, space_db)?;
+            if !self.selected.is_empty()
+                && self.edit.is_none()
+                && self.edge.is_none()
+                && self.deletion.is_none()
+                && !ui.ctx().egui_wants_keyboard_input()
+                && ui.memory(|m| m.top_modal_layer().is_none())
+                && ui.input_mut(|input| {
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
+                        || input.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
+                })
+            {
+                self.deletion = Some(DeleteRequest::new(
+                    db,
+                    Kind::Card,
+                    &self.selected,
+                    space_db,
+                )?);
+            }
         }
         let size = ui
             .available_size_before_wrap()
@@ -313,17 +341,20 @@ impl CanvasState {
             ui.ctx().request_repaint_after(Duration::from_millis(90));
         }
         if nodes.is_empty() {
-            painter.text(
-                viewport.center(),
-                Align2::CENTER_CENTER,
-                if compact {
-                    "尚无卡片"
-                } else {
-                    "添加第一张卡片"
-                },
-                FontId::proportional(theme::BODY * scale),
-                colors.muted,
-            );
+            if compact || self.transition.is_some() {
+                painter.text(
+                    viewport.center(),
+                    Align2::CENTER_CENTER,
+                    "尚无卡片",
+                    FontId::proportional(theme::BODY * scale),
+                    colors.muted,
+                );
+            } else {
+                let target = Rect::from_center_size(viewport.center(), vec2(156., 36.));
+                if ui.place(target, Button::new("添加第一张卡片")).clicked() {
+                    self.start_create(db, kind);
+                }
+            }
         }
         let highlight_ids: BTreeSet<_> = highlights
             .iter()
@@ -386,6 +417,7 @@ impl CanvasState {
                         }
                     }
                 }
+                let mut delete = false;
                 hit.context_menu(|ui| {
                     if ui.button("编辑卡片").clicked() {
                         self.edit = Some(CardEditor::new(c.clone()));
@@ -400,7 +432,22 @@ impl CanvasState {
                         self.selected = vec![c.id.clone()];
                         ui.close();
                     }
+                    if ui.button("删除所选卡片…").clicked() {
+                        delete = true;
+                        ui.close();
+                    }
                 });
+                if delete {
+                    if !self.selected.contains(&c.id) {
+                        self.selected = vec![c.id.clone()];
+                    }
+                    self.deletion = Some(DeleteRequest::new(
+                        db,
+                        Kind::Card,
+                        &self.selected,
+                        space_db,
+                    )?);
+                }
             }
         }
         if let Some(id) = target {
@@ -418,6 +465,19 @@ impl CanvasState {
             );
             ui.ctx().request_repaint();
         }
+        if let Some(answer) = self
+            .deletion
+            .as_ref()
+            .and_then(|request| request.confirm(ui.ctx()))
+        {
+            let request = self.deletion.take().unwrap();
+            if answer {
+                submit(db, request.command(db, space_db)?)?;
+                self.selected.clear();
+                self.connecting = None;
+                self.fit = true;
+            }
+        }
         if let Some(edit) = &mut self.edit {
             let new = !db.cards.contains_key(&edit.draft.id);
             if edit.show(ui.ctx(), submit, db)? {
@@ -431,6 +491,7 @@ impl CanvasState {
         if let Some(edge) = &mut self.edge {
             if edge.show(ui.ctx(), submit, db)? {
                 self.edge = None;
+                self.deletion = None;
             }
         }
         Ok(())
@@ -442,9 +503,10 @@ impl CanvasState {
         submit: &mut Submit,
         db: &mut Db,
         parent: &Card,
+        space_db: Option<&Db>,
     ) -> Result<(), String> {
         ui.horizontal_wrapped(|ui| -> Result<(), String> {
-            if ui.button("＋ 卡片").clicked() {
+            if ui.button("新建卡片").clicked() {
                 if let Some(model) = db.models.get(&parent.model_id) {
                     self.start_create(db, model.kind);
                 }
@@ -476,6 +538,20 @@ impl CanvasState {
                 self.selected = vec![c.id.clone()];
                 self.edit = Some(CardEditor::new(c));
                 self.fit = true;
+            }
+            if ui
+                .add_enabled(!self.selected.is_empty(), Button::new("删除所选卡片…"))
+                .on_disabled_hover_text(
+                    "先点击卡片；按住 Shift 可多选。画布根卡片用于容纳其他卡片，无法删除。",
+                )
+                .clicked()
+            {
+                self.deletion = Some(DeleteRequest::new(
+                    db,
+                    Kind::Card,
+                    &self.selected,
+                    space_db,
+                )?);
             }
             if ui.small_button("自动布局").clicked() {
                 data::arrange(submit, db, parent)?;
@@ -560,7 +636,7 @@ mod tests {
             };
             let mut output = ctx.run_ui(input, |ui| {
                 state
-                    .show(ui, &mut submit, &mut db, ModelKind::Domain, &[], true)
+                    .show(ui, &mut submit, &mut db, ModelKind::Domain, &[], true, None)
                     .unwrap();
             });
             output.textures_delta.clear();
@@ -582,6 +658,100 @@ mod tests {
             );
         }
         assert_eq!(state.selected, vec![id]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn create_edit_and_delete_from_canvas_buttons() {
+        let dir = rc_core::testutil::tmpdir("canvas-card-buttons");
+        let (store, mut db) = Store::init_project(&dir, "新项目").unwrap();
+        let mut history = History::default();
+        let mut state = CanvasState::default();
+        let ctx = Context::default();
+        let mut clock = 0.;
+        let mut frame = |events, state: &mut CanvasState, db: &mut Db| {
+            clock += 0.12;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    time: Some(clock),
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1070., 760.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let submit = &mut |db: &mut Db, cmd| history.submit(&store, db, cmd);
+                    state
+                        .show(ui, submit, db, ModelKind::Ideal, &[], false, None)
+                        .unwrap();
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => {
+                        Some((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5))
+                    }
+                    _ => None,
+                })
+                .collect::<BTreeMap<String, Pos2>>()
+        };
+        macro_rules! click {
+            ($label:expr) => {{
+                frame(vec![], &mut state, &mut db);
+                let labels = frame(vec![], &mut state, &mut db);
+                let pos = *labels
+                    .get($label)
+                    .unwrap_or_else(|| panic!("Missing {:?} in {:?}", $label, labels.keys()));
+                for pressed in [true, false] {
+                    frame(
+                        vec![
+                            Event::PointerMoved(pos),
+                            Event::PointerButton {
+                                pos,
+                                button: PointerButton::Primary,
+                                pressed,
+                                modifiers: Modifiers::NONE,
+                            },
+                        ],
+                        &mut state,
+                        &mut db,
+                    );
+                }
+            }};
+        }
+        click!("添加第一张卡片");
+        click!("例如：跨段证据整合");
+        frame(
+            vec![Event::Text("跨段证据整合".into())],
+            &mut state,
+            &mut db,
+        );
+        click!("创建卡片");
+        let id = state.selected.first().expect("建卡后应保持选中").clone();
+        assert_eq!(db.cards[&id].role, Some(rc_core::CardRole::Capability));
+        assert!(db.cards[&id].body.is_empty());
+        click!("编辑");
+        click!("用自己的话写一两句；公式可以放在 $…$ 中");
+        frame(
+            vec![Event::Text("需要同时找到两条证据".into())],
+            &mut state,
+            &mut db,
+        );
+        click!("保存修改");
+        assert_eq!(db.cards[&id].body[0].text, "需要同时找到两条证据");
+        click!("删除所选卡片…");
+        click!("取消");
+        assert!(db.cards.contains_key(&id));
+        click!("删除所选卡片…");
+        click!("确认删除");
+        assert!(!store.load().unwrap().0.cards.contains_key(&id));
+        history.step(false, &store, &mut db).unwrap();
+        assert_eq!(
+            store.load().unwrap().0.cards[&id].body[0].text,
+            "需要同时找到两条证据"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -615,6 +785,7 @@ mod tests {
                             ModelKind::Domain,
                             &[],
                             true,
+                            None,
                         )
                         .unwrap();
                 },

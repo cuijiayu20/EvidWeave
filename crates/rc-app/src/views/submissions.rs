@@ -7,7 +7,7 @@ use rc_core::materials::{
     import_zip_material, link_folder_material, refresh_material, stale_sources_for_material,
     RefreshReport,
 };
-use rc_core::prompts::{build_prompt, PromptContext, PromptTemplate, TEMPLATE_VERSION};
+use rc_core::prompts::{build_prompt, PromptContext, PromptTemplate};
 use rc_core::submission::{
     apply_submission, list_merged_bundles, list_rejected_reports, reject_submission,
     rollback_submission, scan_submissions, OpResolution, OpStatus, SubmissionReview,
@@ -58,12 +58,6 @@ impl SubmissionsState {
             .unwrap_or(0);
         let text = build_prompt(template, store.root(), db, &ctx);
         self.prompt_preview = text.clone();
-        self.notice = Some(format!(
-            "已生成「{}」提示词（模板 {} {}）并复制到剪贴板。",
-            template.title(),
-            template.id(),
-            TEMPLATE_VERSION
-        ));
         text
     }
 
@@ -91,7 +85,7 @@ impl SubmissionsState {
         }
         if !out.newly_rejected.is_empty() {
             notes.push(format!(
-                "已自动拦截 {} 份不合规提交并归入 rejected/",
+                "已将 {} 份格式有误的提议归入拒绝记录",
                 out.newly_rejected.len()
             ));
         }
@@ -107,6 +101,7 @@ impl SubmissionsState {
         store: &Store,
         db: &mut Db,
         space_db: &Db,
+        clipboard: &mut crate::clipboard::Clipboard,
     ) -> Result<Option<JumpTarget>, String> {
         let mut jump = None;
         let palette = Palette::from_ui(ui);
@@ -133,7 +128,7 @@ impl SubmissionsState {
                 }
             }
             ui.separator();
-            if ui.small_button("扫描 submissions/").clicked() {
+            if ui.small_button("检查新提议").clicked() {
                 self.rescan(store, db, space_db)?;
                 if self.notice.is_none() {
                     self.notice = Some(format!(
@@ -157,10 +152,10 @@ impl SubmissionsState {
                 self.show_submissions_tab(ui, store, db, space_db, &palette, &mut jump)?;
             }
             InboxTab::Materials => {
-                self.show_materials_tab(ui, store, db, &palette, &mut jump)?;
+                self.show_materials_tab(ui, store, db, &palette, &mut jump, clipboard)?;
             }
             InboxTab::Prompts => {
-                self.show_prompts_tab(ui, store, db, &palette);
+                self.show_prompts_tab(ui, store, db, &palette, clipboard);
             }
         }
 
@@ -191,7 +186,7 @@ impl SubmissionsState {
                 .show(left, |ui| {
                     ui.strong(format!("待审提交 ({})", self.pending.len()));
                     if self.pending.is_empty() {
-                        ui.weak("submissions/ 目录下暂无待审提交。可点击上方「整理提示词库」复制给 Codex，或放入提交 JSON 后点击「扫描」。");
+                        ui.weak("还没有待审提议。可先从「整理提示词库」复制任务说明给助手，收到提议文件后再点「检查新提议」。");
                     }
                     for rev in &self.pending {
                         let sid = &rev.submission.submission_id;
@@ -307,7 +302,7 @@ impl SubmissionsState {
                 })
                 .cloned();
             let Some(rev) = selected else {
-                right.weak("选择左侧一条待审提交以查看逐项 diff 与冲突裁决。");
+                right.weak("选择左侧的一条提议，逐项对照改动并处理冲突。");
                 return;
             };
 
@@ -316,7 +311,7 @@ impl SubmissionsState {
                 ui.label(
                     theme::text(format!("审阅提交：{sid}"), theme::TITLE).strong(),
                 );
-                ui.weak(format!("hash {}", rev.content_hash));
+                ui.weak(format!("内容指纹 {}", rev.content_hash));
             });
             right.add_space(4.0);
 
@@ -470,7 +465,7 @@ impl SubmissionsState {
             let sid = rev.submission.submission_id.clone();
             reject_submission(store, &rev, &reason).map_err(|e| e.to_string())?;
             self.reject_reason.clear();
-            self.notice = Some(format!("已拒绝提交 `{sid}` 并归档至 rejected/。"));
+            self.notice = Some(format!("已拒绝提交 `{sid}` 并归入拒绝记录。"));
             self.rescan(store, db, space_db)?;
         } else if let Some(sid) = do_rollback {
             rollback_submission(store, db, &sid).map_err(|e| e.to_string())?;
@@ -488,6 +483,7 @@ impl SubmissionsState {
         db: &mut Db,
         palette: &Palette,
         jump: &mut Option<JumpTarget>,
+        clipboard: &mut crate::clipboard::Clipboard,
     ) -> Result<(), String> {
         ui.horizontal_wrapped(|ui| -> Result<(), String> {
             ui.label("材料路径（ZIP 文件或本地文件夹）：");
@@ -507,7 +503,7 @@ impl SubmissionsState {
                 let p = PathBuf::from(self.material_path_input.trim());
                 let m = import_zip_material(store, db, &p).map_err(|e| e.to_string())?;
                 self.notice = Some(format!(
-                    "已解压 ZIP 为只读快照 `{}`（hash={}），未修改原文件。",
+                    "已解压 ZIP 为只读快照 `{}`（内容指纹 {}），未修改原文件。",
                     m.id, m.snapshot_hash
                 ));
                 self.material_path_input.clear();
@@ -518,7 +514,7 @@ impl SubmissionsState {
                 let p = PathBuf::from(self.material_path_input.trim());
                 let m = link_folder_material(store, db, &p).map_err(|e| e.to_string())?;
                 self.notice = Some(format!(
-                    "已关联文件夹材料 `{}`（hash={}），原目录只读不改。",
+                    "已关联文件夹材料 `{}`（内容指纹 {}），原目录只读不改。",
                     m.id, m.snapshot_hash
                 ));
                 self.material_path_input.clear();
@@ -569,7 +565,7 @@ impl SubmissionsState {
                                     palette.flow_bg,
                                 );
                                 ui.strong(&m.id);
-                                ui.weak(format!("hash {}", m.snapshot_hash));
+                                ui.weak(format!("内容指纹 {}", m.snapshot_hash));
                                 if ui.small_button("增量刷新").clicked() {
                                     do_refresh_id = Some(m.id.clone());
                                 }
@@ -586,7 +582,7 @@ impl SubmissionsState {
                                 for af in &stale {
                                     ui.horizontal_wrapped(|ui| {
                                         ui.small(format!(
-                                            "· {}「{}」字段 `{}`（原 hash {} → 现 {}）",
+                                            "· {}「{}」字段 `{}`（原 内容指纹 {} → 现 {}）",
                                             af.entity_kind,
                                             af.entity_title,
                                             af.field_key,
@@ -654,7 +650,7 @@ impl SubmissionsState {
                                 db,
                                 ctx,
                             );
-                            ui.ctx().copy_text(prompt);
+                            clipboard.copy(ui.ctx(), prompt, "材料整理提示词");
                             self.tab = InboxTab::Prompts;
                         }
                     }
@@ -676,7 +672,7 @@ impl SubmissionsState {
         Ok(())
     }
 
-    fn show_prompts_tab(&mut self, ui: &mut Ui, store: &Store, db: &Db, palette: &Palette) {
+    fn show_prompts_tab(&mut self, ui: &mut Ui, store: &Store, db: &Db, palette: &Palette, clipboard: &mut crate::clipboard::Clipboard) {
         if self.selected_template >= PromptTemplate::ALL.len() {
             self.selected_template = 0;
         }
@@ -711,7 +707,7 @@ impl SubmissionsState {
                     extra_note: self.prompt_extra_note.clone(),
                 };
                 let text = self.trigger_prompt(tpl, store, db, ctx);
-                ui.ctx().copy_text(text);
+                clipboard.copy(ui.ctx(), text, "提示词");
             }
         });
         ui.add_space(6.0);
@@ -754,10 +750,10 @@ pub fn collect_key_entity_ids(db: &Db) -> Vec<(String, String)> {
         out.push((format!("基线 {}", b.name), b.id.clone()));
     }
     for h in db.hypotheses.values().take(3) {
-        out.push((format!("假设 H{}", h.seq), h.id.clone()));
+        out.push((format!("假设 {}", h.seq), h.id.clone()));
     }
     for e in db.experiments.values().take(2) {
-        out.push((format!("实验 E{}", e.seq), e.id.clone()));
+        out.push((format!("实验 {}", e.seq), e.id.clone()));
     }
     for s in db.slices.values().take(2) {
         out.push((format!("切片 {}", s.name), s.id.clone()));
