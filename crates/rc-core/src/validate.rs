@@ -209,9 +209,14 @@ impl Checker<'_> {
         }
     }
 
+    /// 旧卡片计算图只用于读取 M1 数据，新图随结构快照保存（设计.md §5）。
     fn graphs(&mut self) {
         let db = self.db;
         for g in db.graphs.values() {
+            self.warn(
+                &g.id,
+                "需认领：旧卡片计算图尚未对应到基线版本的组件和 commit，请核对后随新结构快照提交",
+            );
             if self.need(&g.id, "card_id", &g.card_id, Kind::Card)
                 && db.cards[&g.card_id].compute_graph_id.as_deref() != Some(g.id.as_str())
             {
