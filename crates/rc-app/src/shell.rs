@@ -31,7 +31,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, String>;
 pub use crate::navigation::Page;
-use crate::navigation::{self, STEPS, TOOLS, WORKSPACE_PAGES};
+use crate::navigation::{self, PROJECT_GROUPS, WORKSPACE_PAGES};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CompareTab {
@@ -594,16 +594,12 @@ impl App {
                     if nav(ui, Page::Guide.name(), self.page == Page::Guide) {
                         self.page = Page::Guide;
                     }
-                    theme::section(ui, "研究步骤");
-                    for (i, &page) in STEPS.iter().enumerate() {
-                        if nav(ui, &format!("{}  {}", i + 1, page.name()), self.page == page) {
-                            self.page = page;
-                        }
-                    }
-                    theme::section(ui, "配套工具");
-                    for &page in TOOLS {
-                        if nav(ui, page.name(), self.page == page) {
-                            self.page = page;
+                    for group in PROJECT_GROUPS {
+                        theme::section(ui, group.name);
+                        for &page in group.pages {
+                            if nav(ui, page.name(), self.page == page) {
+                                self.page = page;
+                            }
                         }
                     }
                 }
@@ -662,24 +658,6 @@ impl App {
     }
 
     fn content(&mut self, ui: &mut Ui) {
-        if !self.page.is_space_page() && self.page != Page::Guide {
-            ui.horizontal_wrapped(|ui| {
-                if ui.link("研究导航").clicked() {
-                    self.page = Page::Guide;
-                }
-                if let Some(step) = STEPS.iter().position(|p| *p == self.page) {
-                    ui.weak(format!("第 {} 步，共 {} 步", step + 1, STEPS.len()));
-                    if step > 0 && ui.small_button("上一步").on_hover_text(STEPS[step - 1].name()).clicked() {
-                        self.page = STEPS[step - 1];
-                    }
-                    if let Some(next) = STEPS.get(step + 1) {
-                        if ui.small_button("下一步").on_hover_text(next.name()).clicked() {
-                            self.page = *next;
-                        }
-                    }
-                }
-            });
-        }
         ui.horizontal_wrapped(|ui| {
             ui.heading(theme::text(self.page.name(), theme::HEADING));
             if self.page == Page::Compare && self.project.is_some() {
@@ -739,6 +717,11 @@ impl App {
             });
         });
         ui.weak(self.page.help());
+        if let Some(destination) = navigation::related_work(ui, self.page) {
+            self.page = destination;
+            ui.ctx().request_repaint();
+            return;
+        }
         ui.add_space(6.0);
         ui.separator();
         ui.add_space(4.0);

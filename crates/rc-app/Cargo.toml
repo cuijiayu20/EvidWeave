@@ -9,7 +9,7 @@ repository.workspace = true
 arboard = { version = "3.7", default-features = false }
 eframe = { version = "0.38.0", default-features = false, features = ["wgpu", "default_fonts", "clipboard"] }
 egui = "0.38.0"
-rc-core = { version = "0.3.0", path = "../rc-core" }
+rc-core = { version = "0.3.1", path = "../rc-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 skrifa = "0.49"

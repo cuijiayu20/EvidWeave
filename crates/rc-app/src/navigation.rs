@@ -1,4 +1,4 @@
-use egui::{Button, RichText, Ui};
+use egui::Ui;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -30,22 +30,34 @@ pub const WORKSPACE_PAGES: &[Page] = &[
     Page::Inbox,
     Page::Backup,
 ];
-pub const STEPS: &[Page] = &[
-    Page::Domain,
-    Page::Ideal,
-    Page::Compare,
-    Page::Phenomena,
-    Page::Research,
-    Page::Experiments,
-    Page::Claims,
-    Page::Outputs,
-];
-pub const TOOLS: &[Page] = &[
-    Page::MethodMaps,
-    Page::Baselines,
-    Page::RunsCompare,
-    Page::Metro,
-    Page::Submissions,
+pub struct PageGroup {
+    pub name: &'static str,
+    pub pages: &'static [Page],
+}
+
+pub const PROJECT_GROUPS: &[PageGroup] = &[
+    PageGroup {
+        name: "研究推理",
+        pages: &[Page::Compare, Page::Domain, Page::Ideal, Page::Metro],
+    },
+    PageGroup {
+        name: "结构侧",
+        pages: &[Page::MethodMaps, Page::Baselines, Page::RunsCompare],
+    },
+    PageGroup {
+        name: "研究链与产出",
+        pages: &[
+            Page::Phenomena,
+            Page::Research,
+            Page::Experiments,
+            Page::Claims,
+            Page::Outputs,
+        ],
+    },
+    PageGroup {
+        name: "协作与材料",
+        pages: &[Page::Submissions],
+    },
 ];
 
 impl Page {
@@ -81,7 +93,7 @@ impl Page {
             Self::Inbox => "先记下想法或待查的问题，选好项目后再整理。",
             Self::Backup => "将当前空间备份到 WebDAV 服务器，或从备份恢复到新的本地文件夹。",
             Self::Guide => {
-                "第一次使用可以从第一步开始。已有论文、异常样本或实验结果时，直接点相应步骤。"
+                "按手头的研究内容选择页面。可以从一条异常、一个假设、一篇论文或一组实验结果开始。"
             }
             Self::Domain => "用卡片记录已有方法怎样工作、依赖哪些假设，以及信息来自哪里。",
             Self::Ideal => "写下希望方法做到什么，在什么条件下才算达标。",
@@ -107,38 +119,84 @@ impl Page {
     }
 }
 
+fn related_pages(page: Page) -> &'static [Page] {
+    use Page::*;
+    match page {
+        Compare => &[Phenomena, Ideal],
+        Domain => &[Compare, MethodMaps],
+        Ideal => &[Compare, Claims],
+        Metro => &[Phenomena, Claims],
+        MethodMaps => &[Baselines, Domain],
+        Baselines => &[MethodMaps, RunsCompare],
+        RunsCompare => &[Experiments, Phenomena],
+        Phenomena => &[Compare, Research, RunsCompare],
+        Research => &[Phenomena, Experiments],
+        Experiments => &[Research, RunsCompare, Claims],
+        Claims => &[Experiments, Outputs],
+        Outputs => &[Claims, Submissions],
+        Submissions => &[MethodMaps, Outputs],
+        Today | Board | SpaceDomain | Inbox | Backup | Guide => &[],
+    }
+}
+
+pub fn related_work(ui: &mut Ui, page: Page) -> Option<Page> {
+    let pages = related_pages(page);
+    if pages.is_empty() {
+        return None;
+    }
+    let mut open = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.weak("相关工作");
+        for &destination in pages {
+            if ui
+                .link(destination.name())
+                .on_hover_text(destination.help())
+                .clicked()
+            {
+                open = Some(destination);
+            }
+        }
+    });
+    open
+}
+
+fn group_links(ui: &mut Ui, group: &PageGroup) -> Option<Page> {
+    let mut open = None;
+    ui.heading(group.name);
+    ui.separator();
+    for &page in group.pages {
+        if ui.link(page.name()).clicked() {
+            open = Some(page);
+        }
+        ui.small(page.help());
+        ui.add_space(4.0);
+    }
+    open
+}
+
 pub fn guide(ui: &mut Ui) -> Option<Page> {
     let mut open = None;
     egui::ScrollArea::vertical()
         .id_salt("project-guide")
         .show(ui, |ui| {
-            for (index, &page) in STEPS.iter().enumerate() {
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_sized(
-                            [170.0, 32.0],
-                            Button::new(
-                                RichText::new(format!("{}　{}", index + 1, page.name())).strong(),
-                            ),
-                        )
-                        .clicked()
-                    {
+            if ui.available_width() >= 740.0 {
+                for row in PROJECT_GROUPS.chunks(2) {
+                    ui.columns(2, |columns| {
+                        for (column, group) in columns.iter_mut().zip(row) {
+                            if let Some(page) = group_links(column, group) {
+                                open = Some(page);
+                            }
+                        }
+                    });
+                    ui.add_space(12.0);
+                }
+            } else {
+                for group in PROJECT_GROUPS {
+                    if let Some(page) = group_links(ui, group) {
                         open = Some(page);
                     }
-                    ui.label(page.help());
-                });
-                ui.add_space(3.0);
-            }
-            ui.add_space(8.0);
-            ui.separator();
-            ui.heading("配套工具");
-            for &page in TOOLS {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.link(page.name()).clicked() {
-                        open = Some(page);
-                    }
-                    ui.weak(page.help());
-                });
+                    ui.add_space(12.0);
+                }
             }
         });
     open
@@ -147,19 +205,125 @@ pub fn guide(ui: &mut Ui) -> Option<Page> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
 
     #[test]
-    fn guide_routes_are_distinct_and_have_chinese_explanations() {
+    fn each_research_page_has_one_content_group() {
+        use Page::*;
+        let expected: &[(&str, &[Page])] = &[
+            ("研究推理", &[Compare, Domain, Ideal, Metro]),
+            ("结构侧", &[MethodMaps, Baselines, RunsCompare]),
+            (
+                "研究链与产出",
+                &[Phenomena, Research, Experiments, Claims, Outputs],
+            ),
+            ("协作与材料", &[Submissions]),
+        ];
+        assert!(PROJECT_GROUPS
+            .iter()
+            .map(|g| (g.name, g.pages))
+            .eq(expected.iter().copied()));
         let all: Vec<_> = WORKSPACE_PAGES
             .iter()
-            .chain(STEPS)
-            .chain(TOOLS)
-            .chain([&Page::Guide])
+            .chain([&Guide])
+            .chain(PROJECT_GROUPS.iter().flat_map(|g| g.pages))
             .collect();
         for (i, page) in all.iter().enumerate() {
             assert!(!all[i + 1..].contains(page));
             assert!(page.name().chars().all(|c| !c.is_ascii_alphabetic()));
             assert!(!page.help().is_empty());
+            for related in related_pages(**page) {
+                assert!(all.contains(&related));
+                assert_ne!(**page, *related);
+            }
+        }
+    }
+
+    #[test]
+    fn guide_and_related_links_reopen_research_in_either_direction() {
+        use Page::*;
+        let ctx = Context::default();
+        let mut time = 0.;
+        let mut frame = |page: &mut Page, events: Vec<Event>| {
+            time += 0.15;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1249., 850.))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::Panel::left("sidebar")
+                        .exact_size(200.)
+                        .show(ui, |_| {});
+                    ui.add_space(95.);
+                    if let Some(destination) = if *page == Guide {
+                        guide(ui)
+                    } else {
+                        related_work(ui, *page)
+                    } {
+                        *page = destination;
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => {
+                        // Wrapped horizontal labels share a row origin; click only the visible text.
+                        let text_bounds = t.galley.rows.first()?.rect_without_leading_space();
+                        Some((
+                            t.galley.text().to_owned(),
+                            t.pos + text_bounds.center().to_vec2(),
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect::<std::collections::BTreeMap<String, Pos2>>()
+        };
+        let mut click = |page: &mut Page, destination: Page| {
+            let previous = *page;
+            frame(page, vec![]);
+            let labels = frame(page, vec![]);
+            let pos = labels[destination.name()];
+            frame(page, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(
+                    page,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert_eq!(
+                *page, destination,
+                "页面 {previous:?}，目标坐标 {pos:?}，页面入口 {labels:?}"
+            );
+        };
+        for &destination in PROJECT_GROUPS.iter().flat_map(|g| g.pages) {
+            let mut page = Guide;
+            click(&mut page, destination);
+        }
+        let mut page = Guide;
+        for destination in [
+            Experiments,
+            Research,
+            Experiments,
+            RunsCompare,
+            Phenomena,
+            Compare,
+            Phenomena,
+        ] {
+            click(&mut page, destination);
         }
     }
 }

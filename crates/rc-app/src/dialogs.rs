@@ -117,6 +117,9 @@ impl App {
         let modal = Modal::new(egui::Id::unique("workspace-edit")).show(ctx, |ui| {
             ui.set_width(430.0);
             ui.heading(d.kind.title());
+            if d.kind == DialogKind::NewProject {
+                ui.weak("新项目建好后，可以在研究导航中选择要记录的内容，例如实验、现象或领域知识。");
+            }
             ui.add_space(8.0);
             if d.kind.needs_name() {
                 ui.label("名称");
@@ -202,8 +205,11 @@ impl App {
             )
         }));
         if let Some((_, db)) = &self.project {
-            for p in std::iter::once(&Page::Guide).chain(crate::navigation::STEPS).chain(crate::navigation::TOOLS) {
-                items.push((p.name().into(), Action::Page(*p)));
+            items.push((Page::Guide.name().into(), Action::Page(Page::Guide)));
+            for group in crate::navigation::PROJECT_GROUPS {
+                for &page in group.pages {
+                    items.push((format!("{}  ·  {}", group.name, page.name()), Action::Page(page)));
+                }
             }
             items.extend(db.method_maps.values().map(|m| {
                 (
