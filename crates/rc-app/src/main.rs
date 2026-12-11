@@ -1,0 +1,146 @@
+mod board;
+mod canvas;
+mod compare;
+mod dialogs;
+mod history;
+#[cfg(target_os = "macos")]
+mod macos_menu;
+#[cfg(target_os = "macos")]
+mod macos_sidebar;
+mod math;
+mod settings;
+mod shell;
+mod splash;
+mod theme;
+mod views;
+
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum StartPage {
+    Work(shell::Page),
+    Splash,
+}
+
+#[derive(Default)]
+struct Options {
+    space: Option<PathBuf>,
+    demo: bool,
+    page: Option<StartPage>,
+    appearance: Option<settings::Appearance>,
+    screenshot: Option<PathBuf>,
+}
+fn options() -> Result<Options, String> {
+    parse_options(std::env::args_os().skip(1))
+}
+
+fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options, String> {
+    let mut result = Options::default();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--space") => {
+                result.space = Some(args.next().ok_or("--space 需要空间目录")?.into())
+            }
+            Some("--screenshot") => {
+                result.screenshot =
+                    Some(args.next().ok_or("--screenshot 需要 PNG 文件路径")?.into())
+            }
+            Some("--page") => {
+                result.page = Some(match args.next().as_deref().and_then(|s| s.to_str()) {
+                    Some("today") => StartPage::Work(shell::Page::Today),
+                    Some("board") => StartPage::Work(shell::Page::Board),
+                    Some("space_domain") => StartPage::Work(shell::Page::SpaceDomain),
+                    Some("inbox") => StartPage::Work(shell::Page::Inbox),
+                    Some("compare") => StartPage::Work(shell::Page::Compare),
+                    Some("domain") => StartPage::Work(shell::Page::Domain),
+                    Some("ideal") => StartPage::Work(shell::Page::Ideal),
+                    Some("metro") => StartPage::Work(shell::Page::Metro),
+                    Some("method_maps") => StartPage::Work(shell::Page::MethodMaps),
+                    Some("baselines") => StartPage::Work(shell::Page::Baselines),
+                    Some("phenomena") => StartPage::Work(shell::Page::Phenomena),
+                    Some("research") => StartPage::Work(shell::Page::Research),
+                    Some("experiments") => StartPage::Work(shell::Page::Experiments),
+                    Some("claims") => StartPage::Work(shell::Page::Claims),
+                    Some("runs_compare") => StartPage::Work(shell::Page::RunsCompare),
+                    Some("submissions") => StartPage::Work(shell::Page::Submissions),
+                    Some("outputs") => StartPage::Work(shell::Page::Outputs),
+                    Some("splash") => StartPage::Splash,
+                    _ => {
+                        return Err(
+                            "--page 需要 today|board|space_domain|inbox|compare|domain|ideal|metro|method_maps|baselines|phenomena|research|experiments|claims|runs_compare|submissions|outputs|splash"
+                                .into(),
+                        )
+                    }
+                });
+            }
+            Some("--appearance") => {
+                result.appearance = Some(match args.next().as_deref().and_then(|s| s.to_str()) {
+                    Some("light") => settings::Appearance::Light,
+                    Some("dark") => settings::Appearance::Dark,
+                    _ => return Err("--appearance 需要 light 或 dark".into()),
+                });
+            }
+            Some("--demo") => result.demo = true,
+            Some("-h" | "--help") => {
+                println!("rc-app [--space <目录>] [--demo] [--page board|compare|domain|ideal|splash] [--appearance light|dark] [--screenshot <PNG>]");
+                std::process::exit(0);
+            }
+            Some(a) if a.starts_with("-psn_") => {}
+            _ => return Err(format!("未知参数 {}", arg.to_string_lossy())),
+        }
+    }
+    Ok(result)
+}
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let opts = options()?;
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/app-icon.png"))?;
+    let viewport = egui::ViewportBuilder::default()
+        .with_icon(icon)
+        .with_title("研脉 · EvidWeave")
+        .with_inner_size([1360.0, 850.0])
+        .with_min_inner_size([920.0, 610.0]);
+    #[cfg(target_os = "macos")]
+    let viewport = viewport
+        .with_fullsize_content_view(true)
+        .with_titlebar_shown(false)
+        .with_title_shown(false)
+        .with_transparent(true);
+    let native = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "EvidWeave",
+        native,
+        Box::new(move |cc| {
+            theme::install(&cc.egui_ctx);
+            Ok(Box::new(shell::App::new(&cc.egui_ctx, opts)?))
+        }),
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    #[test]
+    fn dock_artwork_is_the_png_embedded_in_the_application_bundle_icon() {
+        let png = include_bytes!("../assets/app-icon.png");
+        let icns = include_bytes!("../assets/ResearchCanvas.icns");
+        assert!(icns.windows(png.len()).any(|chunk| chunk == png));
+        let icon = eframe::icon_data::from_png_bytes(png).unwrap();
+        assert_eq!((icon.width, icon.height), (1024, 1024));
+    }
+
+    #[test]
+    fn selects_requested_page_and_appearance() {
+        let args = ["--page", "splash", "--appearance", "dark", "--demo"];
+        let opts = parse_options(args.into_iter().map(Into::into)).unwrap();
+        assert_eq!(opts.page, Some(StartPage::Splash));
+        assert!(opts.appearance == Some(settings::Appearance::Dark) && opts.demo);
+        for args in [["--page", "unknown"], ["--appearance", "unknown"]] {
+            assert!(parse_options(args.into_iter().map(Into::into)).is_err());
+        }
+    }
+}

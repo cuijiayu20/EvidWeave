@@ -1,0 +1,27 @@
+# Public repository contents; local research spaces may live next to the source.
+/*
+!/.gitignore
+!/Cargo.toml
+!/Cargo.lock
+!/LICENSE
+!/README.md
+!/设计.md
+!/docs/
+!/crates/
+!/python/
+!/scripts/
+
+.DS_Store
+__pycache__/
+*.py[cod]
+.env
+.env.*
+*.app/
+*.zip
+*.bundle
+*.pem
+*.key
+
+.rc/
+.claude/
+.codex/

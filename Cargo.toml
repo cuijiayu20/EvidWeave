@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = ["crates/rc-core", "crates/rc-app", "crates/rc-cli"]
+
+[workspace.package]
+version = "0.2.0"
+license = "MIT"
+repository = "https://github.com/cuijiayu20/EvidWeave"
+edition = "2021"
+
+[profile.dev.package."*"]
+opt-level = 2

@@ -1,0 +1,63 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import rc
+
+
+class TestRecorder(unittest.TestCase):
+    def test_recording_does_not_overwrite_or_reuse_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = rc.start(project=str(root))
+            self.assertEqual(run.run_dir.parent, (root / "runs").resolve())
+            args = dict(dataset_id="ds_a", slice_id="sl_a", metric="acc", value=0.75, eval_id="eval_fixed")
+            run.log_eval(**args)
+            with self.assertRaises(ValueError):
+                run.log_eval(**{**args, "value": 0.5})
+            before = (run.run_dir / "rc_run.json").read_bytes()
+            with self.assertRaises(FileExistsError):
+                rc.start(run_dir=run.run_dir)
+            self.assertEqual((run.run_dir / "rc_run.json").read_bytes(), before)
+            run.finish()
+            with self.assertRaises(ValueError):
+                run.log(score=0.0)
+
+    def test_start_log_eval_finish(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ckpt = root / "best.pt"
+            ckpt.write_bytes(b"fake-weights-bytes")
+            run = rc.start(
+                project=str(root / "proj"),
+                params={"top_k": 5, "lr": 1e-4},
+                run_dir=root / "run_01",
+                seed=42,
+                version_id="mv_a0",
+                baseline_id="bl_dense",
+            )
+            run.log(step=1, loss=0.42, recall_32k=0.71)
+            eid = run.log_eval(
+                dataset_id="ds_longqa",
+                dataset_version="1.0",
+                slice_id="sl_cross_boundary",
+                slice_version=1,
+                metric="recall@5",
+                value=0.88,
+                sample_count=200,
+                protocol="exact_span_match",
+            )
+            out = run.finish(artifacts=[ckpt])
+            data = json.loads(out.read_text(encoding="utf-8"))
+            self.assertTrue(data["run_id"].startswith("run_"))
+            self.assertTrue(eid.startswith("eval_"))
+            self.assertTrue(data["finished"])
+            self.assertEqual(data["seed"], 42)
+            self.assertEqual(data["evals"][0]["eval_id"], eid)
+            self.assertEqual(len(data["artifacts"]), 1)
+            self.assertNotEqual(data["artifacts"][0]["hash"], "missing")
+
+
+if __name__ == "__main__":
+    unittest.main()

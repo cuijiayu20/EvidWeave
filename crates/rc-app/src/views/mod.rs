@@ -1,0 +1,211 @@
+//! M2 原生界面视图（方法与流程、基线实现结构、今日与空间共享、研究推理链、七站地铁图与诊断矩阵）。
+
+pub mod baselines;
+pub mod method_maps;
+pub mod metro;
+pub mod outputs;
+pub mod research;
+pub mod runs_compare;
+pub mod submissions;
+pub mod today;
+
+use crate::theme::{self, Palette};
+use egui::{CornerRadius, Frame, RichText, Stroke, Ui};
+use rc_core::Id;
+
+/// 跨视图直达跳转目标（点击地铁图站点、证据胶囊、映射节点或今日待办均可往返）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JumpTarget {
+    MethodNode {
+        map_id: Id,
+        node_id: Id,
+    },
+    BaselineComponent {
+        baseline_id: Id,
+        version_id: Id,
+        lineage_id: Option<Id>,
+    },
+    CapabilityDiagnostics(Id),
+    Phenomenon(Id),
+    Hypothesis(Id),
+    Question(Id),
+    Solution(Id),
+    Experiment(Id),
+    RunEval {
+        run_id: Id,
+        eval_id: Option<Id>,
+    },
+    Verdict(Id),
+    Claim(Id),
+    DomainCard(Id),
+    Paper(Id),
+    Gap(Id),
+}
+
+pub fn badge(ui: &mut Ui, text: &str, fg: egui::Color32, bg: egui::Color32) {
+    Frame::new()
+        .fill(bg)
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(6, 2))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(theme::META).color(fg));
+        });
+}
+
+pub fn warn_box(ui: &mut Ui, text: &str) {
+    let p = Palette::from_ui(ui);
+    Frame::new()
+        .fill(p.warn_bg)
+        .stroke(Stroke::new(1.0, p.warn))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(8)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("⚠").color(p.warn).strong());
+                ui.label(theme::text(text, theme::BODY).color(p.ink));
+            });
+        });
+}
+
+pub fn id_pill(ui: &mut Ui, id: &str) -> egui::Response {
+    let p = Palette::from_ui(ui);
+    ui.add(
+        egui::Button::new(RichText::new(id).monospace().size(theme::META).color(p.flow))
+            .fill(p.flow_bg)
+            .corner_radius(CornerRadius::same(5)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::History;
+    use egui::{Context, Pos2, RawInput, Rect};
+    use rc_core::{new_id, workspace, Kind, Store};
+
+    #[test]
+    fn all_m2_views_render_demo_cleanly_in_light_and_dark() {
+        let root = std::env::temp_dir().join(new_id(Kind::Space));
+        let (space, _) = Store::init_space(&root, "M2测试空间").unwrap();
+        let (proj_store, mut proj_db) = workspace::create_demo(&space).unwrap();
+        let (mut space_db, _) = space.load().unwrap();
+
+        let mut today = today::TodayState::default();
+        let mut inbox = today::InboxState::default();
+        let mut space_domain = today::SpaceDomainState::default();
+        let mut method_maps = method_maps::MethodMapsState::default();
+        let mut baselines = baselines::BaselinesState::default();
+        let mut research = research::ResearchState::default();
+        let mut metro = metro::MetroState::default();
+        let mut history = History::default();
+
+        let ctx = Context::default();
+        for dark in [false, true] {
+            ctx.set_theme(if dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            });
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1360., 850.))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let _ = today.show(ui, &space_db, Some(&proj_db));
+                let _ = inbox
+                    .show(
+                        ui,
+                        &mut |db, c| history.submit(&space, db, c),
+                        &mut space_db,
+                        None,
+                    )
+                    .unwrap();
+                let _ = space_domain
+                    .show(
+                        ui,
+                        &space,
+                        &mut |db, c| history.submit(&space, db, c),
+                        &mut space_db,
+                        None,
+                    )
+                    .unwrap();
+                let _ = method_maps
+                    .show(
+                        ui,
+                        &mut |db, c| history.submit(&proj_store, db, c),
+                        &mut proj_db,
+                        &space_db,
+                    )
+                    .unwrap();
+                let _ = baselines
+                    .show(
+                        ui,
+                        &mut |db, c| history.submit(&proj_store, db, c),
+                        &mut proj_db,
+                        &space_db,
+                    )
+                    .unwrap();
+                let _ = research
+                    .show_phenomena(
+                        ui,
+                        &mut |db, c| history.submit(&proj_store, db, c),
+                        &mut proj_db,
+                        &space_db,
+                    )
+                    .unwrap();
+                let _ = research
+                    .show_research(
+                        ui,
+                        &mut |db, c| history.submit(&proj_store, db, c),
+                        &mut proj_db,
+                        &space_db,
+                    )
+                    .unwrap();
+                let _ = research
+                    .show_experiments(
+                        ui,
+                        &proj_store,
+                        &mut |db, c| history.submit(&proj_store, db, c),
+                        &mut proj_db,
+                        &space_db,
+                    )
+                    .unwrap();
+                let _ = research
+                    .show_claims(
+                        ui,
+                        &mut |db, c| history.submit(&proj_store, db, c),
+                        &mut proj_db,
+                        &space_db,
+                    )
+                    .unwrap();
+                let _ = metro.show_metro(ui, &proj_db, &space_db);
+                let _ = metro.show_diagnostics(ui, &proj_db, &space_db);
+                let _ = metro.show_coverage_matrix(ui, &proj_db, &space_db);
+                let mut subs = submissions::SubmissionsState::default();
+                let _ = subs.show(ui, &proj_store, &mut proj_db, &space_db).unwrap();
+                let mut rc_cmp = runs_compare::RunsCompareState::default();
+                let _ = rc_cmp.show(ui, &proj_store, &proj_db);
+                let mut outs = outputs::OutputsState::default();
+                let _ = outs
+                    .show(
+                        ui,
+                        &proj_store,
+                        &mut |db, c| history.submit(&proj_store, db, c),
+                        &mut proj_db,
+                        &space_db,
+                        &space,
+                    )
+                    .unwrap();
+                crate::math::show_math_preview(ui, r"\frac{1}{N}\sum_{i=1}^{N} x_i", 15.0, true);
+                crate::math::show_rich_math_text(
+                    ui,
+                    r"行内 $\alpha + \sqrt{x^2}$ 与独立 $$\frac{1}{N}\sum_{i=1}^{N} x_i$$",
+                    13.0,
+                );
+            });
+            out.textures_delta.clear();
+            assert!(!out.shapes.is_empty());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

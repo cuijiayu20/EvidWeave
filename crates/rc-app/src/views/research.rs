@@ -1,0 +1,2027 @@
+//! M2b · 研究推理链四页：现象与异常 / 问题·假设·方案 / 实验·运行·判定 / 结论·判据·五问。
+//! 遵循 S7 语境隐含建边原则：用户在具体上下文按钮上操作，不暴露 27 种底层关系下拉菜单。
+
+use super::{badge, id_pill, warn_box, JumpTarget};
+use crate::history::{Change, Command, Submit};
+use crate::theme::{self, Palette};
+use egui::{CornerRadius, Frame, RichText, Stroke, Ui};
+use rc_core::derive::{
+    claim_evidence_runs, evidence_to_run, experiment_baselines, experiment_status,
+    hypothesis_baseline_coverage, hypothesis_status, scientific_question_has_support,
+    solution_implementations, unexcluded_competing_hypotheses, BaselineCoverageStatus,
+};
+use rc_core::{
+    new_id, now_ms, Anomaly, Author, Claim, ContributionDoc, Criterion, Db, EvalRecord, Experiment,
+    ExperimentKind, ExperimentPurpose, Hypothesis, HypothesisKind, HypothesisOrigin, Id, ImplRole,
+    Kind, Link, NoveltyKind, Phenomenon, PhenomenonLevel, Provenance, Question, QuestionKind, Role,
+    RunRole, Solution, Store, Verdict, VerdictKind, FIVE_QUESTIONS,
+};
+
+#[derive(Default)]
+pub struct ResearchState {
+    pub selected_phenomenon: Option<Id>,
+    pub selected_hypothesis: Option<Id>,
+    pub selected_question: Option<Id>,
+    pub selected_solution: Option<Id>,
+    pub selected_experiment: Option<Id>,
+    pub selected_run: Option<Id>,
+    pub selected_eval: Option<Id>,
+    pub selected_verdict: Option<Id>,
+    pub selected_claim: Option<Id>,
+    // 现象表单
+    new_phen_title: String,
+    new_phen_level: usize,
+    new_phen_boundary: String,
+    new_phen_refine_id: String,
+    // 异常表单
+    new_anom_sample: String,
+    new_anom_desc: String,
+    new_anom_run_idx: usize,
+    // 语境化建假设/问题/方案
+    new_hyp_stmt: String,
+    new_hyp_challenge: String,
+    new_q_title: String,
+    new_sol_title: String,
+    new_sol_mech: String,
+    // 方案绑定版本
+    bind_ver_idx: usize,
+    bind_role_ablation: bool,
+    // 实验/评测/判定表单
+    new_exp_title: String,
+    new_exp_purpose: usize,
+    new_exp_hyp_idx: usize,
+    eval_metric: String,
+    eval_value: String,
+    eval_slice: Id,
+    eval_protocol: String,
+    eval_script_version: String,
+    eval_sample_count: String,
+    run_root_input: String,
+    link_run: Id,
+    link_control: bool,
+    draft_experiment: Option<Id>,
+    verdict_hyp_idx: usize,
+    verdict_kind: usize,
+    verdict_note: String,
+    verdict_selected_ev: Vec<Id>,
+    // 结论与判据表单
+    new_claim_stmt: String,
+    new_claim_scope: String,
+    new_crit_title: String,
+    new_crit_phen: String,
+    new_crit_math: String,
+    new_crit_abs: String,
+    edit_crit_id: Option<Id>,
+    edit_crit_math: String,
+    contrib_draft: Option<ContributionDoc>,
+    notice: Option<String>,
+}
+
+impl ResearchState {
+    pub fn focus_phenomenon(&mut self, id: &str) {
+        self.selected_phenomenon = Some(id.to_owned());
+    }
+    pub fn focus_hypothesis(&mut self, id: &str) {
+        self.selected_hypothesis = Some(id.to_owned());
+    }
+    pub fn focus_question(&mut self, id: &str) {
+        self.selected_question = Some(id.to_owned());
+    }
+    pub fn focus_solution(&mut self, id: &str) {
+        self.selected_solution = Some(id.to_owned());
+    }
+    pub fn focus_experiment(&mut self, id: &str) {
+        self.selected_experiment = Some(id.to_owned());
+    }
+    pub fn focus_run_eval(&mut self, run_id: &str, eval_id: Option<&str>) {
+        self.selected_run = Some(run_id.to_owned());
+        self.selected_eval = eval_id.map(str::to_owned);
+    }
+    pub fn focus_verdict(&mut self, id: &str) {
+        self.selected_verdict = Some(id.to_owned());
+    }
+    pub fn focus_claim(&mut self, id: &str) {
+        self.selected_claim = Some(id.to_owned());
+    }
+    pub fn after_replay(&mut self) {
+        self.contrib_draft = None;
+    }
+
+    // ==================== 1. 现象与异常 ====================
+
+    pub fn show_phenomena(
+        &mut self,
+        ui: &mut Ui,
+        submit: &mut Submit,
+        db: &mut Db,
+        space_db: &Db,
+    ) -> Result<Option<JumpTarget>, String> {
+        let mut jump = None;
+        let palette = Palette::from_ui(ui);
+
+        if let Some(msg) = &self.notice {
+            warn_box(ui, msg);
+            ui.add_space(6.0);
+        }
+
+        ui.columns(2, |cols| -> Result<(), String> {
+            let left = &mut cols[0];
+            left.label(
+                theme::text("现象分层（论文现象粗线索 → 自己的现象细化）", theme::TITLE).strong(),
+            );
+            left.add_space(6.0);
+
+            Frame::new()
+                .fill(palette.panel)
+                .stroke(Stroke::new(1.0, palette.line))
+                .corner_radius(theme::CARD_RADIUS)
+                .inner_margin(8)
+                .show(left, |ui| -> Result<(), String> {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.new_phen_title)
+                                .hint_text("新现象标题")
+                                .desired_width(180.0),
+                        );
+                        egui::ComboBox::from_id_salt("phen_lvl")
+                            .selected_text(if self.new_phen_level == 0 {
+                                "论文现象（粗）"
+                            } else {
+                                "自己现象（细）"
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.new_phen_level, 0, "论文现象（粗）");
+                                ui.selectable_value(&mut self.new_phen_level, 1, "自己现象（细）");
+                            });
+                    });
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_phen_boundary)
+                            .hint_text("失效边界条件（如：实体与证据跨段落边界 > 1 段）")
+                            .desired_width(f32::INFINITY),
+                    );
+                    if self.new_phen_level == 1 {
+                        let paper_phens: Vec<Phenomenon> = db
+                            .phenomena
+                            .values()
+                            .filter(|p| p.level == PhenomenonLevel::Paper)
+                            .cloned()
+                            .collect();
+                        if !paper_phens.is_empty() {
+                            egui::ComboBox::from_id_salt("phen_refine")
+                                .selected_text(if self.new_phen_refine_id.is_empty() {
+                                    "细化自论文现象（可选）"
+                                } else {
+                                    db.phenomena
+                                        .get(&self.new_phen_refine_id)
+                                        .map(|p| p.title.as_str())
+                                        .unwrap_or(&self.new_phen_refine_id)
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.new_phen_refine_id,
+                                        String::new(),
+                                        "无",
+                                    );
+                                    for pp in &paper_phens {
+                                        ui.selectable_value(
+                                            &mut self.new_phen_refine_id,
+                                            pp.id.clone(),
+                                            &pp.title,
+                                        );
+                                    }
+                                });
+                        }
+                    }
+                    if ui.small_button("＋ 记录现象").clicked()
+                        && !self.new_phen_title.trim().is_empty()
+                    {
+                        let level = if self.new_phen_level == 0 {
+                            PhenomenonLevel::Paper
+                        } else {
+                            PhenomenonLevel::Own
+                        };
+                        let title = self.new_phen_title.trim().to_owned();
+                        let phen = Phenomenon {
+                            id: new_id(Kind::Phenomenon),
+                            title: title.clone(),
+                            statement: title,
+                            level,
+                            novelty: if level == PhenomenonLevel::Paper {
+                                NoveltyKind::Known
+                            } else {
+                                NoveltyKind::Unknown
+                            },
+                            novelty_basis: String::new(),
+                            conditions: String::new(),
+                            boundary: self.new_phen_boundary.trim().to_owned(),
+                            source_quote: None,
+                            source_block_id: None,
+                            source_ref: None,
+                            created_at: now_ms(),
+                        };
+                        let pid = phen.id.clone();
+                        let mut changes = vec![Change::put(db, phen)];
+                        if !self.new_phen_refine_id.is_empty() {
+                            let mut links = db.links.clone();
+                            links
+                                .insert(Link::new(
+                                    &pid,
+                                    Role::RefinesPhenomenon,
+                                    &self.new_phen_refine_id,
+                                ))
+                                .map_err(|e| e.to_string())?;
+                            changes.push(Change::Links {
+                                before: db.links.clone(),
+                                after: links,
+                            });
+                        }
+                        submit(db, Command::new(db, "新增现象", changes))?;
+                        self.selected_phenomenon = Some(pid);
+                        self.new_phen_title.clear();
+                        self.new_phen_boundary.clear();
+                        self.new_phen_refine_id.clear();
+                    }
+                    Ok(())
+                })
+                .inner?;
+
+            left.add_space(8.0);
+
+            let mut phens: Vec<Phenomenon> = db.phenomena.values().cloned().collect();
+            phens.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+            if self
+                .selected_phenomenon
+                .as_ref()
+                .is_none_or(|id| !db.phenomena.contains_key(id))
+            {
+                self.selected_phenomenon = phens.first().map(|p| p.id.clone());
+            }
+
+            egui::ScrollArea::vertical()
+                .id_salt("phen_list")
+                .auto_shrink([false, false])
+                .show(left, |ui| {
+                    for p in &phens {
+                        let sel = self.selected_phenomenon.as_deref() == Some(p.id.as_str());
+                        Frame::new()
+                            .fill(if sel { palette.flow_bg } else { palette.panel })
+                            .stroke(Stroke::new(
+                                if sel { 1.4 } else { 1.0 },
+                                if sel { palette.flow } else { palette.line },
+                            ))
+                            .corner_radius(theme::CARD_RADIUS)
+                            .inner_margin(8)
+                            .show(ui, |ui| {
+                                ui.set_min_width((ui.available_width() - 16.0).max(120.0));
+                                ui.horizontal_wrapped(|ui| {
+                                    badge(ui, p.level.label(), palette.flow, palette.flow_bg);
+                                    badge(ui, p.novelty.label(), palette.muted, palette.panel);
+                                    if ui
+                                        .selectable_label(sel, RichText::new(&p.title).strong())
+                                        .clicked()
+                                    {
+                                        self.selected_phenomenon = Some(p.id.clone());
+                                    }
+                                });
+                                if !p.boundary.is_empty() {
+                                    ui.small(format!("边界：{}", p.boundary));
+                                }
+                                let refined: Vec<_> = db
+                                    .links
+                                    .targets(&p.id, Role::RefinesPhenomenon)
+                                    .cloned()
+                                    .collect();
+                                if !refined.is_empty() {
+                                    ui.weak(format!("细化自：{}", refined.join("、")));
+                                }
+                                let hyps: Vec<_> =
+                                    db.links.sources(&p.id, Role::Explains).cloned().collect();
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.weak(format!("解释成因 {} 个", hyps.len()));
+                                    for hid in &hyps {
+                                        if let Some(h) = db.hypotheses.get(hid) {
+                                            if id_pill(ui, &format!("H{}", h.seq)).clicked() {
+                                                jump = Some(JumpTarget::Hypothesis(h.id.clone()));
+                                            }
+                                        }
+                                    }
+                                });
+                            });
+                        ui.add_space(6.0);
+                    }
+                });
+
+            // 右：选中现象的异常样本 + 语境化「提出成因假设」
+            let right = &mut cols[1];
+            let Some(pid) = self.selected_phenomenon.clone() else {
+                right.weak("请选择左侧一条现象。");
+                return Ok(());
+            };
+            let Some(phen) = db.phenomena.get(&pid).cloned() else {
+                return Ok(());
+            };
+
+            right.label(theme::text(format!("现象详情：{}", phen.title), theme::TITLE).strong());
+            if !phen.statement.is_empty() {
+                right.label(&phen.statement);
+            }
+            if !phen.conditions.is_empty() {
+                right.small(format!("触发条件：{}", phen.conditions));
+            }
+            right.add_space(6.0);
+
+            Frame::new()
+                .fill(palette.panel)
+                .stroke(Stroke::new(1.0, palette.line))
+                .corner_radius(theme::CARD_RADIUS)
+                .inner_margin(8)
+                .show(right, |ui| -> Result<(), String> {
+                    ui.strong("针对此现象提出成因假设（自动建立解释关系）");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_hyp_stmt)
+                            .hint_text("如：固定窗口切断实体与证据指代，而非召回排序本身失效")
+                            .desired_width(f32::INFINITY),
+                    );
+                    let space_assumps: Vec<(Id, String)> = space_db
+                        .cards
+                        .values()
+                        .filter(|c| c.parent_id.is_some())
+                        .map(|c| (c.id.clone(), format!("{} (r{})", c.title, c.rev)))
+                        .collect();
+                    if !space_assumps.is_empty() {
+                        egui::ComboBox::from_id_salt("hyp_challenge_sel")
+                            .selected_text(if self.new_hyp_challenge.is_empty() {
+                                "可选：挑战某条空间领域假设"
+                            } else {
+                                space_assumps
+                                    .iter()
+                                    .find(|(id, _)| id == &self.new_hyp_challenge)
+                                    .map(|(_, t)| t.as_str())
+                                    .unwrap_or(&self.new_hyp_challenge)
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut self.new_hyp_challenge,
+                                    String::new(),
+                                    "暂不指定",
+                                );
+                                for (cid, label) in &space_assumps {
+                                    ui.selectable_value(
+                                        &mut self.new_hyp_challenge,
+                                        cid.clone(),
+                                        label,
+                                    );
+                                }
+                            });
+                    }
+                    if ui.small_button("＋ 提出成因假设").clicked()
+                        && !self.new_hyp_stmt.trim().is_empty()
+                    {
+                        let next_seq = db
+                            .hypotheses
+                            .values()
+                            .map(|h| h.seq)
+                            .max()
+                            .unwrap_or(0)
+                            + 1;
+                        let h = Hypothesis {
+                            id: new_id(Kind::Hypothesis),
+                            seq: next_seq,
+                            kind: HypothesisKind::Cause,
+                            origin: HypothesisOrigin::Own,
+                            statement: self.new_hyp_stmt.trim().to_owned(),
+                            predictions: vec![],
+                            created_at: now_ms(),
+                        };
+                        let hid = h.id.clone();
+                        let mut links = db.links.clone();
+                        links
+                            .insert(Link::new(&hid, Role::Explains, &pid))
+                            .map_err(|e| e.to_string())?;
+                        if !self.new_hyp_challenge.is_empty() {
+                            let mut l = Link::new(
+                                &hid,
+                                Role::Challenges,
+                                format!("space/{}", self.new_hyp_challenge),
+                            );
+                            l.target_rev = space_db
+                                .cards
+                                .get(&self.new_hyp_challenge)
+                                .map(|c| c.rev);
+                            links.insert(l).map_err(|e| e.to_string())?;
+                        }
+                        submit(
+                            db,
+                            Command::new(
+                                db,
+                                "针对现象提出成因假设",
+                                vec![
+                                    Change::put(db, h),
+                                    Change::Links {
+                                        before: db.links.clone(),
+                                        after: links,
+                                    },
+                                ],
+                            ),
+                        )?;
+                        self.new_hyp_stmt.clear();
+                        self.new_hyp_challenge.clear();
+                        jump = Some(JumpTarget::Hypothesis(hid));
+                    }
+                    Ok(())
+                })
+                .inner?;
+
+            right.add_space(8.0);
+            right.strong("关联样本异常（Exhibits）");
+            let anomalies: Vec<Anomaly> = db
+                .links
+                .sources(&pid, Role::Exhibits)
+                .filter_map(|aid| db.anomalies.get(aid))
+                .cloned()
+                .collect();
+
+            for a in &anomalies {
+                Frame::new()
+                    .fill(palette.panel)
+                    .stroke(Stroke::new(1.0, palette.line))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(8)
+                    .show(right, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            badge(ui, &a.sample_key, palette.warn, palette.warn_bg);
+                            ui.strong(&a.description);
+                        });
+                        if let Some(lin) = &a.observed_lineage_id {
+                            ui.small(format!("观测组件：{lin}"));
+                        }
+                        if id_pill(ui, &format!("Run {}", a.run_id)).clicked() {
+                            jump = Some(JumpTarget::RunEval {
+                                run_id: a.run_id.clone(),
+                                eval_id: None,
+                            });
+                        }
+                    });
+                right.add_space(4.0);
+            }
+
+            let runs: Vec<Id> = db.runs.keys().cloned().collect();
+            if !runs.is_empty() {
+                if self.new_anom_run_idx >= runs.len() {
+                    self.new_anom_run_idx = 0;
+                }
+                right.add_space(6.0);
+                right.horizontal_wrapped(|ui| -> Result<(), String> {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_anom_sample)
+                            .hint_text("样本编号如 sample_099")
+                            .desired_width(120.0),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_anom_desc)
+                            .hint_text("异常现象描述")
+                            .desired_width(180.0),
+                    );
+                    if ui.small_button("＋ 记录异常样本").clicked()
+                        && !self.new_anom_sample.trim().is_empty()
+                    {
+                        let a = Anomaly {
+                            id: new_id(Kind::Anomaly),
+                            run_id: runs[self.new_anom_run_idx].clone(),
+                            sample_key: self.new_anom_sample.trim().to_owned(),
+                            sample_ref: String::new(),
+                            description: self.new_anom_desc.trim().to_owned(),
+                            provenance: Provenance::default(),
+                            observed_lineage_id: None,
+                            observed_graph_node: None,
+                            slice_id: None,
+                            conditions: String::new(),
+                        };
+                        let aid = a.id.clone();
+                        let mut links = db.links.clone();
+                        links
+                            .insert(Link::new(&aid, Role::Exhibits, &pid))
+                            .map_err(|e| e.to_string())?;
+                        submit(
+                            db,
+                            Command::new(
+                                db,
+                                "记录样本异常",
+                                vec![
+                                    Change::put(db, a),
+                                    Change::Links {
+                                        before: db.links.clone(),
+                                        after: links,
+                                    },
+                                ],
+                            ),
+                        )?;
+                        self.new_anom_sample.clear();
+                        self.new_anom_desc.clear();
+                    }
+                    Ok(())
+                })
+                .inner?;
+            }
+
+            Ok(())
+        })?;
+
+        Ok(jump)
+    }
+
+    // ==================== 2. 问题 · 假设 · 方案 ====================
+
+    pub fn show_research(
+        &mut self,
+        ui: &mut Ui,
+        submit: &mut Submit,
+        db: &mut Db,
+        _space_db: &Db,
+    ) -> Result<Option<JumpTarget>, String> {
+        let mut jump = None;
+        let palette = Palette::from_ui(ui);
+
+        ui.columns(3, |cols| -> Result<(), String> {
+            // 列 1：成因与方案假设（按基线独立覆盖）
+            let c0 = &mut cols[0];
+            c0.label(
+                theme::text("假设（竞争成因 & 方案假设 · 按基线独立覆盖）", theme::TITLE).strong(),
+            );
+            c0.add_space(6.0);
+
+            let mut hyps: Vec<Hypothesis> = db.hypotheses.values().cloned().collect();
+            hyps.sort_by_key(|h| h.seq);
+
+            egui::ScrollArea::vertical()
+                .id_salt("res_hyps")
+                .auto_shrink([false, false])
+                .show(c0, |ui| {
+                    for h in &hyps {
+                        let sel = self.selected_hypothesis.as_deref() == Some(h.id.as_str());
+                        let st = hypothesis_status(db, &h.id);
+                        let cov = hypothesis_baseline_coverage(db, &h.id);
+                        Frame::new()
+                            .fill(if sel { palette.flow_bg } else { palette.panel })
+                            .stroke(Stroke::new(
+                                if sel { 1.4 } else { 1.0 },
+                                if sel { palette.flow } else { palette.line },
+                            ))
+                            .corner_radius(theme::CARD_RADIUS)
+                            .inner_margin(8)
+                            .show(ui, |ui| {
+                                ui.set_min_width((ui.available_width() - 16.0).max(120.0));
+                                ui.horizontal_wrapped(|ui| {
+                                    badge(ui, h.kind.label(), palette.flow, palette.flow_bg);
+                                    badge(ui, st.label(), palette.ink, palette.panel);
+                                    if ui
+                                        .selectable_label(
+                                            sel,
+                                            RichText::new(format!("H{} {}", h.seq, h.statement))
+                                                .strong(),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.selected_hypothesis = Some(h.id.clone());
+                                    }
+                                });
+                                for bc in &cov {
+                                    let fg = match bc.status {
+                                        BaselineCoverageStatus::Unverified => palette.muted,
+                                        BaselineCoverageStatus::Judged(VerdictKind::Supports) => {
+                                            palette.flow
+                                        }
+                                        BaselineCoverageStatus::Judged(VerdictKind::Weakens)
+                                        | BaselineCoverageStatus::Contested => palette.warn,
+                                        _ => palette.ink,
+                                    };
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "• {}",
+                                            bc.status.label(&bc.baseline_name)
+                                        ))
+                                        .size(theme::META)
+                                        .color(fg),
+                                    );
+                                }
+                                let exps: Vec<_> =
+                                    db.links.sources(&h.id, Role::Tests).cloned().collect();
+                                if !exps.is_empty() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        for eid in &exps {
+                                            if let Some(e) = db.experiments.get(eid) {
+                                                if id_pill(ui, &format!("E{}", e.seq)).clicked() {
+                                                    jump = Some(JumpTarget::Experiment(e.id.clone()));
+                                                }
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                        ui.add_space(6.0);
+                    }
+                });
+
+            // 列 2：科学问题（含未排除竞争解释告警）
+            let c1 = &mut cols[1];
+            c1.label(theme::text("科学问题与探索问题", theme::TITLE).strong());
+            c1.add_space(6.0);
+
+            if let Some(sel_hid) = self.selected_hypothesis.clone() {
+                if let Some(h) = db.hypotheses.get(&sel_hid).cloned() {
+                    Frame::new()
+                        .fill(palette.panel)
+                        .stroke(Stroke::new(1.0, palette.line))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(8)
+                        .show(c1, |ui| -> Result<(), String> {
+                            ui.small(format!("从 H{} 提炼科学问题：", h.seq));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.new_q_title)
+                                    .hint_text("科学问题表述")
+                                    .desired_width(f32::INFINITY),
+                            );
+                            if ui.small_button("＋ 提炼科学问题").clicked()
+                                && !self.new_q_title.trim().is_empty()
+                            {
+                                let next_seq = db
+                                    .questions
+                                    .values()
+                                    .map(|q| q.seq)
+                                    .max()
+                                    .unwrap_or(0)
+                                    + 1;
+                                let q = Question {
+                                    id: new_id(Kind::Question),
+                                    seq: next_seq,
+                                    parent_id: None,
+                                    kind: QuestionKind::Scientific,
+                                    title: self.new_q_title.trim().to_owned(),
+                                    body: vec![],
+                                    closed: false,
+                                    created_at: now_ms(),
+                                };
+                                let qid = q.id.clone();
+                                let mut links = db.links.clone();
+                                links
+                                    .insert(Link::new(&qid, Role::SourcedFrom, &sel_hid))
+                                    .map_err(|e| e.to_string())?;
+                                submit(
+                                    db,
+                                    Command::new(
+                                        db,
+                                        "提炼科学问题",
+                                        vec![
+                                            Change::put(db, q),
+                                            Change::Links {
+                                                before: db.links.clone(),
+                                                after: links,
+                                            },
+                                        ],
+                                    ),
+                                )?;
+                                self.selected_question = Some(qid);
+                                self.new_q_title.clear();
+                            }
+                            Ok(())
+                        })
+                        .inner?;
+                    c1.add_space(6.0);
+                }
+            }
+
+            let mut qs: Vec<Question> = db.questions.values().cloned().collect();
+            qs.sort_by_key(|q| q.seq);
+
+            egui::ScrollArea::vertical()
+                .id_salt("res_qs")
+                .auto_shrink([false, false])
+                .show(c1, |ui| {
+                    for q in &qs {
+                        let sel = self.selected_question.as_deref() == Some(q.id.as_str());
+                        let supported = scientific_question_has_support(db, &q.id);
+                        let unexcl = unexcluded_competing_hypotheses(db, &q.id);
+                        Frame::new()
+                            .fill(if sel { palette.flow_bg } else { palette.panel })
+                            .stroke(Stroke::new(
+                                if sel { 1.4 } else { 1.0 },
+                                if sel { palette.flow } else { palette.line },
+                            ))
+                            .corner_radius(theme::CARD_RADIUS)
+                            .inner_margin(8)
+                            .show(ui, |ui| {
+                                ui.set_min_width((ui.available_width() - 16.0).max(120.0));
+                                ui.horizontal_wrapped(|ui| {
+                                    badge(ui, q.kind.label(), palette.flow, palette.flow_bg);
+                                    if ui
+                                        .selectable_label(
+                                            sel,
+                                            RichText::new(format!("Q{} {}", q.seq, q.title))
+                                                .strong(),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.selected_question = Some(q.id.clone());
+                                    }
+                                });
+                                for blk in &q.body {
+                                    if !blk.text.is_empty() {
+                                        ui.small(&blk.text);
+                                    }
+                                }
+                                if q.kind == QuestionKind::Scientific && !supported {
+                                    warn_box(ui, "尚无 Supports 成因判定作为证据基础");
+                                }
+                                if !unexcl.is_empty() {
+                                    let names = unexcl
+                                        .iter()
+                                        .map(|h| format!("H{} ({})", h.seq, h.statement))
+                                        .collect::<Vec<_>>()
+                                        .join("；");
+                                    warn_box(
+                                        ui,
+                                        &format!("同现象下仍有未排除的竞争解释：{names}"),
+                                    );
+                                }
+                            });
+                        ui.add_space(6.0);
+                    }
+                });
+
+            // 列 3：方案（区分完整实现 Full 与消融变体 Ablation）
+            let c2 = &mut cols[2];
+            c2.label(
+                theme::text("方案（完整实现 Full vs 消融变体 Ablation）", theme::TITLE).strong(),
+            );
+            c2.add_space(6.0);
+
+            if let Some(sel_qid) = self.selected_question.clone() {
+                if let Some(q) = db.questions.get(&sel_qid).cloned() {
+                    Frame::new()
+                        .fill(palette.panel)
+                        .stroke(Stroke::new(1.0, palette.line))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(8)
+                        .show(c2, |ui| -> Result<(), String> {
+                            ui.small(format!("为 Q{} 提出方案：", q.seq));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.new_sol_title)
+                                    .hint_text("方案名称")
+                                    .desired_width(f32::INFINITY),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.new_sol_mech)
+                                    .hint_text("核心机制简述")
+                                    .desired_width(f32::INFINITY),
+                            );
+                            if ui.small_button("＋ 新建方案").clicked()
+                                && !self.new_sol_title.trim().is_empty()
+                            {
+                                let next_seq = db
+                                    .solutions
+                                    .values()
+                                    .map(|s| s.seq)
+                                    .max()
+                                    .unwrap_or(0)
+                                    + 1;
+                                let s = Solution {
+                                    id: new_id(Kind::Solution),
+                                    seq: next_seq,
+                                    title: self.new_sol_title.trim().to_owned(),
+                                    intent: String::new(),
+                                    mechanism: self.new_sol_mech.trim().to_owned(),
+                                    expected_effect: String::new(),
+                                    created_at: now_ms(),
+                                };
+                                let sid = s.id.clone();
+                                let mut links = db.links.clone();
+                                links
+                                    .insert(Link::new(&sid, Role::Solves, &sel_qid))
+                                    .map_err(|e| e.to_string())?;
+                                submit(
+                                    db,
+                                    Command::new(
+                                        db,
+                                        "新增方案",
+                                        vec![
+                                            Change::put(db, s),
+                                            Change::Links {
+                                                before: db.links.clone(),
+                                                after: links,
+                                            },
+                                        ],
+                                    ),
+                                )?;
+                                self.selected_solution = Some(sid);
+                                self.new_sol_title.clear();
+                                self.new_sol_mech.clear();
+                            }
+                            Ok(())
+                        })
+                        .inner?;
+                    c2.add_space(6.0);
+                }
+            }
+
+            let mut sols: Vec<Solution> = db.solutions.values().cloned().collect();
+            sols.sort_by_key(|s| s.seq);
+
+            let versions: Vec<(Id, String)> = db
+                .versions
+                .values()
+                .map(|v| (v.id.clone(), v.label.clone().unwrap_or_else(|| v.id.clone())))
+                .collect();
+            if self.bind_ver_idx >= versions.len() {
+                self.bind_ver_idx = 0;
+            }
+
+            egui::ScrollArea::vertical()
+                .id_salt("res_sols")
+                .auto_shrink([false, false])
+                .show(c2, |ui| -> Result<(), String> {
+                    for s in &sols {
+                        let sel = self.selected_solution.as_deref() == Some(s.id.as_str());
+                        let impls = solution_implementations(db, &s.id);
+                        Frame::new()
+                            .fill(if sel { palette.flow_bg } else { palette.panel })
+                            .stroke(Stroke::new(
+                                if sel { 1.4 } else { 1.0 },
+                                if sel { palette.flow } else { palette.line },
+                            ))
+                            .corner_radius(theme::CARD_RADIUS)
+                            .inner_margin(8)
+                            .show(ui, |ui| -> Result<(), String> {
+                                ui.set_min_width((ui.available_width() - 16.0).max(120.0));
+                                if ui
+                                    .selectable_label(
+                                        sel,
+                                        RichText::new(format!("S{} {}", s.seq, s.title)).strong(),
+                                    )
+                                    .clicked()
+                                {
+                                    self.selected_solution = Some(s.id.clone());
+                                }
+                                if !s.mechanism.is_empty() {
+                                    ui.small(&s.mechanism);
+                                }
+                                if !s.expected_effect.is_empty() {
+                                    ui.weak(format!("预期效果：{}", s.expected_effect));
+                                }
+                                ui.add_space(4.0);
+                                for im in &impls {
+                                    ui.horizontal_wrapped(|ui| {
+                                        let (lbl, fg, bg) = match im.role {
+                                            ImplRole::Full => {
+                                                ("完整实现 Full", palette.flow, palette.flow_bg)
+                                            }
+                                            ImplRole::Ablation => {
+                                                ("消融变体 Ablation", palette.warn, palette.warn_bg)
+                                            }
+                                        };
+                                        badge(ui, lbl, fg, bg);
+                                        ui.small(format!(
+                                            "{} · {} ({} Runs)",
+                                            im.baseline_name,
+                                            im.version_id,
+                                            im.run_ids.len()
+                                        ));
+                                        if let Some(bid) = &im.baseline_id {
+                                            if id_pill(ui, "看版本结构 →").clicked() {
+                                                jump = Some(JumpTarget::BaselineComponent {
+                                                    baseline_id: bid.clone(),
+                                                    version_id: im.version_id.clone(),
+                                                    lineage_id: None,
+                                                });
+                                            }
+                                        }
+                                    });
+                                }
+                                if sel && !versions.is_empty() {
+                                    ui.separator();
+                                    ui.horizontal_wrapped(|ui| -> Result<(), String> {
+                                        egui::ComboBox::from_id_salt("sol_bind_ver")
+                                            .selected_text(&versions[self.bind_ver_idx].1)
+                                            .show_ui(ui, |ui| {
+                                                for (i, (_, lbl)) in versions.iter().enumerate() {
+                                                    ui.selectable_value(
+                                                        &mut self.bind_ver_idx,
+                                                        i,
+                                                        lbl,
+                                                    );
+                                                }
+                                            });
+                                        ui.checkbox(&mut self.bind_role_ablation, "消融变体");
+                                        if ui.small_button("绑定实现").clicked() {
+                                            let vid = &versions[self.bind_ver_idx].0;
+                                            let mut links = db.links.clone();
+                                            let mut l = Link::new(vid, Role::ImplementedBy, &s.id);
+                                            l.impl_role = Some(if self.bind_role_ablation {
+                                                ImplRole::Ablation
+                                            } else {
+                                                ImplRole::Full
+                                            });
+                                            links.insert(l).map_err(|e| e.to_string())?;
+                                            submit(
+                                                db,
+                                                Command::new(
+                                                    db,
+                                                    "绑定方案实现版本",
+                                                    vec![Change::Links {
+                                                        before: db.links.clone(),
+                                                        after: links,
+                                                    }],
+                                                ),
+                                            )?;
+                                        }
+                                        Ok(())
+                                    })
+                                    .inner?;
+                                }
+                                Ok(())
+                            })
+                            .inner?;
+                        ui.add_space(6.0);
+                    }
+                    Ok(())
+                })
+                .inner?;
+
+            Ok(())
+        })?;
+
+        Ok(jump)
+    }
+
+    // ==================== 3. 实验 · 运行 · 判定 ====================
+
+    pub fn show_experiments(
+        &mut self,
+        ui: &mut Ui,
+        store: &Store,
+        submit: &mut Submit,
+        db: &mut Db,
+        space_db: &Db,
+    ) -> Result<Option<JumpTarget>, String> {
+        let mut jump = None;
+        let palette = Palette::from_ui(ui);
+
+        if let Some(msg) = &self.notice {
+            warn_box(ui, msg);
+            ui.add_space(6.0);
+        }
+
+        ui.horizontal_wrapped(|ui| -> Result<(), String> {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.new_exp_title)
+                    .hint_text("新实验标题")
+                    .desired_width(180.0),
+            );
+            let purposes = [
+                (0, ExperimentPurpose::Distinguish, "区分实验"),
+                (1, ExperimentPurpose::Compare, "对比实验"),
+                (2, ExperimentPurpose::Ablation, "消融实验"),
+                (3, ExperimentPurpose::Robustness, "鲁棒性实验"),
+            ];
+            egui::ComboBox::from_id_salt("exp_purpose_sel")
+                .selected_text(purposes[self.new_exp_purpose].2)
+                .show_ui(ui, |ui| {
+                    for (idx, _, lbl) in purposes {
+                        ui.selectable_value(&mut self.new_exp_purpose, idx, lbl);
+                    }
+                });
+            let hyps: Vec<Hypothesis> = db.hypotheses.values().cloned().collect();
+            if self.new_exp_hyp_idx >= hyps.len() {
+                self.new_exp_hyp_idx = 0;
+            }
+            if !hyps.is_empty() {
+                egui::ComboBox::from_id_salt("exp_hyp_sel")
+                    .selected_text(format!("检验 H{}", hyps[self.new_exp_hyp_idx].seq))
+                    .show_ui(ui, |ui| {
+                        for (i, h) in hyps.iter().enumerate() {
+                            ui.selectable_value(
+                                &mut self.new_exp_hyp_idx,
+                                i,
+                                format!("H{} {}", h.seq, h.statement),
+                            );
+                        }
+                    });
+            }
+            if ui.button("＋ 新建实验").clicked() && !self.new_exp_title.trim().is_empty() {
+                let next_seq = db.experiments.values().map(|e| e.seq).max().unwrap_or(0) + 1;
+                let exp = Experiment {
+                    id: new_id(Kind::Experiment),
+                    seq: next_seq,
+                    kind: ExperimentKind::Comparison,
+                    title: self.new_exp_title.trim().to_owned(),
+                    purpose: String::new(),
+                    purpose_kind: purposes[self.new_exp_purpose].1,
+                    design: vec![],
+                    result: vec![],
+                    figures: vec![],
+                    updated_at: now_ms(),
+                };
+                let eid = exp.id.clone();
+                let mut changes = vec![Change::put(db, exp)];
+                if let Some(h) = hyps.get(self.new_exp_hyp_idx) {
+                    let mut links = db.links.clone();
+                    links
+                        .insert(Link::new(&eid, Role::Tests, &h.id))
+                        .map_err(|e| e.to_string())?;
+                    changes.push(Change::Links {
+                        before: db.links.clone(),
+                        after: links,
+                    });
+                }
+                submit(db, Command::new(db, "新建实验", changes))?;
+                self.selected_experiment = Some(eid);
+                self.new_exp_title.clear();
+            }
+            ui.separator();
+            if ui.button("导入外部 rc 运行").clicked() {
+                let imported = store.import_rc_runs(db).map_err(|e| e.to_string())?;
+                self.notice = Some(if imported.is_empty() {
+                    "已扫描项目 runs/ 与登记目录，运行记录没有变化。".into()
+                } else {
+                    format!(
+                        "已导入或更新 {} 条外部 rc 运行：{}",
+                        imported.len(),
+                        imported.join("、")
+                    )
+                });
+            }
+            Ok(())
+        })
+        .inner?;
+
+        ui.collapsing("外部运行目录", |ui| -> Result<(), String> {
+            ui.label(format!("默认目录：{}", store.root().join("runs").display()));
+            if let Some(project) = &db.project {
+                let mut remove = None;
+                for root in &project.run_roots {
+                    ui.horizontal(|ui| {
+                        ui.label(root);
+                        if ui.small_button("移除登记").clicked() { remove = Some(root.clone()); }
+                    });
+                }
+                if let Some(root) = remove {
+                    let mut updated = project.clone();
+                    updated.run_roots.retain(|p| p != &root);
+                    store.save_project(&updated).map_err(|e|e.to_string())?;
+                    db.project = Some(updated);
+                }
+            }
+            ui.horizontal_wrapped(|ui| -> Result<(), String> {
+                ui.add(egui::TextEdit::singleline(&mut self.run_root_input).hint_text("目录路径"));
+                if ui.button("选择文件夹…").clicked() {
+                    if let Some(p) = crate::settings::pick_folder() {
+                        self.run_root_input = p.to_string_lossy().into_owned();
+                    }
+                }
+                if ui.add_enabled(!self.run_root_input.trim().is_empty(), egui::Button::new("登记目录")).clicked() {
+                    store.add_run_root(db, std::path::Path::new(self.run_root_input.trim())).map_err(|e| e.to_string())?;
+                    self.run_root_input.clear();
+                }
+                Ok(())
+            }).inner
+        }).body_returned.transpose()?;
+
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(6.0);
+
+        let mut exps: Vec<Experiment> = db.experiments.values().cloned().collect();
+        exps.sort_by_key(|e| e.seq);
+        if self
+            .selected_experiment
+            .as_ref()
+            .is_none_or(|id| !db.experiments.contains_key(id))
+        {
+            self.selected_experiment = exps.first().map(|e| e.id.clone());
+        }
+
+        ui.columns(2, |cols| -> Result<(), String> {
+            let left = &mut cols[0];
+            egui::ScrollArea::vertical()
+                .id_salt("exp_left")
+                .auto_shrink([false, false])
+                .show(left, |ui| -> Result<(), String> {
+                    for e in &exps {
+                        let sel = self.selected_experiment.as_deref() == Some(e.id.as_str());
+                        let st = experiment_status(db, &e.id);
+                        let (actual_bls, planned_bls) = experiment_baselines(db, &e.id);
+                        Frame::new()
+                            .fill(if sel { palette.flow_bg } else { palette.panel })
+                            .stroke(Stroke::new(
+                                if sel { 1.4 } else { 1.0 },
+                                if sel { palette.flow } else { palette.line },
+                            ))
+                            .corner_radius(theme::CARD_RADIUS)
+                            .inner_margin(8)
+                            .show(ui, |ui| {
+                                ui.set_min_width((ui.available_width() - 16.0).max(140.0));
+                                ui.horizontal_wrapped(|ui| {
+                                    badge(ui, e.purpose_kind.label(), palette.flow, palette.flow_bg);
+                                    badge(ui, st.label(), palette.ink, palette.panel);
+                                    if ui
+                                        .selectable_label(
+                                            sel,
+                                            RichText::new(format!("E{} {}", e.seq, e.title)).strong(),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.selected_experiment = Some(e.id.clone());
+                                    }
+                                });
+                                let bl_names = actual_bls
+                                    .iter()
+                                    .map(|bid| {
+                                        db.baselines
+                                            .get(bid)
+                                            .map(|b| b.name.as_str())
+                                            .unwrap_or(bid)
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("、");
+                                ui.small(format!(
+                                    "已实测基线：{}",
+                                    if bl_names.is_empty() { "无" } else { &bl_names }
+                                ));
+                                if !planned_bls.is_empty() {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "计划但未运行：{}",
+                                            planned_bls.join("、")
+                                        ))
+                                        .size(theme::META)
+                                        .color(palette.warn),
+                                    );
+                                }
+                            });
+                        ui.add_space(6.0);
+                    }
+
+                    if let Some(eid) = self.selected_experiment.clone() {
+                        ui.separator();
+                        ui.strong("关联运行（Run）与切片评测（eval_id）");
+                        if self.draft_experiment.as_deref() != Some(&eid) {
+                            self.draft_experiment = Some(eid.clone());
+                            self.verdict_selected_ev.clear();
+                            self.verdict_note.clear();
+                            self.verdict_hyp_idx = 0;
+                        }
+                        ui.collapsing("关联已有运行或检验假设", |ui| -> Result<(), String> {
+                            let candidates: Vec<_> = db.runs.keys().filter(|rid| db.links.find(&eid, Role::Uses, rid).is_none()).collect();
+                            if !candidates.iter().any(|rid| **rid == self.link_run) {
+                                self.link_run = candidates.first().map(|id| (**id).clone()).unwrap_or_default();
+                            }
+                            if candidates.is_empty() {
+                                ui.weak("没有待关联的运行。请先导入外部 rc 运行。");
+                            } else {
+                                egui::ComboBox::from_id_salt("associate_run").selected_text(&self.link_run).show_ui(ui, |ui| {
+                                    for id in candidates { ui.selectable_value(&mut self.link_run, id.clone(), id); }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.selectable_value(&mut self.link_control, false, "实验组");
+                                    ui.selectable_value(&mut self.link_control, true, "对照组");
+                                });
+                                if ui.button("关联所选运行").clicked() {
+                                    let role = if self.link_control { RunRole::Control } else { RunRole::Treatment };
+                                    associate(db, submit, Link::uses(&eid, &self.link_run, role), "关联实验运行")?;
+                                }
+                            }
+                            let hyps: Vec<_> = db.hypotheses.values().filter(|h| db.links.find(&eid, Role::Tests, &h.id).is_none())
+                                .map(|h| (h.id.clone(),format!("关联检验 H{} {}",h.seq,h.statement))).collect();
+                            for (id,label) in hyps {
+                                if ui.button(label).clicked() { associate(db, submit, Link::new(&eid, Role::Tests, id), "关联检验假设")?; }
+                            }
+                            Ok(())
+                        }).body_returned.transpose()?;
+                        let run_links: Vec<(Id, RunRole)> = db
+                            .links
+                            .runs_of(&eid)
+                            .map(|(rid, r)| (rid.clone(), r))
+                            .collect();
+                        for (rid, rrole) in &run_links {
+                            if let Some(run) = db.runs.get(rid).cloned() {
+                                let is_sel = self.selected_run.as_deref() == Some(rid.as_str());
+                                let v_lbl = db
+                                    .versions
+                                    .get(&run.version_id)
+                                    .and_then(|v| v.label.clone())
+                                    .unwrap_or_else(|| run.version_id.clone());
+                                Frame::new()
+                                    .fill(if is_sel { palette.flow_bg } else { palette.panel })
+                                    .stroke(Stroke::new(1.0, palette.line))
+                                    .corner_radius(CornerRadius::same(7))
+                                    .inner_margin(8)
+                                    .show(ui, |ui| -> Result<(), String> {
+                                        ui.horizontal_wrapped(|ui| {
+                                            badge(
+                                                ui,
+                                                match rrole {
+                                                    RunRole::Control => "对照",
+                                                    RunRole::Treatment => "实验",
+                                                },
+                                                palette.flow,
+                                                palette.flow_bg,
+                                            );
+                                            if ui
+                                                .selectable_label(
+                                                    is_sel,
+                                                    RichText::new(format!("{} · {v_lbl}", run.id))
+                                                        .strong(),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.selected_run = Some(run.id.clone());
+                                            }
+                                            if let Some(mv) = db.versions.get(&run.version_id) {
+                                                if let Some(bid) = &mv.baseline_id {
+                                                    if id_pill(ui, "版本结构 →").clicked() {
+                                                        jump = Some(JumpTarget::BaselineComponent {
+                                                            baseline_id: bid.clone(),
+                                                            version_id: mv.id.clone(),
+                                                            lineage_id: None,
+                                                        });
+                                                    }
+                                                }
+                                            }
+                                        });
+                                        if run.evals.is_empty() {
+                                            ui.weak("暂无切片评测记录。");
+                                        }
+                                        for ev in &run.evals {
+                                            let ev_hi = self.selected_eval.as_deref()
+                                                == Some(ev.eval_id.as_str());
+                                            let mut chosen =
+                                                self.verdict_selected_ev.contains(&ev.eval_id);
+                                            ui.horizontal_wrapped(|ui| {
+                                                if ui
+                                                    .checkbox(&mut chosen, "")
+                                                    .on_hover_text("勾选作为下方人工判定的精确证据")
+                                                    .changed()
+                                                {
+                                                    if chosen {
+                                                        self.verdict_selected_ev
+                                                            .push(ev.eval_id.clone());
+                                                    } else {
+                                                        self.verdict_selected_ev
+                                                            .retain(|x| x != &ev.eval_id);
+                                                    }
+                                                }
+                                                let txt = format!(
+                                                    "{}｜{} (v{}) {} = {:.2}",
+                                                    ev.eval_id,
+                                                    ev.slice_id,
+                                                    ev.slice_version,
+                                                    ev.metric,
+                                                    ev.value
+                                                );
+                                                if ev_hi {
+                                                    badge(ui, &txt, palette.flow, palette.flow_bg);
+                                                } else {
+                                                    ui.small(txt);
+                                                }
+                                            });
+                                        }
+                                        if is_sel {
+                                            ui.separator();
+                                            ui.horizontal_wrapped(|ui| -> Result<(), String> {
+                                                ui.add(
+                                                    egui::TextEdit::singleline(
+                                                        &mut self.eval_metric,
+                                                    )
+                                                    .hint_text("指标如 cross_f1")
+                                                    .desired_width(90.0),
+                                                );
+                                                ui.add(
+                                                    egui::TextEdit::singleline(
+                                                        &mut self.eval_value,
+                                                    )
+                                                    .hint_text("数值")
+                                                    .desired_width(60.0),
+                                                );
+                                                let slices: Vec<_> = db.slices.values().filter(|s| db.datasets.contains_key(&s.dataset_id)).collect();
+                                                if !slices.iter().any(|s| s.id == self.eval_slice) {
+                                                    self.eval_slice = slices.first().map(|s| s.id.clone()).unwrap_or_default();
+                                                }
+                                                egui::ComboBox::from_id_salt(("append_slice",&run.id))
+                                                    .selected_text(slices.iter().find(|s| s.id == self.eval_slice).map_or_else(|| "请选择切片".into(), |s| format!("{} v{}",s.name,s.version)))
+                                                    .show_ui(ui,|ui| { for s in &slices { ui.selectable_value(&mut self.eval_slice,s.id.clone(),format!("{} v{}",s.name,s.version)); } });
+                                                ui.add(egui::TextEdit::singleline(&mut self.eval_protocol).hint_text("评测协议").desired_width(100.0));
+                                                ui.add(egui::TextEdit::singleline(&mut self.eval_script_version).hint_text("评测脚本版本").desired_width(95.0));
+                                                ui.add(egui::TextEdit::singleline(&mut self.eval_sample_count).hint_text("样本数").desired_width(65.0));
+                                                if ui.small_button("＋ 追加新 eval_id").clicked() {
+                                                    let slice = db.slices.get(&self.eval_slice).ok_or("请先登记数据集和切片")?;
+                                                    let value = self.eval_value.trim().parse::<f64>().ok().filter(|v| v.is_finite()).ok_or("请输入有限的评测数值")?;
+                                                    let sample_count = self.eval_sample_count.trim().parse::<u32>().ok().filter(|n| *n>0).ok_or("请输入正整数样本数")?;
+                                                    if self.eval_metric.trim().is_empty() || self.eval_protocol.trim().is_empty() || self.eval_script_version.trim().is_empty() {
+                                                        return Err("请填写指标、评测协议与脚本版本".into());
+                                                    }
+                                                    let mut updated = run.clone();
+                                                    let eval_id = new_id(Kind::Run).replacen("run_", "eval_", 1);
+                                                    updated.evals.push(EvalRecord { eval_id:eval_id.clone(), dataset_id:slice.dataset_id.clone(),
+                                                        dataset_version:slice.dataset_version.clone(), slice_id:slice.id.clone(), slice_version:slice.version,
+                                                        metric:self.eval_metric.trim().into(), protocol:self.eval_protocol.trim().into(), value, sample_count,
+                                                        eval_script_version:self.eval_script_version.trim().into(), created_at:now_ms() });
+                                                    submit(db,Command::new(db,"追加切片评测 eval_id",vec![Change::put(db, updated)]))?;
+                                                    self.selected_eval=Some(eval_id);
+                                                    self.eval_value.clear();
+                                                }
+                                                Ok(())
+                                            })
+                                            .inner?;
+                                        }
+                                        Ok(())
+                                    })
+                                    .inner?;
+                                ui.add_space(4.0);
+                            }
+                        }
+                    }
+                    Ok(())
+                })
+                .inner?;
+
+            // 右栏：人工判定列表 + 撰写新判定（自动内嵌 DomainCardPin）
+            let right = &mut cols[1];
+            let Some(eid) = self.selected_experiment.clone() else {
+                right.weak("请选择左侧实验。");
+                return Ok(());
+            };
+            right.label(
+                theme::text(
+                    "人工判定（Verdict · 绑定精确 eval_id 与领域卡摘录）",
+                    theme::TITLE,
+                )
+                .strong(),
+            );
+            right.add_space(6.0);
+
+            let mut verdicts: Vec<Verdict> = db
+                .verdicts
+                .values()
+                .filter(|v| v.experiment_id == eid)
+                .cloned()
+                .collect();
+            verdicts.sort_by_key(|v| v.created_at);
+
+            for v in &verdicts {
+                let is_sel = self.selected_verdict.as_deref() == Some(v.id.as_str());
+                let h_lbl = db
+                    .hypotheses
+                    .get(&v.hypothesis_id)
+                    .map(|h| format!("H{} {}", h.seq, h.statement))
+                    .unwrap_or_else(|| v.hypothesis_id.clone());
+                Frame::new()
+                    .fill(if is_sel { palette.flow_bg } else { palette.panel })
+                    .stroke(Stroke::new(
+                        if is_sel { 1.4 } else { 1.0 },
+                        if is_sel { palette.flow } else { palette.line },
+                    ))
+                    .corner_radius(theme::CARD_RADIUS)
+                    .inner_margin(8)
+                    .show(right, |ui| {
+                        ui.set_min_width((ui.available_width() - 16.0).max(140.0));
+                        ui.horizontal_wrapped(|ui| {
+                            badge(
+                                ui,
+                                v.verdict.label(),
+                                if v.verdict == VerdictKind::Supports {
+                                    palette.flow
+                                } else {
+                                    palette.warn
+                                },
+                                palette.panel,
+                            );
+                            ui.strong(h_lbl);
+                            ui.weak(&v.id);
+                        });
+                        if !v.note.is_empty() {
+                            ui.label(&v.note);
+                        }
+                        if !v.conditions.is_empty() {
+                            ui.weak(format!("成立条件：{}", v.conditions));
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            ui.small("证据：");
+                            for ev in &v.evidence {
+                                if id_pill(ui, ev).clicked() {
+                                    if let Some(run) = evidence_to_run(db, ev) {
+                                        self.selected_run = Some(run.id.clone());
+                                        self.selected_eval = if db.find_eval(ev).is_some() {
+                                            Some(ev.clone())
+                                        } else {
+                                            None
+                                        };
+                                    }
+                                }
+                            }
+                        });
+                        if !v.domain_pins.is_empty() {
+                            ui.separator();
+                            for pin in &v.domain_pins {
+                                ui.small(format!(
+                                    "[摘录] 当时引用领域卡：{} (r{}) — {}",
+                                    pin.title, pin.rev, pin.excerpt
+                                ));
+                            }
+                        }
+                    });
+                right.add_space(6.0);
+            }
+
+            let hyp_pool: Vec<Hypothesis> = db
+                .links
+                .targets(&eid, Role::Tests)
+                .filter_map(|hid| db.hypotheses.get(hid))
+                .cloned()
+                .collect();
+            if self.verdict_hyp_idx >= hyp_pool.len() {
+                self.verdict_hyp_idx = 0;
+            }
+
+            Frame::new()
+                .fill(palette.panel)
+                .stroke(Stroke::new(1.0, palette.line))
+                .corner_radius(theme::CARD_RADIUS)
+                .inner_margin(8)
+                .show(right, |ui| -> Result<(), String> {
+                    ui.strong("撰写新的人工判定（不会自动下结论）");
+                    if !hyp_pool.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            egui::ComboBox::from_id_salt("vd_hyp")
+                                .selected_text(format!("H{}", hyp_pool[self.verdict_hyp_idx].seq))
+                                .show_ui(ui, |ui| {
+                                    for (i, h) in hyp_pool.iter().enumerate() {
+                                        ui.selectable_value(
+                                            &mut self.verdict_hyp_idx,
+                                            i,
+                                            format!("H{} {}", h.seq, h.statement),
+                                        );
+                                    }
+                                });
+                            let kinds = [
+                                (0, VerdictKind::Supports, "支持"),
+                                (1, VerdictKind::Weakens, "削弱"),
+                                (2, VerdictKind::Indistinct, "暂时无法区分"),
+                            ];
+                            egui::ComboBox::from_id_salt("vd_kind")
+                                .selected_text(kinds[self.verdict_kind].2)
+                                .show_ui(ui, |ui| {
+                                    for (i, _, lbl) in kinds {
+                                        ui.selectable_value(&mut self.verdict_kind, i, lbl);
+                                    }
+                                });
+                        });
+                    }
+                    ui.small(format!(
+                        "已勾选左侧证据 ({})：{}",
+                        self.verdict_selected_ev.len(),
+                        if self.verdict_selected_ev.is_empty() {
+                            "未勾选则自动关联本实验所有 Run".into()
+                        } else {
+                            self.verdict_selected_ev.join("、")
+                        }
+                    ));
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.verdict_note)
+                            .hint_text("写出支撑此判定的具体推理与对比观察…")
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY),
+                    );
+                    let evidence: Vec<Id> = if self.verdict_selected_ev.is_empty() {
+                        db.links.runs_of(&eid).map(|(id,_)|id.clone()).collect()
+                    } else { self.verdict_selected_ev.clone() };
+                    let reason = if hyp_pool.is_empty() { Some("请先关联本实验检验的假设") }
+                        else if evidence.is_empty() { Some("请先导入并关联本实验的运行，或勾选精确评测") }
+                        else if self.verdict_note.trim().is_empty() { Some("请填写人工判定说明") } else { None };
+                    if let Some(message) = reason { ui.weak(message); }
+                    if ui.add_enabled(reason.is_none(), egui::Button::new("提交人工判定")).clicked() {
+                        let hyp = &hyp_pool[self.verdict_hyp_idx];
+                        let mut pins = Vec::new();
+                        let project_prefix = db.project.as_ref().map(|p| format!("{}/", p.id));
+                        let mut challenged_targets: Vec<String> = db
+                            .links
+                            .targets(&hyp.id, Role::Challenges)
+                            .cloned()
+                            .collect();
+                        if let Some(pref) = &project_prefix {
+                            let qid = format!("{pref}{}", hyp.id);
+                            challenged_targets.extend(
+                                space_db
+                                    .links
+                                    .targets(&qid, Role::Challenges)
+                                    .cloned(),
+                            );
+                        }
+                        for target in challenged_targets {
+                            let bare = target.rsplit('/').next().unwrap_or(&target);
+                            if let Some(card) = space_db
+                                .cards
+                                .get(bare)
+                                .or_else(|| db.cards.get(bare))
+                            {
+                                pins.push(card.to_pin());
+                            }
+                        }
+                        let vd = Verdict {
+                            id: new_id(Kind::Verdict),
+                            experiment_id: eid.clone(),
+                            hypothesis_id: hyp.id.clone(),
+                            verdict: match self.verdict_kind {
+                                0 => VerdictKind::Supports,
+                                1 => VerdictKind::Weakens,
+                                _ => VerdictKind::Indistinct,
+                            },
+                            evidence,
+                            conditions: String::new(),
+                            note: self.verdict_note.trim().to_owned(),
+                            author: Author::Human,
+                            domain_pins: pins,
+                            created_at: now_ms(),
+                        };
+                        let issues = rc_core::validate::verdict_issues(db, &vd);
+                        if let Some(issue) = issues.iter().find(|i| i.level == rc_core::Level::Error) {
+                            return Err(issue.to_string());
+                        }
+                        let vid = vd.id.clone();
+                        submit(
+                            db,
+                            Command::new(db, "提交人工判定", vec![Change::put(db, vd)]),
+                        )?;
+                        self.selected_verdict = Some(vid);
+                        self.verdict_note.clear();
+                        self.verdict_selected_ev.clear();
+                    }
+                    Ok(())
+                })
+                .inner?;
+
+            Ok(())
+        })?;
+
+        Ok(jump)
+    }
+
+    // ==================== 4. 结论 · 判据 · 五问 ====================
+
+    pub fn show_claims(
+        &mut self,
+        ui: &mut Ui,
+        submit: &mut Submit,
+        db: &mut Db,
+        space_db: &Db,
+    ) -> Result<Option<JumpTarget>, String> {
+        let mut jump = None;
+        let palette = Palette::from_ui(ui);
+
+        ui.columns(2, |cols| -> Result<(), String> {
+            let left = &mut cols[0];
+            left.label(
+                theme::text(
+                    "研究结论（Claim · 可逐级反查至 eval_id、Run、版本与当时领域卡摘录）",
+                    theme::TITLE,
+                )
+                .strong(),
+            );
+            left.add_space(6.0);
+
+            Frame::new()
+                .fill(palette.panel)
+                .stroke(Stroke::new(1.0, palette.line))
+                .corner_radius(CornerRadius::same(7))
+                .inner_margin(8)
+                .show(left, |ui| -> Result<(), String> {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_claim_stmt)
+                            .hint_text("新结论陈述")
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.horizontal(|ui| -> Result<(), String> {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.new_claim_scope)
+                                .hint_text("适用范围（如：已验证 DenseRAG & HybridBM25；需关注延迟约束）")
+                                .desired_width(280.0),
+                        );
+                        if ui.small_button("＋ 提炼结论").clicked()
+                            && !self.new_claim_stmt.trim().is_empty()
+                        {
+                            let next_seq =
+                                db.claims.values().map(|c| c.seq).max().unwrap_or(0) + 1;
+                            let sup_vds: Vec<Id> = db
+                                .verdicts
+                                .values()
+                                .filter(|v| v.verdict == VerdictKind::Supports)
+                                .map(|v| v.id.clone())
+                                .collect();
+                            let clm = Claim {
+                                id: new_id(Kind::Claim),
+                                seq: next_seq,
+                                statement: self.new_claim_stmt.trim().to_owned(),
+                                scope: self.new_claim_scope.trim().to_owned(),
+                                verdict_ids: sup_vds,
+                                created_at: now_ms(),
+                            };
+                            let cid = clm.id.clone();
+                            submit(
+                                db,
+                                Command::new(db, "提炼结论", vec![Change::put(db, clm)]),
+                            )?;
+                            self.selected_claim = Some(cid);
+                            self.new_claim_stmt.clear();
+                            self.new_claim_scope.clear();
+                        }
+                        Ok(())
+                    })
+                    .inner
+                })
+                .inner?;
+
+            left.add_space(8.0);
+
+            let mut claims: Vec<Claim> = db.claims.values().cloned().collect();
+            claims.sort_by_key(|c| c.seq);
+
+            egui::ScrollArea::vertical()
+                .id_salt("claims_scroll")
+                .auto_shrink([false, false])
+                .show(left, |ui| {
+                    for clm in &claims {
+                        let sel = self.selected_claim.as_deref() == Some(clm.id.as_str());
+                        let runs = claim_evidence_runs(db, clm);
+                        Frame::new()
+                            .fill(if sel { palette.flow_bg } else { palette.panel })
+                            .stroke(Stroke::new(
+                                if sel { 1.4 } else { 1.0 },
+                                if sel { palette.flow } else { palette.line },
+                            ))
+                            .corner_radius(theme::CARD_RADIUS)
+                            .inner_margin(10)
+                            .show(ui, |ui| {
+                                ui.set_min_width((ui.available_width() - 20.0).max(160.0));
+                                ui.horizontal_wrapped(|ui| {
+                                    badge(
+                                        ui,
+                                        &format!("C{}", clm.seq),
+                                        palette.flow,
+                                        palette.flow_bg,
+                                    );
+                                    if ui
+                                        .selectable_label(sel, RichText::new(&clm.statement).strong())
+                                        .clicked()
+                                    {
+                                        self.selected_claim = Some(clm.id.clone());
+                                    }
+                                });
+                                if !clm.scope.is_empty() {
+                                    ui.label(
+                                        RichText::new(format!("适用范围：{}", clm.scope))
+                                            .size(theme::META)
+                                            .color(palette.muted),
+                                    );
+                                }
+                                ui.small(format!(
+                                    "引用 {} 条人工判定 · 反查去重 Run {} 个",
+                                    clm.verdict_ids.len(),
+                                    runs.len()
+                                ));
+                                ui.separator();
+                                ui.strong("反向证据链追踪：");
+                                for vid in &clm.verdict_ids {
+                                    if let Some(v) = db.verdicts.get(vid) {
+                                        ui.horizontal_wrapped(|ui| {
+                                            badge(
+                                                ui,
+                                                v.verdict.label(),
+                                                palette.flow,
+                                                palette.flow_bg,
+                                            );
+                                            if id_pill(ui, &v.id).clicked() {
+                                                jump = Some(JumpTarget::Verdict(v.id.clone()));
+                                            }
+                                            if let Some(exp) = db.experiments.get(&v.experiment_id) {
+                                                if id_pill(
+                                                    ui,
+                                                    &format!("E{} {}", exp.seq, exp.title),
+                                                )
+                                                .clicked()
+                                                {
+                                                    jump =
+                                                        Some(JumpTarget::Experiment(exp.id.clone()));
+                                                }
+                                            }
+                                        });
+                                        if !v.note.is_empty() {
+                                            ui.small(format!("  判定说明：{}", v.note));
+                                        }
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.small("  原始证据：");
+                                            for ev in &v.evidence {
+                                                if let Some((run, er)) = db.find_eval(ev) {
+                                                    let lbl = format!(
+                                                        "{} ({}: {:.2} · {})",
+                                                        er.eval_id, er.metric, er.value, run.id
+                                                    );
+                                                    if id_pill(ui, &lbl).clicked() {
+                                                        jump = Some(JumpTarget::RunEval {
+                                                            run_id: run.id.clone(),
+                                                            eval_id: Some(er.eval_id.clone()),
+                                                        });
+                                                    }
+                                                } else if let Some(run) = db.runs.get(ev) {
+                                                    if id_pill(ui, &format!("Run {}", run.id))
+                                                        .clicked()
+                                                    {
+                                                        jump = Some(JumpTarget::RunEval {
+                                                            run_id: run.id.clone(),
+                                                            eval_id: None,
+                                                        });
+                                                    }
+                                                }
+                                            }
+                                        });
+                                        for pin in &v.domain_pins {
+                                            let latest_note = space_db
+                                                .cards
+                                                .get(&pin.card_id)
+                                                .map(|c| {
+                                                    if c.rev > pin.rev {
+                                                        format!("（空间已更新至 r{}）", c.rev)
+                                                    } else {
+                                                        "（与空间现版一致）".into()
+                                                    }
+                                                })
+                                                .unwrap_or_else(|| {
+                                                    "（离线独立模式·来自项目内嵌摘录）".into()
+                                                });
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "  [摘录] 领域卡 {} r{}{}：{}",
+                                                    pin.title, pin.rev, latest_note, pin.excerpt
+                                                ))
+                                                .size(theme::META)
+                                                .color(palette.flow),
+                                            );
+                                        }
+                                        ui.add_space(4.0);
+                                    }
+                                }
+                            });
+                        ui.add_space(8.0);
+                    }
+                });
+
+            // 右栏：三层研究判据（Criterion）+ 五问自检（ContributionDoc）
+            let right = &mut cols[1];
+            egui::ScrollArea::vertical()
+                .id_salt("crit_contrib_scroll")
+                .auto_shrink([false, false])
+                .show(right, |ui| -> Result<(), String> {
+                    ui.label(
+                        theme::text("研究判据（现象层 / 数学关系层 / 抽象表述层）", theme::TITLE)
+                            .strong(),
+                    );
+                    ui.add_space(4.0);
+                    let crits: Vec<Criterion> = db.criteria.values().cloned().collect();
+                    let mut save_crit_edit: Option<(Criterion, String)> = None;
+                    for c in &crits {
+                        Frame::new()
+                            .fill(palette.panel)
+                            .stroke(Stroke::new(1.0, palette.line))
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(8)
+                            .show(ui, |ui| {
+                                ui.set_min_width((ui.available_width() - 16.0).max(140.0));
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.strong(&c.title);
+                                    ui.weak(&c.id);
+                                    if self.edit_crit_id.as_deref() != Some(c.id.as_str())
+                                        && ui.small_button("编辑公式").clicked()
+                                    {
+                                        self.edit_crit_id = Some(c.id.clone());
+                                        self.edit_crit_math = c.math_layer.clone();
+                                    }
+                                });
+                                if !c.phenomenon_layer.is_empty() {
+                                    ui.small(format!("现象层：{}", c.phenomenon_layer));
+                                }
+                                if self.edit_crit_id.as_deref() == Some(c.id.as_str()) {
+                                    ui.small("数学关系层（直接输入 LaTeX 表达式，如 \\frac{1}{N}\\sum_{i=1}^{N} x_i）：");
+                                    ui.add(
+                                        egui::TextEdit::multiline(&mut self.edit_crit_math)
+                                            .desired_rows(2)
+                                            .desired_width(f32::INFINITY),
+                                    );
+                                    if !self.edit_crit_math.trim().is_empty() {
+                                        crate::math::show_math_preview(
+                                            ui,
+                                            &self.edit_crit_math,
+                                            theme::TITLE,
+                                            true,
+                                        );
+                                    }
+                                    ui.horizontal(|ui| {
+                                        if ui.small_button("保存公式（未写完也可保存）").clicked() {
+                                            save_crit_edit =
+                                                Some((c.clone(), self.edit_crit_math.clone()));
+                                        }
+                                        if ui.small_button("取消").clicked() {
+                                            self.edit_crit_id = None;
+                                        }
+                                    });
+                                } else if !c.math_layer.is_empty() {
+                                    ui.small("数学关系层：");
+                                    if crate::math::contains_math(&c.math_layer)
+                                        || c.math_layer.contains('_')
+                                        || c.math_layer.contains('^')
+                                    {
+                                        crate::math::show_math_preview(
+                                            ui,
+                                            &c.math_layer,
+                                            theme::TITLE,
+                                            true,
+                                        );
+                                    }
+                                    ui.label(
+                                        RichText::new(&c.math_layer)
+                                            .monospace()
+                                            .size(theme::CAPTION)
+                                            .color(palette.muted),
+                                    );
+                                }
+                                if !c.abstract_layer.is_empty() {
+                                    ui.small(format!("抽象层：{}", c.abstract_layer));
+                                }
+                                if !c.applicable_conditions.is_empty() {
+                                    ui.weak(format!("适用条件：{}", c.applicable_conditions));
+                                }
+                            });
+                        ui.add_space(4.0);
+                    }
+                    if let Some((mut updated, new_math)) = save_crit_edit {
+                        updated.math_layer = new_math;
+                        submit(
+                            db,
+                            Command::new(db, "更新判据数学表达式", vec![Change::put(db, updated)]),
+                        )?;
+                        self.edit_crit_id = None;
+                    }
+                    Frame::new()
+                        .fill(palette.panel)
+                        .stroke(Stroke::new(1.0, palette.line))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(8)
+                        .show(ui, |ui| -> Result<(), String> {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.new_crit_title)
+                                    .hint_text("新判据标题")
+                                    .desired_width(f32::INFINITY),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.new_crit_phen)
+                                    .hint_text("现象层描述")
+                                    .desired_width(f32::INFINITY),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.new_crit_math)
+                                    .hint_text("数学关系层（直接写 LaTeX，如 \\frac{1}{N}\\sum_{i=1}^{N} x_i）")
+                                    .desired_width(f32::INFINITY),
+                            );
+                            if !self.new_crit_math.trim().is_empty() {
+                                crate::math::show_math_preview(
+                                    ui,
+                                    &self.new_crit_math,
+                                    theme::TITLE,
+                                    true,
+                                );
+                            }
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.new_crit_abs)
+                                    .hint_text("抽象表述层（可选）")
+                                    .desired_width(f32::INFINITY),
+                            );
+                            if ui.small_button("＋ 新增三层判据").clicked()
+                                && !self.new_crit_title.trim().is_empty()
+                            {
+                                let cr = Criterion {
+                                    id: new_id(Kind::Criterion),
+                                    title: self.new_crit_title.trim().to_owned(),
+                                    phenomenon_layer: self.new_crit_phen.trim().to_owned(),
+                                    math_layer: self.new_crit_math.trim().to_owned(),
+                                    abstract_layer: self.new_crit_abs.trim().to_owned(),
+                                    variables: String::new(),
+                                    applicable_conditions: String::new(),
+                                    design_implication: String::new(),
+                                    failure_prediction: String::new(),
+                                    source_block_id: None,
+                                    created_at: now_ms(),
+                                };
+                                submit(
+                                    db,
+                                    Command::new(db, "新增研究判据", vec![Change::put(db, cr)]),
+                                )?;
+                                self.new_crit_title.clear();
+                                self.new_crit_phen.clear();
+                                self.new_crit_math.clear();
+                                self.new_crit_abs.clear();
+                            }
+                            Ok(())
+                        })
+                        .inner?;
+
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.label(theme::text("贡献自检五问（ContributionDoc）", theme::TITLE).strong());
+                    ui.add_space(4.0);
+
+                    if self.contrib_draft.is_none() {
+                        self.contrib_draft = Some(db.contribution_doc.clone());
+                    }
+                    if let Some(draft) = &mut self.contrib_draft {
+                        for (idx, q) in FIVE_QUESTIONS.iter().enumerate() {
+                            ui.small(RichText::new(*q).strong());
+                            ui.add(
+                                egui::TextEdit::multiline(&mut draft.answers[idx].text)
+                                    .desired_rows(2)
+                                    .desired_width(f32::INFINITY),
+                            );
+                            ui.add_space(4.0);
+                        }
+                        if ui.button("保存五问自检").clicked() {
+                            let after = draft.clone();
+                            let cmd = Command::new(
+                                db,
+                                "更新五问自检",
+                                vec![Change::ContributionDoc {
+                                    before: db.contribution_doc.clone(),
+                                    after: after.clone(),
+                                }],
+                            );
+                            submit(db, cmd)?;
+                        }
+                    }
+                    Ok(())
+                })
+                .inner?;
+
+            Ok(())
+        })?;
+
+        Ok(jump)
+    }
+}
+
+
+fn associate(db: &mut Db, submit: &mut Submit, link: Link, label: &str) -> Result<(), String> {
+    let mut links = db.links.clone();
+    links.insert(link).map_err(|e| e.to_string())?;
+    submit(db, Command::new(db, label, vec![Change::Links { before: db.links.clone(), after: links }]))
+}
+
+#[cfg(test)]
+mod workflow_tests {
+    use super::*;
+    use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape};
+
+    #[test]
+    fn submit_button_refuses_empty_or_foreign_evidence_and_accepts_local_evidence() {
+        let (space,space_db)=Store::init_space(rc_core::testutil::tmpdir("verdict-button"),"space").unwrap();
+        let (store, demo)=rc_core::workspace::create_demo(&space).unwrap();
+        let original=demo.verdicts.values().find(|v|v.evidence.iter().any(|e|demo.find_eval(e).is_some())).unwrap();
+        let eid=&original.experiment_id;
+        let good=original.evidence.iter().find(|e|demo.find_eval(e).is_some()).unwrap();
+        let foreign=demo.runs.values().find(|r|demo.links.find(eid,Role::Uses,&r.id).is_none() && !r.evals.is_empty()).unwrap().evals[0].eval_id.clone();
+        for (selection, clear_runs, expected) in [(vec![],true,false),(vec![foreign.clone()],false,false),(vec![good.clone()],false,true)] {
+            let mut db=demo.clone();
+            db.verdicts.clear();
+            if clear_runs {
+                let linked: Vec<_>=db.links.runs_of(eid).map(|(id,_)|id.clone()).collect();
+                for id in linked { db.links.remove(eid,Role::Uses,&id); }
+            }
+            let mut state=ResearchState { selected_experiment:Some(eid.clone()), draft_experiment:Some(eid.clone()),
+                verdict_note:"人工对照结果".into(), verdict_selected_ev:selection, ..Default::default() };
+            let ctx=Context::default();
+            let mut saved=0;
+            let mut surfaced_error=false;
+            let mut frame=|events:Vec<Event>| {
+                let mut out=ctx.run_ui(RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(1600.,1100.))),events,..Default::default()},|ui| {
+                    if state.show_experiments(ui,&store,&mut |_,_|{saved+=1;Ok(())},&mut db,&space_db).is_err() {surfaced_error=true;}
+                });
+                out.textures_delta.clear();
+                out.shapes.into_iter().find_map(|shape| match shape.shape {
+                    Shape::Text(t) if t.galley.text()=="提交人工判定" => Some(t.visual_bounding_rect().center()), _=>None
+                })
+            };
+            frame(vec![]);
+            let pos=frame(vec![]).expect("判定按钮可见");
+            frame(vec![Event::PointerMoved(pos)]);
+            for pressed in [true,false] {
+                frame(vec![Event::PointerButton { pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::default() }]);
+            }
+            assert_eq!(saved,usize::from(expected));
+            assert_eq!(surfaced_error,!clear_runs && !expected);
+        }
+    }
+}
