@@ -4,6 +4,7 @@ mod board;
 mod canvas;
 mod compare;
 mod clipboard;
+mod cli_panel;
 mod dialogs;
 mod history;
 #[cfg(target_os = "macos")]
@@ -29,7 +30,9 @@ enum StartPage {
 struct Options {
     space: Option<PathBuf>,
     demo: bool,
+    cli_open: bool,
     page: Option<StartPage>,
+    tab: usize,
     appearance: Option<settings::Appearance>,
     screenshot: Option<PathBuf>,
 }
@@ -53,6 +56,7 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
                     Some("today") => StartPage::Work(shell::Page::Today),
                     Some("board") => StartPage::Work(shell::Page::Board),
                     Some("guide") => StartPage::Work(shell::Page::Guide),
+                    Some("settings") => StartPage::Work(shell::Page::Settings),
                     Some("backup") => StartPage::Work(shell::Page::Backup),
                     Some("space_domain") => StartPage::Work(shell::Page::SpaceDomain),
                     Some("inbox") => StartPage::Work(shell::Page::Inbox),
@@ -63,16 +67,24 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
                     Some("method_maps") => StartPage::Work(shell::Page::MethodMaps),
                     Some("baselines") => StartPage::Work(shell::Page::Baselines),
                     Some("phenomena") => StartPage::Work(shell::Page::Phenomena),
+                    Some("observations") => {result.tab=1; StartPage::Work(shell::Page::Phenomena)}
+                    Some("retests") => {result.tab=2; StartPage::Work(shell::Page::Phenomena)}
+                    Some("predictions") => {result.tab=1; StartPage::Work(shell::Page::Research)}
+                    Some("solutions") => {result.tab=2; StartPage::Work(shell::Page::Research)}
+                    Some("comparisons") => {result.tab=1; StartPage::Work(shell::Page::Experiments)}
+                    Some("run_context") => {result.tab=2; StartPage::Work(shell::Page::Experiments)}
+                    Some("evolution") => {result.tab=1; StartPage::Work(shell::Page::Claims)}
                     Some("research") => StartPage::Work(shell::Page::Research),
                     Some("experiments") => StartPage::Work(shell::Page::Experiments),
                     Some("claims") => StartPage::Work(shell::Page::Claims),
                     Some("runs_compare") => StartPage::Work(shell::Page::RunsCompare),
+                    Some("cli") => {result.cli_open = true; StartPage::Work(shell::Page::Submissions)}
                     Some("submissions") => StartPage::Work(shell::Page::Submissions),
                     Some("outputs") => StartPage::Work(shell::Page::Outputs),
                     Some("splash") => StartPage::Splash,
                     _ => {
                         return Err(
-                            "--page 需要 guide|backup|today|board|space_domain|inbox|compare|domain|ideal|metro|method_maps|baselines|phenomena|research|experiments|claims|runs_compare|submissions|outputs|splash"
+                            "--page 需要 guide|settings|backup|today|board|space_domain|inbox|compare|domain|ideal|metro|method_maps|baselines|phenomena|observations|retests|research|predictions|solutions|experiments|comparisons|run_context|claims|evolution|runs_compare|cli|submissions|outputs|splash"
                                 .into(),
                         )
                     }
@@ -87,7 +99,7 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
             }
             Some("--demo") => result.demo = true,
             Some("-h" | "--help") => {
-                println!("rc-app [--space <目录>] [--demo] [--page guide|backup|board|compare|domain|ideal|…] [--appearance light|dark] [--screenshot <PNG>]");
+                println!("rc-app [--space <目录>] [--demo] [--page guide|settings|backup|cli|board|compare|domain|ideal|…] [--appearance light|dark] [--screenshot <PNG>]");
                 std::process::exit(0);
             }
             Some(a) if a.starts_with("-psn_") => {}

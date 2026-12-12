@@ -1,3 +1,5 @@
+mod ai_ops;
+
 use rc_core::{workspace, Level, Store};
 use std::{
     collections::BTreeMap,
@@ -6,7 +8,35 @@ use std::{
     process::ExitCode,
 };
 
-const USAGE: &str = "rc-cli validate <空间或项目目录>\nrc-cli migrate <旧工作区目录或 workspace.json> <默认空间目录>\nrc-cli upgrade <项目目录>\nrc-cli import-rc <项目目录>\nrc-cli demo <演示空间目录>\nrc-cli export-weekly <项目目录> <输出.md> [空间目录]\nrc-cli export-paper <项目目录> <输出目录> [空间目录]\nrc-cli review-submissions <项目目录> [空间目录]\nrc-cli refresh-materials <项目目录>";
+const USAGE: &str = "rc-cli guide                                    # 查看项目操作示例和命令说明
+rc-cli inspect <项目或空间目录> [--json]         # 导出项目概览、版本研究链与差异摘要
+rc-cli list <项目或空间目录> <kind> [--json]     # 列出指定类型全部实体或 link
+rc-cli get <项目或空间目录> <id> [--json]        # 读取实体、入出关系（版本附带研究链与父版本 diff）
+rc-cli search <项目或空间目录> <关键词> [--json] # 全局搜索实体
+rc-cli put <项目或空间目录> <kind> '<json>'|@file.json [--json]
+rc-cli delete <项目或空间目录> <kind> <id> [--json]
+rc-cli link <项目或空间目录> <from> <role> <to> [--run-role control|treatment|reference] [--impl-role full|ablation] [--json]
+rc-cli unlink <项目或空间目录> <from> <role> <to> [--json]
+rc-cli add-baseline <项目> <名称> [--summary 简述] [--paper-only] [--commit C] [--code file:line:symbol] [--json]
+rc-cli derive-version <项目> <父版本ID> <新版本名> [--note 改动说明] [--change 改动条目] [--commit C] [--param k=v] [--add-comp 组件名] [--parent-lin 父lin_] [--code file:line:sym] [--method-map mm_id] [--json]
+rc-cli add-method-map <项目> <标题> [--kind architecture|flowchart|hybrid] [--baseline bl_id] [--version mv_id] [--json]
+rc-cli add-method-node <项目> <mm_id> <标题> [--parent 父节点ID] [--kind module|step|decision|start|end] [--summary 简述] [--code file:line:sym] [--x 40] [--y 80] [--json]
+rc-cli add-method-edge <项目> <mm_id> <from_node> <to_node> [--label 标签] [--condition 条件] [--loop] [--exit 退出条件] [--json]
+rc-cli map-node <项目> <mm_id> <mn_id> <bl_id> <mv_id> <lin_id|code:file:line:sym|script:path> [--note 说明] [--json]
+rc-cli add-experiment <项目> <标题> [--purpose 目的] [--kind distinguish|compare|ablation|robustness|measure|diagnose] [--tests h_id] [--plans mv_id] [--json]
+rc-cli add-verdict <项目> <exp_id> <h_id> <supports|weakens|indistinct> <ev1,ev2> [--note 理由] [--conditions 条件] [--space 空间目录] [--json]
+rc-cli add-claim <项目> <结论陈述> <vd1,vd2> [--scope 适用范围] [--answers q_id] [--json]
+rc-cli validate <空间或项目目录>
+rc-cli migrate <旧工作区目录或 workspace.json> <默认空间目录>
+rc-cli upgrade <项目目录>
+rc-cli import-rc <项目目录>
+rc-cli demo <演示空间目录>
+rc-cli export-weekly <项目目录> <输出.md> [空间目录]
+rc-cli export-paper <项目目录> <输出目录> [空间目录]
+rc-cli review-submissions <项目目录> [空间目录]
+rc-cli refresh-materials <项目目录>
+源码定位：add-baseline、derive-version、add-method-node、map-node、put、get、inspect 可加 --source-root <源码目录>。
+默认相对项目目录。路径示例 src/model.py:42:Encoder.forward，行号从 1 起。";
 
 fn load_for_export(path: &str, space: bool) -> Result<rc_core::Db, String> {
     let (db, mut issues) = Store::new(path).load().map_err(|e| e.to_string())?;
@@ -87,6 +117,27 @@ fn resolved(path: &Path) -> Result<PathBuf, String> {
 }
 
 fn run(args: &[String]) -> Result<bool, String> {
+    let as_json = args.iter().any(|a| a == "--json");
+    let mut clean: Vec<String> = args
+        .iter()
+        .filter(|a| a.as_str() != "--json")
+        .cloned()
+        .collect();
+    let mut source_root = None;
+    if matches!(clean.first().map(String::as_str), Some("get" | "inspect" | "put" | "add-baseline" | "derive-version" | "add-method-node" | "map-node")) {
+        if let Some(index) = clean.iter().position(|arg| arg == "--source-root") {
+            let dir = clean.get(index + 1).filter(|v| !v.is_empty() && !v.starts_with("--"))
+                .ok_or("--source-root 需要源码根目录")?;
+            let path = Path::new(dir);
+            if !path.is_dir() { return Err(format!("找不到源码根目录 {dir}")); }
+            source_root = Some(path.to_owned());
+            clean.drain(index..index + 2);
+            if clean.iter().any(|arg| arg == "--source-root") {
+                return Err("请只指定一个源码根目录".into());
+            }
+        }
+    }
+    let source = |project: &str| source_root.clone().unwrap_or_else(|| PathBuf::from(project));
     let open_space = |path: &str, name: &str| {
         let store = Store::new(path);
         if !store.root().join(rc_core::store::SPACE_FILE).exists() {
@@ -94,7 +145,76 @@ fn run(args: &[String]) -> Result<bool, String> {
         }
         Ok::<_, String>(store)
     };
-    match args {
+    match clean.as_slice() {
+        [cmd] if cmd == "--version" || cmd == "-V" => {
+            println!("rc-cli {}", env!("CARGO_PKG_VERSION"));
+            Ok(true)
+        }
+        [cmd] if cmd == "guide" => {
+            println!("{}", ai_ops::AI_GUIDE);
+            Ok(true)
+        }
+        [cmd, root] if cmd == "inspect" => ai_ops::cmd_inspect(Path::new(root), &source(root), as_json),
+        [cmd, root, kind] if cmd == "list" => ai_ops::cmd_list(Path::new(root), kind, as_json),
+        [cmd, root, id] if cmd == "get" => ai_ops::cmd_get(Path::new(root), &source(root), id, as_json),
+        [cmd, root, query] if cmd == "search" => ai_ops::cmd_search(Path::new(root), query, as_json),
+        [cmd, root, kind, raw] if cmd == "put" => {
+            ai_ops::cmd_put(Path::new(root), &source(root), kind, raw, as_json)
+        }
+        [cmd, root, kind, id] if cmd == "delete" => {
+            ai_ops::cmd_delete(Path::new(root), kind, id, as_json)
+        }
+        [cmd, root, from, role, to, extra @ ..] if cmd == "link" => {
+            ai_ops::cmd_link(Path::new(root), from, role, to, extra, as_json)
+        }
+        [cmd, root, from, role, to] if cmd == "unlink" => {
+            ai_ops::cmd_unlink(Path::new(root), from, role, to, as_json)
+        }
+        [cmd, root, name, extra @ ..] if cmd == "add-baseline" => {
+            ai_ops::cmd_add_baseline(Path::new(root), &source(root), name, extra, as_json)
+        }
+        [cmd, root, parent, label, extra @ ..] if cmd == "derive-version" => {
+            ai_ops::cmd_derive_version(Path::new(root), &source(root), parent, label, extra, as_json)
+        }
+        [cmd, root, title, extra @ ..] if cmd == "add-method-map" => {
+            ai_ops::cmd_add_method_map(Path::new(root), title, extra, as_json)
+        }
+        [cmd, root, mm_id, title, extra @ ..] if cmd == "add-method-node" => {
+            ai_ops::cmd_add_method_node(Path::new(root), &source(root), mm_id, title, extra, as_json)
+        }
+        [cmd, root, mm_id, from, to, extra @ ..] if cmd == "add-method-edge" => {
+            ai_ops::cmd_add_method_edge(Path::new(root), mm_id, from, to, extra, as_json)
+        }
+        [cmd, root, mm_id, mn_id, bl_id, mv_id, target, extra @ ..] if cmd == "map-node" => {
+            ai_ops::cmd_map_node(
+                Path::new(root),
+                &source(root),
+                mm_id,
+                mn_id,
+                bl_id,
+                mv_id,
+                target,
+                extra,
+                as_json,
+            )
+        }
+        [cmd, root, title, extra @ ..] if cmd == "add-experiment" => {
+            ai_ops::cmd_add_experiment(Path::new(root), title, extra, as_json)
+        }
+        [cmd, root, exp_id, hyp_id, verdict, ev_csv, extra @ ..] if cmd == "add-verdict" => {
+            ai_ops::cmd_add_verdict(
+                Path::new(root),
+                exp_id,
+                hyp_id,
+                verdict,
+                ev_csv,
+                extra,
+                as_json,
+            )
+        }
+        [cmd, root, stmt, vds_csv, extra @ ..] if cmd == "add-claim" => {
+            ai_ops::cmd_add_claim(Path::new(root), stmt, vds_csv, extra, as_json)
+        }
         [cmd, root] if cmd == "validate" => validate(Path::new(root)),
         [cmd, old, root] if cmd == "migrate" => {
             let input = Path::new(old).canonicalize().map_err(|e| e.to_string())?;
@@ -235,5 +355,178 @@ fn main() -> ExitCode {
             eprintln!("{e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rc_core::{new_id, Kind};
+
+    fn args(xs: &[&str]) -> Vec<String> {
+        xs.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn ai_cli_full_read_write_workflow_roundtrip() {
+        let root = std::env::temp_dir().join(new_id(Kind::Space));
+        let (space, _) = Store::init_space(&root, "CLI 测试空间").unwrap();
+        let (proj_store, _) = workspace::create_demo(&space).unwrap();
+        let proj = proj_store.root().to_str().unwrap();
+
+        // 1. guide / inspect / list / get / search
+        assert!(run(&args(&["guide"])).unwrap());
+        assert!(run(&args(&["inspect", proj, "--json"])).unwrap());
+        assert!(run(&args(&["list", proj, "version", "--json"])).unwrap());
+        assert!(run(&args(&["get", proj, "mv_a2", "--json"])).unwrap());
+        assert!(run(&args(&["search", proj, "重排", "--json"])).unwrap());
+
+        // 2. add-baseline -> derive-version (带改动记录、参数与新增子组件)
+        assert!(run(&args(&[
+            "add-baseline",
+            proj,
+            "GraphRAG",
+            "--summary",
+            "图谱检索基线",
+            "--json"
+        ]))
+        .unwrap());
+        let (db, _) = proj_store.load().unwrap();
+        let graph_bl = db
+            .baselines
+            .values()
+            .find(|b| b.name == "GraphRAG")
+            .expect("应新建 GraphRAG 基线");
+        let root_ver_id = graph_bl.root_version_id.clone().unwrap();
+        let root_mm_id = db.versions[&root_ver_id].method_map_id.clone().unwrap();
+
+        assert!(run(&args(&[
+            "derive-version",
+            proj,
+            &root_ver_id,
+            "GraphRAG v1",
+            "--note",
+            "加入局部子图重排",
+            "--change",
+            "新增子图重排模块",
+            "--param",
+            "hops=2",
+            "--add-comp",
+            "子图重排器",
+            "--code",
+            "graph/rerank.py:42:rerank_subgraph",
+            "--json"
+        ]))
+        .unwrap());
+
+        // 3. 在抽象架构图下添加父节点与嵌套子节点并映射代码
+        assert!(run(&args(&[
+            "add-method-node",
+            proj,
+            &root_mm_id,
+            "子图检索层",
+            "--kind",
+            "module",
+            "--code",
+            "graph/search.py:18:retrieve",
+            "--json"
+        ]))
+        .unwrap());
+        let (db, _) = proj_store.load().unwrap();
+        let parent_mn_id = db.method_maps[&root_mm_id]
+            .nodes
+            .iter()
+            .find(|n| n.title == "子图检索层")
+            .unwrap()
+            .id
+            .clone();
+        assert!(run(&args(&[
+            "add-method-node",
+            proj,
+            &root_mm_id,
+            "实体邻居扩展",
+            "--parent",
+            &parent_mn_id,
+            "--code",
+            "graph/search.py:55:expand_neighbors",
+            "--json"
+        ]))
+        .unwrap());
+
+        // 4. 新建实验并关联假设、版本，并直接写入 Verdict 与 Claim（全量直写权限）
+        let (db, _) = proj_store.load().unwrap();
+        let v1_id = db
+            .versions
+            .values()
+            .find(|v| v.label.as_deref() == Some("GraphRAG v1"))
+            .unwrap()
+            .id
+            .clone();
+        assert!(run(&args(&[
+            "add-experiment",
+            proj,
+            "GraphRAG 子图重排对比",
+            "--kind",
+            "compare",
+            "--tests",
+            "h_sol_1",
+            "--plans",
+            &v1_id,
+            "--json"
+        ]))
+        .unwrap());
+        let (db, _) = proj_store.load().unwrap();
+        let new_exp = db
+            .experiments
+            .values()
+            .find(|e| e.title == "GraphRAG 子图重排对比")
+            .unwrap()
+            .id
+            .clone();
+        assert!(run(&args(&[
+            "link",
+            proj,
+            &new_exp,
+            "uses",
+            "run_a2",
+            "--run-role",
+            "treatment",
+            "--json"
+        ]))
+        .unwrap());
+        assert!(run(&args(&[
+            "add-verdict",
+            proj,
+            &new_exp,
+            "h_sol_1",
+            "supports",
+            "eval_a2_v1",
+            "--note",
+            "AI CLI 直接写入验证判定",
+            "--json"
+        ]))
+        .unwrap());
+        let (db, _) = proj_store.load().unwrap();
+        let new_vd = db
+            .verdicts
+            .values()
+            .find(|v| v.experiment_id == new_exp)
+            .unwrap()
+            .id
+            .clone();
+        assert!(run(&args(&[
+            "add-claim",
+            proj,
+            "GraphRAG 子图重排在跨段多跳任务上保持稳定增益",
+            &new_vd,
+            "--scope",
+            "32k 跨段切片",
+            "--json"
+        ]))
+        .unwrap());
+
+        // 5. 最终全项目校验通过（0 Error）
+        assert!(validate(space.root()).unwrap());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

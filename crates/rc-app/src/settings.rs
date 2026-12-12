@@ -26,6 +26,9 @@ pub struct Preferences {
     pub space: Option<PathBuf>,
     pub appearance: Appearance,
     pub launched: bool,
+    // Keep machine-specific checkout paths outside shared projects and backups.
+    pub source_roots: std::collections::BTreeMap<PathBuf, PathBuf>,
+    pub hide_project_commands: bool,
 }
 pub fn data_dir() -> PathBuf {
     std::env::var_os("RC_APP_DATA_DIR")
@@ -42,6 +45,34 @@ pub fn data_dir() -> PathBuf {
         })
 }
 impl Preferences {
+    pub fn source_root<'a>(&'a self, project: &'a Path) -> &'a Path {
+        self.source_roots
+            .get(project)
+            .map(PathBuf::as_path)
+            .unwrap_or(project)
+    }
+
+    pub fn set_source_root(
+        &mut self,
+        project: &Path,
+        selected: Option<PathBuf>,
+    ) -> Result<(), String> {
+        let Some(path) = selected else {
+            self.source_roots.remove(project);
+            return Ok(());
+        };
+        if !path.is_absolute() || !path.is_dir() {
+            return Err("请选择本机已存在的源码目录".into());
+        }
+        let root = path.canonicalize().map_err(|e| e.to_string())?;
+        if project.canonicalize().ok().as_ref() == Some(&root) {
+            self.source_roots.remove(project);
+        } else {
+            self.source_roots.insert(project.to_path_buf(), root);
+        }
+        Ok(())
+    }
+
     pub fn load(dir: &Path) -> Result<Self, String> {
         match fs::read(dir.join("preferences.json")) {
             Ok(b) => serde_json::from_slice(&b).map_err(|e| e.to_string()),
@@ -88,4 +119,42 @@ pub fn reduce_motion() -> bool {
 #[cfg(not(target_os = "macos"))]
 pub fn reduce_motion() -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkout_follows_local_project_directory_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("项目");
+        let copy = dir.path().join("同名项目的副本");
+        let src = dir.path().join("模型代码");
+        for p in [&first, &copy, &src] {
+            fs::create_dir(p).unwrap();
+        }
+        fs::write(
+            dir.path().join("preferences.json"),
+            r#"{"appearance":"Dark","launched":true}"#,
+        )
+        .unwrap();
+        let mut pref = Preferences::load(dir.path()).unwrap();
+        assert_eq!(pref.source_root(&first), first);
+        assert!(!pref.hide_project_commands);
+        pref.set_source_root(&first, Some(src.clone())).unwrap();
+        pref.hide_project_commands = true;
+        pref.save(dir.path()).unwrap();
+        let mut restored = Preferences::load(dir.path()).unwrap();
+        assert!(restored.appearance == Appearance::Dark && restored.hide_project_commands);
+        assert_eq!(restored.source_root(&first), src.canonicalize().unwrap());
+        assert_eq!(restored.source_root(&copy), copy);
+        assert!(restored
+            .set_source_root(&first, Some(src.join("不存在")))
+            .is_err());
+        assert_eq!(restored.source_root(&first), src.canonicalize().unwrap());
+        restored.set_source_root(&first, None).unwrap();
+        assert_eq!(restored.source_root(&first), first);
+        assert_eq!(fs::read_dir(&first).unwrap().count(), 0);
+    }
 }

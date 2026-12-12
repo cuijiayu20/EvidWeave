@@ -1,7 +1,8 @@
 //! One reversible edit removes the selected cards, detaches their local references
 //! and moves surviving children up the tree. Historical evidence stays in place.
 use crate::history::{Change, Command};
-use egui::{Context, Id, Modal};
+use crate::theme;
+use egui::{Context, Id};
 use rc_core::{Db, Kind, Level, Store};
 use std::collections::BTreeSet;
 
@@ -34,26 +35,33 @@ impl DeleteRequest {
     }
 
     pub(crate) fn confirm(&self, ctx: &Context) -> Option<bool> {
-        let mut result = None;
-        let modal = Modal::new(Id::unique("delete_selected_research_cards")).show(ctx, |ui| {
-            ui.set_max_width(420.);
-            ui.heading("删除所选卡片？");
-            ui.label(&self.description);
-            ui.small("删除后可按 ⌘Z 撤销。");
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("取消").clicked() {
-                    result = Some(false);
-                }
-                if ui.button("确认删除").clicked() {
-                    result = Some(true);
-                }
+        let modal =
+            theme::modal(ctx, Id::unique("delete_selected_research_cards")).show(ctx, |ui| {
+                theme::dialog_body(ui, 420.);
+                theme::dialog_heading(
+                    ui,
+                    "删除所选卡片？",
+                    "请核对受影响的内容。删除后可按 ⌘Z 撤销。",
+                );
+                let p = theme::Palette::from_ui(ui);
+                egui::ScrollArea::vertical()
+                    .max_height(theme::dialog_height(ctx, 216.))
+                    .show(ui, |ui| {
+                        egui::Frame::new()
+                            .inner_margin(12)
+                            .corner_radius(9)
+                            .fill(p.bg)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(&self.description);
+                            });
+                    });
+                theme::dialog_actions(ui, "确认删除", true, true)
             });
-        });
         if modal.should_close() {
             Some(false)
         } else {
-            result
+            modal.inner
         }
     }
 

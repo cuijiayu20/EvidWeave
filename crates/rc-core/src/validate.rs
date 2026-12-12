@@ -29,6 +29,21 @@ pub fn validate(db: &Db) -> Vec<Issue> {
     c.questions();
     c.anomalies();
     c.links();
+    for record in db.comparisons.values() {
+        if let Err(msg) = record.validate(db) { c.out.push(Issue::error(&record.id, msg)); }
+    }
+    for record in db.observations.values() {
+        if let Err(msg) = record.validate(db) { c.out.push(Issue::error(&record.id, msg)); }
+    }
+    for record in db.predictions.values() {
+        if let Err(msg) = record.validate(db) { c.out.push(Issue::error(&record.id, msg)); }
+    }
+    for record in db.revisions.values() {
+        if let Err(msg) = record.validate(db) { c.out.push(Issue::error(&record.id, msg)); }
+    }
+    for record in db.run_contexts.values() {
+        if let Err(msg) = record.validate(db) { c.out.push(Issue::error(&record.id, msg)); }
+    }
     c.out
 }
 
@@ -504,6 +519,11 @@ impl Checker<'_> {
 
     fn verdict(&mut self, v: &Verdict) {
         let db = self.db;
+        for pin in &v.domain_pins {
+            if pin.failure_conditions.as_ref().is_some_and(|s| s.trim().is_empty()) {
+                self.err(&v.id, "请写明所判定的基本假设失效条件，或取消标记");
+            }
+        }
         if v.author != Author::Human {
             self.err(&v.id, "判定只能由人写");
         }
@@ -547,6 +567,10 @@ impl Checker<'_> {
                         &v.id,
                         format!("评测证据 {e} 所属 Run {} 不是这个实验 uses 的 Run", run.id),
                     );
+                }
+            } else if let Some(cmp)=db.comparisons.get(e) {
+                if !cmp.eval_ids().all(|id| v.evidence.contains(id)) {
+                    self.err(&v.id, format!("判定引用比较 {e} 时需同时引用其两侧的原始评测"));
                 }
             } else if !figures.contains(e.as_str()) {
                 self.err(
@@ -673,6 +697,8 @@ mod tests {
             created_at: 0,
             baseline_id: None,
             snapshot_id: None,
+            method_map_id: None,
+            changes_summary: vec![],
             borrows_from: vec![],
             planned_changes: vec![],
         });

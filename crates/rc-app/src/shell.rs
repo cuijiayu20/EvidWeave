@@ -15,7 +15,7 @@ use crate::{
         outputs::OutputsState,
         research::ResearchState,
         runs_compare::RunsCompareState,
-        submissions::{collect_key_entity_ids, SubmissionsState},
+        submissions::SubmissionsState,
         today::{InboxState, SpaceDomainState, TodayState},
         JumpTarget,
     },
@@ -79,6 +79,7 @@ pub struct App {
     method_maps: MethodMapsState,
     baselines: BaselinesState,
     research: ResearchState,
+    trail: Vec<(Page, CompareTab, crate::views::research::ResearchLocation)> ,
     metro: MetroState,
     runs_compare: RunsCompareState,
     submissions: SubmissionsState,
@@ -90,6 +91,7 @@ pub struct App {
     screenshot: Option<PathBuf>,
     ready_frames: u8,
     clipboard: crate::clipboard::Clipboard,
+    cli_open: bool,
     prefs: Preferences,
     pref_dir: Option<PathBuf>,
     splash_preview: bool,
@@ -183,6 +185,7 @@ impl App {
             screenshot: opts.screenshot,
             ready_frames: 0,
             clipboard: crate::clipboard::Clipboard::default(),
+            cli_open: false,
             history: History::default(),
             space: store,
             space_db: db,
@@ -200,6 +203,7 @@ impl App {
             method_maps: MethodMapsState::default(),
             baselines: BaselinesState::default(),
             research: ResearchState::default(),
+            trail: Vec::new(),
             metro: MetroState::default(),
             runs_compare: RunsCompareState::default(),
             submissions: SubmissionsState::default(),
@@ -231,7 +235,7 @@ impl App {
                     .id
                     .clone();
                 app.run(Action::Project(id))?;
-            } else if page == Page::Today && app.project.is_none() {
+            } else if matches!(page, Page::Today | Page::Settings) && app.project.is_none() {
                 if let Some(first) = app
                     .space_db
                     .space
@@ -243,6 +247,14 @@ impl App {
                 }
             }
             app.run(Action::Page(page))?;
+            app.cli_open = opts.cli_open;
+            match page {
+                Page::Research=>app.research.idea_tab=opts.tab,
+                Page::Claims=>app.research.claim_tab=opts.tab,
+                Page::Experiments=>app.research.exp_tab=opts.tab,
+                Page::Phenomena=>app.research.phen_tab=opts.tab,
+                _=>{}
+            }
         }
         Ok(app)
     }
@@ -253,6 +265,7 @@ impl App {
         Ok(())
     }
     pub fn activate_space(&mut self, s: Store) -> Result<()> {
+        self.trail.clear();
         let (db, issues) = space_db(&s)?;
         self.titles = names(&s, &db);
         self.prefs.space = Some(s.root().to_owned());
@@ -282,8 +295,11 @@ impl App {
         self.activate_space(create_space(path, name)?)
     }
     pub fn set_project(&mut self, p: (Store, Db)) {
+        self.trail.clear();
         self.history = History::default();
-        self.project = Some(p);
+        let (store, db) = p;
+        let root = store.root().canonicalize().unwrap_or_else(|_| store.root().to_owned());
+        self.project = Some((Store::new(root), db));
         self.page = Page::Guide;
         self.compare = CompareState::default();
         self.compare_tab = CompareTab::ThreePane;
@@ -294,6 +310,7 @@ impl App {
         self.metro = MetroState::default();
         self.runs_compare = RunsCompareState::default();
         self.submissions = SubmissionsState::default();
+        self.cli_open = false;
         self.outputs = OutputsState::default();
     }
     pub fn run(&mut self, action: Action) -> Result<()> {
@@ -317,6 +334,7 @@ impl App {
                 if !page.is_space_page() && self.project.is_none() {
                     return Err("请先打开一个项目".into());
                 }
+                if self.page!=page { self.trail.clear(); }
                 self.page = page;
             }
             Action::Dialog(kind) => self.dialog = Some(Dialog::new(kind)),
@@ -391,6 +409,8 @@ impl App {
         Ok(())
     }
     fn apply_jump(&mut self, target: JumpTarget) {
+        if self.trail.len() >= 64 { self.trail.remove(0); }
+        self.trail.push((self.page, self.compare_tab, self.research.location()));
         match target {
             JumpTarget::MethodNode { map_id, node_id } => {
                 self.method_maps.focus(&map_id, &node_id);
@@ -409,6 +429,31 @@ impl App {
                 self.metro.focus_capability(&cap_id);
                 self.compare_tab = CompareTab::Diagnostics;
                 self.page = Page::Compare;
+            }
+            JumpTarget::Observation(id) => {
+                self.research.phen_tab=1;
+                self.research.evidence.focus(&id);
+                self.page=Page::Phenomena;
+            }
+            JumpTarget::Prediction(id) => {
+                self.research.idea_tab=1;
+                self.research.evidence.focus_prediction(&id);
+                self.page=Page::Research;
+            }
+            JumpTarget::Comparison(id) => {
+                self.research.exp_tab=1;
+                self.research.comparisons.focus(&id);
+                self.page=Page::Experiments;
+            }
+            JumpTarget::RunContext(id) => {
+                self.research.exp_tab=2;
+                self.research.context.focus(&id);
+                self.page=Page::Experiments;
+            }
+            JumpTarget::Revision(id) => {
+                self.research.claim_tab=1;
+                self.research.evolution.focus(&id);
+                self.page=Page::Claims;
             }
             JumpTarget::Phenomenon(id) => {
                 self.research.focus_phenomenon(&id);
@@ -560,6 +605,7 @@ impl App {
             .show(ui, |ui| {
                 theme::section(ui, "工作空间");
                 for &page in WORKSPACE_PAGES {
+                    if matches!(page, Page::Settings | Page::Backup) { continue; }
                     if nav(ui, page.name(), self.page == page) {
                         self.page = page;
                     }
@@ -605,25 +651,9 @@ impl App {
                 }
             });
         ui.with_layout(Layout::bottom_up(egui::Align::Min), |ui| {
-            ui.horizontal(|ui| {
-                ui.label("外观");
-                for (mode, name) in [
-                    (Appearance::System, "系统"),
-                    (Appearance::Light, "浅"),
-                    (Appearance::Dark, "深"),
-                ] {
-                    if ui
-                        .selectable_label(self.prefs.appearance == mode, name)
-                        .clicked()
-                    {
-                        self.prefs.appearance = mode;
-                        ui.ctx().set_theme(mode.preference());
-                        if let Err(e) = self.save_prefs() {
-                            self.error = Some(e);
-                        }
-                    }
-                }
-            });
+            if nav(ui, "设置", matches!(self.page, Page::Settings | Page::Backup)) {
+                self.dispatch(Action::Page(Page::Settings));
+            }
             if ui.button("搜索页面或记录　⌘K").clicked() {
                 self.open_palette();
             }
@@ -657,9 +687,113 @@ impl App {
         }
     }
 
+    fn show_settings(&mut self, ui: &mut Ui) -> Result<()> {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.page, Page::Settings, "通用");
+            ui.selectable_value(&mut self.page, Page::Backup, "备份与恢复");
+        });
+        ui.add_space(10.);
+        if self.page == Page::Backup {
+            if let Some(restored) = self.backup.show(ui, self.space.root()) {
+                self.activate_space(Store::new(restored))?;
+            }
+            return Ok(());
+        }
+        let mut changed = false;
+        let mut project_choice = None;
+        let palette = theme::Palette::from_ui(ui);
+        let section = || Frame::new().fill(palette.panel).corner_radius(12)
+            .stroke(egui::Stroke::new(1., palette.line)).inner_margin(16);
+        egui::ScrollArea::vertical().id_salt("general_settings").show(ui, |ui| -> Result<()> {
+            ui.set_max_width(ui.available_width().min(700.));
+            section().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("外观");
+                    ui.add_space(12.);
+                    for (mode, label) in [(Appearance::System,"跟随系统"), (Appearance::Light,"浅色"), (Appearance::Dark,"深色")] {
+                        if ui.selectable_value(&mut self.prefs.appearance, mode, label).changed() {
+                            ui.ctx().set_theme(mode.preference());
+                            changed = true;
+                        }
+                    }
+                });
+                ui.weak("动画跟随系统的「减少动态效果」设置。更改系统选项后重新打开研脉即可生效。");
+            });
+            ui.add_space(8.);
+            section().show(ui, |ui| -> Result<()> {
+                ui.set_width(ui.available_width());
+                ui.strong("项目源码位置");
+                if let Some((store, db)) = &self.project {
+                    let project = store.root();
+                    let src = self.prefs.source_root(project);
+                    let custom = src != project;
+                    ui.label(format!("当前项目 · {}", db.project.as_ref().map(|p|p.name.as_str()).unwrap_or("未命名")));
+                    ui.weak(format!("项目目录  {}", project.display()));
+                    ui.add_space(4.);
+                    ui.label(if custom { "源码根目录" } else { "源码根目录 · 默认使用项目目录" });
+                    ui.add(egui::Label::new(theme::text(src.display().to_string(),theme::BODY).color(palette.flow)).wrap().selectable(true));
+                    if !src.is_dir() { ui.colored_label(palette.warn, "找不到源码目录。请选择移动后的位置。"); }
+                    ui.weak("例如模块指向 src/encoder.py 的第 42 行，研脉会从此目录查找该文件。切换目录不会移动源码或改写历史版本。");
+                    ui.add_space(5.);
+                    ui.horizontal_wrapped(|ui| -> Result<()> {
+                        if ui.button("选择源码目录…").clicked() {
+                            if let Some(path) = settings::pick_folder() {
+                                self.prefs.set_source_root(project, Some(path))?;
+                                changed = true;
+                            }
+                        }
+                        if ui.add_enabled(custom, Button::new("使用项目目录")).clicked() {
+                            self.prefs.set_source_root(project, None)?;
+                            changed = true;
+                        }
+                        Ok(())
+                    }).inner?;
+                } else {
+                    ui.weak("先打开需要设置源码位置的项目。每个项目可以选择不同的本机目录。");
+                    for (id,name) in &self.titles {
+                        if ui.link(name).clicked() { project_choice=Some(id.clone()); }
+                    }
+                }
+                Ok(())
+            }).inner?;
+            ui.add_space(8.);
+            section().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.strong("命令行与助手");
+                let mut visible = !self.prefs.hide_project_commands;
+                if ui.checkbox(&mut visible, "在项目页右上角显示「项目命令」").changed() {
+                    self.prefs.hide_project_commands = !visible;
+                    changed = true;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(self.project.is_some(), Button::new("查看项目命令")).clicked(){self.cli_open=true;}
+                    ui.weak(format!("研脉 {}  ·  rc-cli  ·  $evidweave-cli", env!("CARGO_PKG_VERSION")));
+                });
+            });
+            Ok(())
+        }).inner?;
+        if let Some(id) = project_choice {
+            self.run(Action::Project(id))?;
+            self.page = Page::Settings;
+        }
+        if changed { self.save_prefs()?; }
+        Ok(())
+    }
+
     fn content(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.heading(theme::text(self.page.name(), theme::HEADING));
+            if let Some((prev,_,_))=self.trail.last() {
+                if ui.small_button(format!("← 返回{}",prev.name())).clicked() {
+                    if let Some((page,cmp,pos))=self.trail.pop() {
+                        self.page=page;
+                        self.compare_tab=cmp;
+                        self.research.restore(pos);
+                    }
+                }
+            }
+            let title = if self.page == Page::Backup { "设置" } else { self.page.name() };
+            ui.heading(theme::text(title, theme::HEADING));
             if self.page == Page::Compare && self.project.is_some() {
                 ui.add_space(12.0);
                 for (tab, label) in [
@@ -678,35 +812,10 @@ impl App {
                 {
                     self.dispatch(Action::Demo);
                 }
-                if self.page != Page::Guide && (!self.page.is_space_page() || self.page == Page::SpaceDomain) {
-                    if let Some((store, db)) = &self.project {
-                        if ui.small_button("复制整理提示词").clicked() {
-                            let tpl = match self.page {
-                                Page::SpaceDomain => rc_core::prompts::PromptTemplate::PaperCard,
-                                Page::Experiments | Page::RunsCompare => {
-                                    rc_core::prompts::PromptTemplate::RunImport
-                                }
-                                Page::Phenomena => rc_core::prompts::PromptTemplate::AnomalyTriage,
-                                Page::Research => {
-                                    rc_core::prompts::PromptTemplate::ProposeExperiment
-                                }
-                                Page::Outputs | Page::Claims => {
-                                    rc_core::prompts::PromptTemplate::WeeklyPolish
-                                }
-                                Page::Baselines => rc_core::prompts::PromptTemplate::ComputeGraph,
-                                _ => rc_core::prompts::PromptTemplate::MaterialExtract,
-                            };
-                            let ctx = rc_core::prompts::PromptContext {
-                                page_name: self.page.name().to_owned(),
-                                entity_ids: collect_key_entity_ids(db),
-                                material_paths: vec![],
-                                changed_files: vec![],
-                                extra_note: String::new(),
-                            };
-                            let prompt = self.submissions.trigger_prompt(tpl, store, db, ctx);
-                            self.clipboard.copy(ui.ctx(), prompt, "提示词");
-                        }
-                    }
+                if !self.prefs.hide_project_commands && !self.page.is_space_page() && self.project.is_some()
+                    && ui.small_button("项目命令").on_hover_text("查看项目路径、命令行用法和助手技能").clicked()
+                {
+                    self.cli_open = true;
                 }
                 if !self.page.is_space_page() || self.page == Page::Today {
                     if let Some(project) = self.project.as_ref().and_then(|p| p.1.project.as_ref())
@@ -725,18 +834,14 @@ impl App {
         ui.add_space(6.0);
         ui.separator();
         ui.add_space(4.0);
-        self.clipboard.show_feedback(ui);
+        if !self.cli_open { self.clipboard.show_feedback(ui); }
         let mut jump: Option<JumpTarget> = None;
         let result = match self.page {
             Page::Guide => {
                 if let Some(next) = navigation::guide(ui) { self.page = next; }
                 Ok(())
             }
-            Page::Backup => {
-                if let Some(restored) = self.backup.show(ui, self.space.root()) {
-                    self.activate_space(Store::new(restored))
-                } else { Ok(()) }
-            }
+            Page::Settings | Page::Backup => self.show_settings(ui),
             Page::Today => {
                 let proj_db = self.project.as_ref().map(|(_, db)| db);
                 jump = self.today.show(ui, &self.space_db, proj_db);
@@ -835,6 +940,7 @@ impl App {
                         Ok(())
                     }
                     Page::MethodMaps => {
+                        self.method_maps.set_project_root(self.prefs.source_root(store.root()).to_path_buf());
                         match self.method_maps.show(
                             ui,
                             &mut |db, c| self.history.submit(store, db, c),
@@ -849,6 +955,7 @@ impl App {
                         }
                     }
                     Page::Baselines => {
+                        self.baselines.set_project_root(self.prefs.source_root(store.root()).to_path_buf());
                         match self.baselines.show(
                             ui,
                             &mut |db, c| self.history.submit(store, db, c),
@@ -863,12 +970,20 @@ impl App {
                         }
                     }
                     Page::Phenomena => {
-                        match self.research.show_phenomena(
+                        // A hypothesis may challenge a shared card. Submit both layers
+                        // as one undoable operation, cloning the space only on a write.
+                        let mut updated = None;
+                        let result = self.research.show_phenomena(
                             ui,
-                            &mut |db, c| self.history.submit(store, db, c),
+                            &mut |db, c| {
+                                let space = updated.get_or_insert_with(|| self.space_db.clone());
+                                self.history.submit_with_space(store, db, c, Some((&self.space, space)))
+                            },
                             db,
                             &self.space_db,
-                        ) {
+                        );
+                        if let Some(space) = updated { self.space_db = space; }
+                        match result {
                             Ok(j) => {
                                 jump = j;
                                 Ok(())
@@ -949,7 +1064,7 @@ impl App {
                             Err(e) => Err(e),
                         }
                     }
-                    Page::Today | Page::Board | Page::SpaceDomain | Page::Inbox | Page::Guide | Page::Backup => unreachable!(),
+                    Page::Today | Page::Board | Page::SpaceDomain | Page::Inbox | Page::Guide | Page::Settings | Page::Backup => unreachable!(),
                 },
                 None => Ok(()),
             },
@@ -1164,6 +1279,10 @@ impl eframe::App for App {
             .show(ui, |ui| self.content(ui));
         self.show_dialog(ui.ctx());
         self.show_palette(ui.ctx());
+        if self.cli_open {
+            self.cli_open = self.project.as_ref().is_some_and(|(store, _)|
+                crate::cli_panel::show(ui.ctx(), store.root(), self.prefs.source_root(store.root()), &mut self.clipboard));
+        }
         self.capture(ui);
     }
 }

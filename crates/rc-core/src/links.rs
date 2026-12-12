@@ -43,6 +43,10 @@ pub enum Role {
     About,
     Refines,
     Similar,
+    Retests,
+    CompetesWith,
+    CoexistsWith,
+    MotivatedBy,
 }
 
 /// `uses` 的附加角色：Run 在实验里是对照组还是实验组（R2）。
@@ -51,6 +55,7 @@ pub enum Role {
 pub enum RunRole {
     Control,
     Treatment,
+    Reference,
 }
 
 /// `implemented_by` 的附加角色（V5.2 S2）：完整实现 vs 消融变体。
@@ -122,10 +127,15 @@ const ANY: &[Kind] = &[
     Kind::Criterion,
     Kind::Dataset,
     Kind::Slice,
+    Kind::Comparison,
+    Kind::Observation,
+    Kind::Prediction,
+    Kind::Revision,
+    Kind::RunContext,
 ];
 
 impl Role {
-    pub const ALL: [Role; 31] = [
+    pub const ALL: [Role; 35] = [
         Role::SourcedFrom,
         Role::Explains,
         Role::Predicts,
@@ -157,6 +167,10 @@ impl Role {
         Role::About,
         Role::Refines,
         Role::Similar,
+        Role::Retests,
+        Role::CompetesWith,
+        Role::CoexistsWith,
+        Role::MotivatedBy,
     ];
 
     pub fn label(self) -> &'static str {
@@ -192,13 +206,19 @@ impl Role {
             Role::About => "关于",
             Role::Refines => "细化为",
             Role::Similar => "同类",
+            Role::Retests => "复测",
+            Role::CompetesWith => "竞争解释",
+            Role::CoexistsWith => "可能共同作用",
+            Role::MotivatedBy => "改动动机",
         }
     }
 
     pub fn from_kinds(self) -> &'static [Kind] {
         match self {
             Role::SourcedFrom | Role::Refines | Role::Targets => &[Kind::Question],
-            Role::Explains | Role::Predicts | Role::Addresses | Role::Challenges => &[Kind::Hypothesis],
+            Role::Explains | Role::Predicts | Role::CompetesWith | Role::CoexistsWith | Role::Challenges => &[Kind::Hypothesis],
+            Role::Addresses => &[Kind::Hypothesis, Kind::Experiment],
+            Role::Retests => &[Kind::Experiment],
             Role::Concerns => &[Kind::Question, Kind::Hypothesis],
             Role::Affects | Role::RefinesPhenomenon => &[Kind::Phenomenon],
             Role::ReliesOn | Role::Under => &[Kind::Card],
@@ -207,7 +227,7 @@ impl Role {
             Role::FromPaper => &[Kind::Baseline],
             Role::Solves => &[Kind::Solution],
             Role::Realizes => &[Kind::Solution, Kind::Version],
-            Role::ImplementedBy | Role::BorrowsFrom | Role::Modifies => &[Kind::Version],
+            Role::MotivatedBy | Role::ImplementedBy | Role::BorrowsFrom | Role::Modifies => &[Kind::Version],
             Role::Plans | Role::Tests | Role::Measures | Role::Uses => &[Kind::Experiment],
             Role::Implements => &[Kind::Lineage, Kind::Baseline, Kind::Card],
             Role::Suspects | Role::Exhibits => &[Kind::Anomaly],
@@ -231,7 +251,8 @@ impl Role {
                 Kind::Verdict,
             ],
             Role::Explains => &[Kind::Phenomenon, Kind::Anomaly],
-            Role::Predicts | Role::RefinesPhenomenon => &[Kind::Phenomenon],
+            Role::MotivatedBy => &[Kind::Phenomenon, Kind::Hypothesis, Kind::Solution],
+            Role::Retests | Role::Predicts | Role::RefinesPhenomenon => &[Kind::Phenomenon],
             Role::Addresses | Role::Answers | Role::Refines | Role::Solves => &[Kind::Question],
             Role::Concerns => &[Kind::Card, Kind::Baseline, Kind::Version, Kind::Lineage, Kind::Solution],
             Role::Affects
@@ -250,7 +271,7 @@ impl Role {
             Role::ImplementedBy => &[Kind::Solution],
             Role::BorrowsFrom => &[Kind::Lineage, Kind::Version],
             Role::Plans => &[Kind::Version],
-            Role::Tests | Role::Formalizes => &[Kind::Hypothesis],
+            Role::CompetesWith | Role::CoexistsWith | Role::Tests | Role::Formalizes => &[Kind::Hypothesis],
             Role::Uses => &[Kind::Run],
             Role::Exhibits | Role::Similar => &[Kind::Phenomenon, Kind::ErrorPattern],
             Role::About => ANY,
@@ -277,7 +298,7 @@ impl Role {
     pub fn codex_may_create(self) -> bool {
         !matches!(
             self,
-            Role::Exhibits | Role::Answers | Role::About | Role::Refines | Role::Similar
+            Role::CompetesWith | Role::CoexistsWith | Role::Exhibits | Role::Answers | Role::About | Role::Refines | Role::Similar
         )
     }
 
@@ -287,7 +308,7 @@ impl Role {
     }
 
     pub fn symmetric(self) -> bool {
-        self == Role::Similar
+        matches!(self, Role::Similar | Role::CompetesWith | Role::CoexistsWith)
     }
 }
 
@@ -478,7 +499,7 @@ pub enum LinkError {
     Layer { role: Role, layer: Layer },
     #[error("关系不能指向自己：{0}")]
     SelfLoop(Id),
-    #[error("`uses` 必须注明 control 或 treatment")]
+    #[error("`uses` 必须注明 control、treatment 或 reference")]
     MissingRunRole,
     #[error("只有 `uses` 能带 run_role，`{0:?}` 不能")]
     StrayRunRole(Role),
@@ -600,7 +621,7 @@ impl LinkSet {
         self.links
             .iter()
             .filter(move |l| l.role == Role::Uses && l.from == experiment)
-            .map(|l| (&l.to, l.run_role.unwrap_or(RunRole::Treatment)))
+            .map(|l| (&l.to, l.run_role.unwrap_or(RunRole::Reference)))
     }
 
     /// 方案对应的实现版本及角色（`Full` / `Ablation`）。

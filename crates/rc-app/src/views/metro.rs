@@ -371,13 +371,13 @@ impl MetroState {
                     // ⑤ 检查违反假设
                     diag_col(&mut cols[4], "⑤ 检查违反假设", &palette, |ui| {
                         if diag.suspected_assumptions.is_empty() {
-                            ui.weak("尚未发现可疑或已证失效的领域假设。");
+                            ui.weak("还没有被质疑的领域假设。");
                         }
                         for (cid, title, proven) in &diag.suspected_assumptions {
                             ui.horizontal_wrapped(|ui| {
                                 badge(
                                     ui,
-                                    if *proven { "已证失效" } else { "怀疑违反" },
+                                    if *proven { "相关解释有支持证据" } else { "怀疑违反" },
                                     if *proven { palette.warn } else { palette.muted },
                                     if *proven {
                                         palette.warn_bg
@@ -387,6 +387,11 @@ impl MetroState {
                                 );
                                 ui.strong(title);
                             });
+                            for (_, vid, scope) in diag.assumption_failures.iter().filter(|(id, _, _)| id == cid) {
+                                if ui.link(format!("人工判定的失效条件 · {scope}")).clicked() {
+                                    jump = Some(JumpTarget::Verdict(vid.clone()));
+                                }
+                            }
                             if id_pill(ui, cid).clicked() {
                                 jump = Some(JumpTarget::DomainCard(cid.clone()));
                             }

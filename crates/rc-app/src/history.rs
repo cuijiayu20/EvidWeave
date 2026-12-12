@@ -57,7 +57,12 @@ entities!(
     Solution,
     Criterion,
     Dataset,
-    Slice
+    Slice,
+    Comparison,
+    Observation,
+    Prediction,
+    RunContext,
+    Revision
 );
 
 pub enum Change {

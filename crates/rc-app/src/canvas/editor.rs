@@ -1,6 +1,6 @@
 use super::data;
-use crate::history::Submit;
-use egui::{ComboBox, Context, Id, Modal, ScrollArea, TextEdit, Ui};
+use crate::{history::Submit, theme};
+use egui::{ComboBox, Context, Id, ScrollArea, TextEdit, Ui};
 use rc_core::{
     new_id, Block, BlockKind, Card, CardRole, Db, EdgeStyle, Kind, ModelKind, Port, PortDir,
     PortRef, Sourced,
@@ -26,15 +26,24 @@ pub(crate) fn role_help(role: CardRole) -> &'static str {
     }
 }
 
-fn editor_dialog(ctx: &Context, id: Id, title: &str, contents: impl FnOnce(&mut Ui)) {
-    Modal::new(id).show(ctx, |ui| {
-        ui.set_width((ctx.content_rect().width() - 64.).clamp(160., 380.));
-        ui.heading(title);
-        ui.separator();
-        ScrollArea::vertical()
-            .max_height((ctx.content_rect().height() - 110.).max(150.))
-            .show(ui, contents);
-    });
+fn editor_dialog(
+    ctx: &Context,
+    id: Id,
+    title: &str,
+    action: &str,
+    contents: impl FnOnce(&mut Ui) -> bool,
+) -> Option<bool> {
+    theme::modal(ctx, id)
+        .show(ctx, |ui| {
+            theme::dialog_body(ui, 464.);
+            theme::dialog_heading(ui, title, "");
+            let valid = ScrollArea::vertical()
+                .max_height(theme::dialog_height(ctx, 182.))
+                .show(ui, contents)
+                .inner;
+            theme::dialog_actions(ui, action, valid, false)
+        })
+        .inner
 }
 
 pub(super) struct CardEditor {
@@ -42,6 +51,7 @@ pub(super) struct CardEditor {
     field_name: String,
     field_value: String,
     empty_body_id: Option<String>,
+    focus_name: bool,
 }
 
 impl CardEditor {
@@ -58,6 +68,7 @@ impl CardEditor {
         Self {
             draft: card,
             empty_body_id,
+            focus_name: true,
             field_name: String::new(),
             field_value: String::new(),
         }
@@ -69,26 +80,30 @@ impl CardEditor {
         submit: &mut Submit,
         db: &mut Db,
     ) -> Result<bool, String> {
-        let mut save = false;
-        let mut cancel = false;
         let creating = !db.cards.contains_key(&self.draft.id);
         let kind = db
             .models
             .get(&self.draft.model_id)
             .ok_or("找不到卡片所属的画布")?
             .kind;
-        editor_dialog(
+        let choice = editor_dialog(
             ctx,
-            Id::unique(("canvas_card", &self.draft.model_id)),
+            Id::unique(("canvas_card", &self.draft.id)),
             if creating {
                 "新建卡片"
             } else {
                 "编辑卡片"
             },
+            if creating {
+                "创建卡片"
+            } else {
+                "保存修改"
+            },
             |ui| {
-                ui.label("卡片名称（必填）");
-                ui.add(
+                ui.strong("卡片名称（必填）");
+                let name = ui.add(
                     TextEdit::singleline(&mut self.draft.title)
+                        .margin(egui::Margin::symmetric(10, 8))
                         .hint_text(if kind == ModelKind::Domain {
                             "例如：分段检索"
                         } else {
@@ -96,28 +111,34 @@ impl CardEditor {
                         })
                         .desired_width(f32::INFINITY),
                 );
-                ui.label("这张卡用来记录什么？");
-                ComboBox::from_id_salt("card_role")
-                    .selected_text(self.draft.role.map(CardRole::label).unwrap_or("普通卡片"))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.draft.role, None, "普通卡片");
-                        for &role in roles(kind) {
-                            ui.selectable_value(&mut self.draft.role, Some(role), role.label());
-                        }
-                    });
-                ui.weak(
-                    self.draft
-                        .role
-                        .map(role_help)
-                        .unwrap_or("随手记录想法，或用来归拢子卡片。"),
-                );
-                ui.label("说明（选填）");
+                if std::mem::take(&mut self.focus_name) {
+                    name.request_focus();
+                }
+                ui.strong("这张卡用来记录什么？");
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().button_padding.x = 8.;
+                    ui.selectable_value(&mut self.draft.role, None, "普通卡片")
+                        .on_hover_text("随手记录想法，或用来归拢子卡片。");
+                    for &role in roles(kind) {
+                        ui.selectable_value(&mut self.draft.role, Some(role), role.label())
+                            .on_hover_text(role_help(role));
+                    }
+                });
+                let explanation = self
+                    .draft
+                    .role
+                    .map(role_help)
+                    .unwrap_or("随手记录想法，或用来归拢子卡片。");
+                let palette = theme::Palette::from_ui(ui);
+                ui.label(theme::text(explanation, theme::BODY).color(palette.muted));
+                ui.strong("说明（选填）");
                 for b in &mut self.draft.body {
                     ui.add(
                         TextEdit::multiline(&mut b.text)
                             .hint_text("用自己的话写一两句；公式可以放在 $…$ 中")
                             .layouter(&mut crate::theme::body_layout)
-                            .desired_rows(2)
+                            .margin(egui::Margin::symmetric(10, 8))
+                            .desired_rows(3)
                             .desired_width(f32::INFINITY),
                     );
                     if b.kind != BlockKind::Code && crate::math::contains_math(&b.text) {
@@ -132,7 +153,7 @@ impl CardEditor {
                     });
                 }
                 ui.separator();
-                ui.collapsing("更多选项：自定义属性与连线端口", |ui| {
+                ui.collapsing("更多选项 · 自定义属性与连线端口", |ui| {
                     ui.label("组件类型（用于匹配两张画布上的同类组件）");
                     let tag = self.draft.component_type.get_or_insert_with(String::new);
                     ui.add(TextEdit::singleline(tag).hint_text("例如：检索器"));
@@ -151,7 +172,7 @@ impl CardEditor {
                             self.field_value = val;
                         }
                     }
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.add(
                             TextEdit::singleline(&mut self.field_name)
                                 .hint_text("字段名")
@@ -197,25 +218,15 @@ impl CardEditor {
                         });
                     });
                 });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    save = ui
-                        .add_enabled(
-                            !self.draft.title.trim().is_empty()
-                                && (!self.field_name.trim().is_empty()
-                                    || self.field_value.trim().is_empty()),
-                            egui::Button::new(if creating {
-                                "创建卡片"
-                            } else {
-                                "保存修改"
-                            }),
-                        )
-                        .clicked();
-                    cancel = ui.button("取消").clicked();
-                });
+                let complete =
+                    !self.field_name.trim().is_empty() || self.field_value.trim().is_empty();
+                if !complete {
+                    ui.weak("请补充属性名，或清空未命名的属性值。");
+                }
+                !self.draft.title.trim().is_empty() && complete
             },
         );
-        if save {
+        if choice == Some(true) {
             self.apply_field();
             let mut card = self.draft.clone();
             card.title = card.title.trim().to_owned();
@@ -232,7 +243,7 @@ impl CardEditor {
             }
             data::write(submit, db, card, "保存卡片")?;
         }
-        Ok(save || cancel)
+        Ok(choice.is_some())
     }
 
     fn apply_field(&mut self) {
@@ -289,25 +300,31 @@ impl EdgeEditor {
         submit: &mut Submit,
         db: &mut Db,
     ) -> Result<bool, String> {
-        let mut cancel = false;
-        let mut save = false;
-        editor_dialog(
+        let choice = editor_dialog(
             ctx,
-            Id::unique(("canvas_edge", &self.from.card)),
+            Id::unique(("canvas_edge", &self.from.card, &self.to.card)),
             "连接卡片",
+            "建立连线",
             |ui| {
                 for (direction, endpoint) in
                     [(PortDir::Out, &mut self.from), (PortDir::In, &mut self.to)]
                 {
                     if let Some(card) = db.cards.get(&endpoint.card) {
-                        ui.label(&card.title);
+                        let side = if direction == PortDir::Out {
+                            "从"
+                        } else {
+                            "到"
+                        };
+                        ui.strong(format!("{side} · {}", card.title));
                         let selected = card
                             .ports
                             .iter()
                             .find(|p| p.id == endpoint.port)
                             .map(|p| p.name.as_str())
                             .unwrap_or("请先在卡片详情中添加端口");
-                        ComboBox::from_id_salt(("port", &card.id))
+                        ComboBox::from_id_salt(("port", &card.id, side))
+                            .width(ui.available_width())
+                            .truncate()
                             .selected_text(selected)
                             .show_ui(ui, |ui| {
                                 for port in card.ports.iter().filter(|p| p.dir == direction) {
@@ -324,22 +341,28 @@ impl EdgeEditor {
                     ui.selectable_value(&mut self.style, EdgeStyle::Dataflow, "数据流");
                     ui.selectable_value(&mut self.style, EdgeStyle::Relation, "研究关系");
                 });
-                ui.add(TextEdit::singleline(&mut self.label).hint_text("连线名称"));
-                ui.horizontal(|ui| {
-                    save = ui
-                        .add_enabled(
-                            !self.from.port.is_empty()
-                                && !self.to.port.is_empty()
-                                && (self.style == EdgeStyle::Dataflow
-                                    || !self.label.trim().is_empty()),
-                            egui::Button::new("建立连线"),
-                        )
-                        .clicked();
-                    cancel = ui.button("取消").clicked();
+                let is_flow = self.style == EdgeStyle::Dataflow;
+                ui.weak(if is_flow {
+                    "表示前一张卡的输出会传给后一张卡。"
+                } else {
+                    "请用连线名称说明两者的关系，例如“支持”或“依赖”。"
                 });
+                ui.add(
+                    TextEdit::singleline(&mut self.label)
+                        .hint_text(if is_flow {
+                            "连线名称（选填）"
+                        } else {
+                            "连线名称（必填）"
+                        })
+                        .margin(egui::Margin::symmetric(10, 8))
+                        .desired_width(f32::INFINITY),
+                );
+                !self.from.port.is_empty()
+                    && !self.to.port.is_empty()
+                    && (is_flow || !self.label.trim().is_empty())
             },
         );
-        if save {
+        if choice == Some(true) {
             data::connect(
                 submit,
                 db,
@@ -349,6 +372,6 @@ impl EdgeEditor {
                 self.label.clone(),
             )?;
         }
-        Ok(save || cancel)
+        Ok(choice.is_some())
     }
 }

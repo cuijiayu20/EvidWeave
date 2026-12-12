@@ -1,4 +1,4 @@
-//! M3 · 增量提交审阅收件箱、材料库（ZIP 只读快照 / 文件夹增量刷新）与内置提示词库（设计.md §6、§8）。
+//! M3 · 增量提交审阅收件箱、材料库（ZIP 只读快照 / 文件夹增量刷新）（设计.md §6、§8）。
 
 use super::{badge, id_pill, warn_box, JumpTarget};
 use crate::theme::{self, Palette};
@@ -7,7 +7,6 @@ use rc_core::materials::{
     import_zip_material, link_folder_material, refresh_material, stale_sources_for_material,
     RefreshReport,
 };
-use rc_core::prompts::{build_prompt, PromptContext, PromptTemplate};
 use rc_core::submission::{
     apply_submission, list_merged_bundles, list_rejected_reports, reject_submission,
     rollback_submission, scan_submissions, OpResolution, OpStatus, SubmissionReview,
@@ -21,7 +20,6 @@ pub enum InboxTab {
     #[default]
     Submissions,
     Materials,
-    Prompts,
 }
 
 #[derive(Default)]
@@ -36,31 +34,10 @@ pub struct SubmissionsState {
     // 材料导入与刷新
     material_path_input: String,
     last_refresh: Option<RefreshReport>,
-    // 提示词库
-    selected_template: usize,
-    prompt_extra_note: String,
-    prompt_changed_files: Vec<String>,
-    prompt_preview: String,
     notice: Option<String>,
 }
 
 impl SubmissionsState {
-    pub fn trigger_prompt(
-        &mut self,
-        template: PromptTemplate,
-        store: &Store,
-        db: &Db,
-        ctx: PromptContext,
-    ) -> String {
-        self.selected_template = PromptTemplate::ALL
-            .iter()
-            .position(|t| *t == template)
-            .unwrap_or(0);
-        let text = build_prompt(template, store.root(), db, &ctx);
-        self.prompt_preview = text.clone();
-        text
-    }
-
     pub fn rescan(&mut self, store: &Store, db: &Db, space_db: &Db) -> Result<(), String> {
         let out = scan_submissions(store, db, Some(space_db)).map_err(|e| e.to_string())?;
         self.pending = out.pending;
@@ -121,7 +98,6 @@ impl SubmissionsState {
                     InboxTab::Materials,
                     format!("材料库 ({})", db.materials.len()),
                 ),
-                (InboxTab::Prompts, "整理提示词库 (8)".into()),
             ] {
                 if ui.selectable_label(self.tab == t, lbl).clicked() {
                     self.tab = t;
@@ -154,9 +130,6 @@ impl SubmissionsState {
             InboxTab::Materials => {
                 self.show_materials_tab(ui, store, db, &palette, &mut jump, clipboard)?;
             }
-            InboxTab::Prompts => {
-                self.show_prompts_tab(ui, store, db, &palette, clipboard);
-            }
         }
 
         Ok(jump)
@@ -186,7 +159,7 @@ impl SubmissionsState {
                 .show(left, |ui| {
                     ui.strong(format!("待审提交 ({})", self.pending.len()));
                     if self.pending.is_empty() {
-                        ui.weak("还没有待审提议。可先从「整理提示词库」复制任务说明给助手，收到提议文件后再点「检查新提议」。");
+                        ui.weak("还没有待审提议。让助手将改动作为提议保存到项目的 submissions 目录，然后点击「检查新提议」。");
                     }
                     for rev in &self.pending {
                         let sid = &rev.submission.submission_id;
@@ -624,34 +597,14 @@ impl SubmissionsState {
                         ui.small(format!("  - {f}"));
                     }
                     if rep.has_changes() || !rep.affected_fields.is_empty() {
-                        if ui.button("生成增量整理提示词并复制").clicked() {
-                            let mut changed = Vec::new();
-                            changed.extend(rep.added.iter().map(|s| format!("[新增] {s}")));
-                            changed.extend(rep.modified.iter().map(|s| format!("[修改] {s}")));
-                            changed.extend(rep.removed.iter().map(|s| format!("[删除] {s}")));
-                            self.prompt_changed_files = changed.clone();
-                            let ctx = PromptContext {
-                                page_name: "材料增量刷新".into(),
-                                entity_ids: rep
-                                    .affected_fields
-                                    .iter()
-                                    .map(|a| (a.entity_title.clone(), a.entity_id.clone()))
-                                    .collect(),
-                                material_paths: vec![],
-                                changed_files: changed,
-                                extra_note: format!(
-                                    "材料 {} 哈希已由 {} 更新为 {}，请仅增量核对受影响字段。",
-                                    rep.material_id, rep.old_hash, rep.new_hash
-                                ),
-                            };
-                            let prompt = self.trigger_prompt(
-                                PromptTemplate::MaterialExtract,
-                                store,
-                                db,
-                                ctx,
-                            );
-                            clipboard.copy(ui.ctx(), prompt, "材料整理提示词");
-                            self.tab = InboxTab::Prompts;
+                        if ui.button("复制变更清单").clicked() {
+                            let mut changes = vec![format!("材料 {} · {} → {}", rep.material_id, rep.old_hash, rep.new_hash)];
+                            changes.extend(rep.added.iter().map(|s|format!("新增 · {s}")));
+                            changes.extend(rep.modified.iter().map(|s|format!("修改 · {s}")));
+                            changes.extend(rep.removed.iter().map(|s|format!("删除 · {s}")));
+                            changes.extend(rep.affected_fields.iter().map(|a|
+                                format!("涉及 · {} · {}", a.entity_title, a.entity_id)));
+                            clipboard.copy(ui.ctx(), changes.join("\n"), "材料变更清单");
                         }
                     }
                 }
@@ -671,92 +624,4 @@ impl SubmissionsState {
 
         Ok(())
     }
-
-    fn show_prompts_tab(&mut self, ui: &mut Ui, store: &Store, db: &Db, palette: &Palette, clipboard: &mut crate::clipboard::Clipboard) {
-        if self.selected_template >= PromptTemplate::ALL.len() {
-            self.selected_template = 0;
-        }
-        let tpl = PromptTemplate::ALL[self.selected_template];
-
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("选择内置场景模板：");
-            for (idx, t) in PromptTemplate::ALL.iter().enumerate() {
-                if ui
-                    .selectable_label(self.selected_template == idx, t.title())
-                    .clicked()
-                {
-                    self.selected_template = idx;
-                    self.prompt_preview.clear();
-                }
-            }
-        });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label("补充说明：");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.prompt_extra_note)
-                    .hint_text("可选：指定目标论文、切片口径或需要关注的算子函数")
-                    .desired_width(360.0),
-            );
-            if ui.button("生成并复制整理提示词").clicked() {
-                let ctx = PromptContext {
-                    page_name: "整理提示词库".into(),
-                    entity_ids: collect_key_entity_ids(db),
-                    material_paths: vec![],
-                    changed_files: self.prompt_changed_files.clone(),
-                    extra_note: self.prompt_extra_note.clone(),
-                };
-                let text = self.trigger_prompt(tpl, store, db, ctx);
-                clipboard.copy(ui.ctx(), text, "提示词");
-            }
-        });
-        ui.add_space(6.0);
-
-        if self.prompt_preview.is_empty() {
-            let ctx = PromptContext {
-                page_name: "整理提示词库".into(),
-                entity_ids: collect_key_entity_ids(db),
-                material_paths: vec![],
-                changed_files: self.prompt_changed_files.clone(),
-                extra_note: self.prompt_extra_note.clone(),
-            };
-            self.prompt_preview = build_prompt(tpl, store.root(), db, &ctx);
-        }
-
-        Frame::new()
-            .fill(palette.bg)
-            .stroke(Stroke::new(1.0, palette.line))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(10)
-            .show(ui, |ui| {
-                egui::ScrollArea::both()
-                    .id_salt("prompt_preview_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(&self.prompt_preview)
-                                .monospace()
-                                .size(theme::SMALL)
-                                .color(palette.ink),
-                        );
-                    });
-            });
-    }
-}
-
-pub fn collect_key_entity_ids(db: &Db) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for b in db.baselines.values().take(3) {
-        out.push((format!("基线 {}", b.name), b.id.clone()));
-    }
-    for h in db.hypotheses.values().take(3) {
-        out.push((format!("假设 {}", h.seq), h.id.clone()));
-    }
-    for e in db.experiments.values().take(2) {
-        out.push((format!("实验 {}", e.seq), e.id.clone()));
-    }
-    for s in db.slices.values().take(2) {
-        out.push((format!("切片 {}", s.name), s.id.clone()));
-    }
-    out
 }

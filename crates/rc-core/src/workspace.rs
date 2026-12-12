@@ -62,7 +62,7 @@ fn build_project(
         draft.save_all(&db)?;
         if path.exists() {
             publish_into_folder(&staging, path, name)?;
-            crate::prompts::ensure_project_guide(path)?;
+            crate::project_guide::ensure_project_guide(path)?;
             let store = Store::new(path);
             let (published, _) = store.load()?;
             return Ok((store, published));
@@ -604,26 +604,32 @@ mod tests {
             id: "mm_draft".into(),
             title: "检索回路草案".into(),
             kind: MethodMapKind::Flowchart,
+            baseline_id: None,
+            version_id: None,
             paper_ids: vec![],
             solution_ids: vec![],
             nodes: vec![
                 MethodNode {
                     id: "mn_1".into(),
+                    parent_id: None,
                     title: "初检".into(),
                     kind: MethodNodeKind::Step,
                     summary: String::new(),
                     origin: ProvenanceOrigin::PaperExplicit,
                     source_ref: None,
+                    code_ref: None,
                     exit_condition: None,
                     pos: Pos::new(20., 40.),
                 },
                 MethodNode {
                     id: "mn_2".into(),
+                    parent_id: None,
                     title: "置信度够吗？".into(),
                     kind: MethodNodeKind::Decision,
                     summary: String::new(),
                     origin: ProvenanceOrigin::Unspecified,
                     source_ref: None,
+                    code_ref: None,
                     exit_condition: None,
                     pos: Pos::new(220., 40.),
                 },

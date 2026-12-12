@@ -67,6 +67,7 @@ pub enum ExperimentStatus {
     Designing,
     Running,
     AwaitingVerdict,
+    Measured,
     Judged,
 }
 
@@ -76,16 +77,17 @@ impl ExperimentStatus {
             ExperimentStatus::Designing => "设计中",
             ExperimentStatus::Running => "运行中",
             ExperimentStatus::AwaitingVerdict => "待判定",
+            ExperimentStatus::Measured => "已有测量",
             ExperimentStatus::Judged => "已判定",
         }
     }
 }
 
 pub fn experiment_status(db: &Db, experiment_id: &str) -> ExperimentStatus {
-    if db
-        .verdicts
-        .values()
-        .any(|v| v.experiment_id == experiment_id)
+    let mut tests = db.links.targets(experiment_id, Role::Tests).peekable();
+    let has_tests = tests.peek().is_some();
+    if has_tests && tests.all(|h| db.verdicts.values()
+        .any(|v| v.experiment_id == experiment_id && v.hypothesis_id == *h))
     {
         return ExperimentStatus::Judged;
     }
@@ -98,6 +100,8 @@ pub fn experiment_status(db: &Db, experiment_id: &str) -> ExperimentStatus {
         ExperimentStatus::Designing
     } else if runs.iter().any(|r| !r.finished) {
         ExperimentStatus::Running
+    } else if !has_tests {
+        ExperimentStatus::Measured
     } else {
         ExperimentStatus::AwaitingVerdict
     }
@@ -528,7 +532,8 @@ pub fn hypothesis_baseline_coverage(db: &Db, hypothesis_id: &str) -> Vec<Baselin
                         planned = true;
                     }
                 }
-                for (rid, _) in db.links.runs_of(exp_id) {
+                for (rid, role) in db.links.runs_of(exp_id) {
+                    if role == crate::RunRole::Reference { continue; }
                     if let Some(r) = db.runs.get(rid) {
                         if db
                             .versions
@@ -720,7 +725,9 @@ pub fn unexcluded_competing_hypotheses<'a>(db: &'a Db, question_id: &str) -> Vec
     let mut out = BTreeMap::new();
     for pid in phenomena {
         for sib_id in db.links.sources(pid, Role::Explains) {
-            if cited_hyps.contains(sib_id.as_str()) {
+            if cited_hyps.contains(sib_id.as_str()) || !cited_hyps.iter().any(|cited|
+                db.links.find(cited, Role::Explains, pid).is_some() &&
+                db.links.find(cited, Role::CompetesWith, sib_id).is_some()) {
                 continue;
             }
             let Some(h) = db.hypotheses.get(sib_id) else {
@@ -806,15 +813,17 @@ pub struct CapabilityDiagnostics {
     /// ④ 追踪失效过程（关联的异常观测位置与 Trace）
     pub anomaly_ids: Vec<Id>,
     pub trace_ids: Vec<Id>,
-    /// ⑤ 检查违反假设（异常 suspects + 成因 challenges + 已证失效）
+    /// ⑤ 检查违反假设（异常 suspects + 成因 challenges + 相关解释有支持判定）
     pub suspected_assumptions: Vec<(String, String, bool)>,
+    /// Card, verdict, and explicit scope. A supporting verdict alone never implies failure.
+    pub assumption_failures: BTreeSet<(Id, Id, String)>,
 }
 
 fn measured_runs<'a>(db: &'a Db, card_id: &str) -> BTreeSet<&'a str> {
     db.links
         .iter()
         .filter(|l| l.role == Role::Measures && l.to == card_id)
-        .flat_map(|l| db.links.runs_of(&l.from).map(|(rid, _)| rid.as_str()))
+        .flat_map(|l| db.links.runs_of(&l.from).filter(|(_,role)| *role != crate::RunRole::Reference).map(|(rid, _)| rid.as_str()))
         .collect()
 }
 
@@ -1109,6 +1118,9 @@ pub fn capability_diagnostics(
                         .entry(pin.card_id.clone())
                         .or_insert_with(|| (format!("{} (r{})", pin.title, pin.rev), false));
                     entry.1 |= v.verdict == VerdictKind::Supports;
+                    if let Some(scope) = pin.failure_conditions.as_ref().filter(|s| !s.trim().is_empty()) {
+                        diag.assumption_failures.insert((pin.card_id.clone(), v.id.clone(), scope.clone()));
+                    }
                 }
             }
         }
@@ -1509,6 +1521,156 @@ pub fn today_summary(db: &Db, space_db: Option<&Db>) -> TodaySummary {
     s
 }
 
+/// 单个模型版本关联的完整研究脉络（抽象架构、方案、Run、实验、假设、判定与结论）。
+#[derive(Debug, Clone, Default)]
+pub struct VersionResearchChain {
+    pub method_map_ids: Vec<Id>,
+    pub solutions: Vec<(Id, String, ImplRole)>,
+    pub run_ids: Vec<Id>,
+    /// `(experiment_id, experiment_title, role_summary)`
+    pub experiments: Vec<(Id, String, String)>,
+    /// `(hypothesis_id, seq, statement, status_label)`
+    pub hypotheses: Vec<(Id, u32, String, &'static str)>,
+    /// `(verdict_id, kind, note)`
+    pub verdicts: Vec<(Id, VerdictKind, String)>,
+    /// `(claim_id, seq, statement)`
+    pub claims: Vec<(Id, u32, String)>,
+}
+
+pub fn version_research_chain(db: &Db, version_id: &str) -> VersionResearchChain {
+    let mut chain = VersionResearchChain::default();
+    let Some(ver) = db.versions.get(version_id) else {
+        return chain;
+    };
+
+    // 1. 关联的独立抽象架构/流程图（版本显式绑定 + MethodMap 指向该版本/基线 + 映射指向该版本）
+    let mut mm_set: BTreeSet<Id> = BTreeSet::new();
+    if let Some(mid) = &ver.method_map_id {
+        if db.method_maps.contains_key(mid) {
+            mm_set.insert(mid.clone());
+        }
+    }
+    for mm in db.method_maps.values() {
+        if mm.version_id.as_deref() == Some(version_id)
+            || (mm.version_id.is_none() && ver.baseline_id.is_some() && mm.baseline_id == ver.baseline_id)
+            || mm.mappings.iter().any(|m| m.version_id == version_id)
+        {
+            mm_set.insert(mm.id.clone());
+        }
+    }
+    chain.method_map_ids = mm_set.into_iter().collect();
+
+    // 2. 该版本实现的方案（ImplementedBy）
+    for l in db.links.iter() {
+        if l.role == Role::ImplementedBy && l.from == version_id {
+            if let Some(sol) = db.solutions.get(&l.to) {
+                chain.solutions.push((
+                    sol.id.clone(),
+                    format!("S{} {}", sol.seq, sol.title),
+                    l.impl_role.unwrap_or(ImplRole::Full),
+                ));
+            }
+        }
+    }
+
+    // 3. 该版本下的 Run
+    let mut run_set: BTreeSet<Id> = BTreeSet::new();
+    for r in db.runs.values() {
+        if r.version_id == version_id {
+            run_set.insert(r.id.clone());
+        }
+    }
+    chain.run_ids = run_set.iter().cloned().collect();
+
+    // 4. 关联实验（通过 Run 的 Uses + 版本本身的 Plans）
+    let mut exp_map: BTreeMap<Id, (String, Vec<String>)> = BTreeMap::new();
+    for l in db.links.iter() {
+        if l.role == Role::Uses && run_set.contains(&l.to) {
+            if let Some(exp) = db.experiments.get(&l.from) {
+                let role_lbl = match l.run_role {
+                    Some(crate::RunRole::Control) => "对照",
+                    Some(crate::RunRole::Treatment) => "实验组",
+                    Some(crate::RunRole::Reference) => "仅供参考",
+                    None => "实测",
+                };
+                let entry = exp_map
+                    .entry(exp.id.clone())
+                    .or_insert_with(|| (format!("E{} {}", exp.seq, exp.title), vec![]));
+                if !entry.1.iter().any(|s| s == role_lbl) {
+                    entry.1.push(role_lbl.into());
+                }
+            }
+        } else if l.role == Role::Plans && l.to == version_id {
+            if let Some(exp) = db.experiments.get(&l.from) {
+                let entry = exp_map
+                    .entry(exp.id.clone())
+                    .or_insert_with(|| (format!("E{} {}", exp.seq, exp.title), vec![]));
+                if !entry.1.iter().any(|s| s == "计划纳入") {
+                    entry.1.push("计划纳入".into());
+                }
+            }
+        }
+    }
+
+    let mut hyp_ids: BTreeSet<Id> = BTreeSet::new();
+    // 直接 concerns 该版本或该版本组件的假设
+    for hid in db.links.sources(version_id, Role::Concerns) {
+        if db.hypotheses.contains_key(hid) {
+            hyp_ids.insert(hid.clone());
+        }
+    }
+    for (eid, (etitle, roles)) in &exp_map {
+        chain.experiments.push((eid.clone(), etitle.clone(), roles.join("/")));
+        for hid in db.links.targets(eid, Role::Tests) {
+            if db.hypotheses.contains_key(hid) {
+                hyp_ids.insert(hid.clone());
+            }
+        }
+    }
+
+    for hid in &hyp_ids {
+        if let Some(h) = db.hypotheses.get(hid) {
+            let local = verdicts_where(db, |v| v.hypothesis_id == *hid &&
+                v.evidence.iter().any(|id| evidence_to_run(db,id).is_some_and(|r| r.version_id==version_id)));
+            let st = if let Some(last) = local.last() {
+                if local.iter().any(|v|v.verdict==VerdictKind::Supports) &&
+                    local.iter().any(|v|v.verdict==VerdictKind::Weakens) {
+                    HypothesisStatus::Contested(last.verdict)
+                } else { HypothesisStatus::Judged(last.verdict) }
+            } else if exp_map.keys().any(|eid|db.links.find(eid,Role::Tests,hid).is_some() &&
+                db.links.runs_of(eid).any(|(rid,role)|role!=crate::RunRole::Reference && run_set.contains(rid))) {
+                HypothesisStatus::Testing
+            } else { HypothesisStatus::Untested };
+            chain
+                .hypotheses
+                .push((h.id.clone(), h.seq, h.statement.clone(), st.label()));
+        }
+    }
+    chain.hypotheses.sort_by_key(|x| x.1);
+
+    // 5. 关联判定（只列出实际引用了该版本 Run / eval_id 的判定）
+    let mut vd_ids: BTreeSet<Id> = BTreeSet::new();
+    for v in db.verdicts.values() {
+        let touches_run = v.evidence.iter().any(|ev| {
+            evidence_to_run(db, ev).is_some_and(|r| r.version_id == version_id)
+        });
+        if touches_run {
+            vd_ids.insert(v.id.clone());
+            chain.verdicts.push((v.id.clone(), v.verdict, v.note.clone()));
+        }
+    }
+
+    // 6. 关联结论（引用了上述判定）
+    for c in db.claims.values() {
+        if c.verdict_ids.iter().any(|vid| vd_ids.contains(vid)) {
+            chain.claims.push((c.id.clone(), c.seq, c.statement.clone()));
+        }
+    }
+    chain.claims.sort_by_key(|x| x.1);
+
+    chain
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1528,6 +1690,8 @@ mod tests {
             created_at: t,
             baseline_id: None,
             snapshot_id: None,
+            method_map_id: None,
+            changes_summary: vec![],
             borrows_from: vec![],
             planned_changes: vec![],
         });
@@ -2013,8 +2177,30 @@ mod tests {
             created_at: 1,
         });
         link(&mut db, "q_sci", Role::SourcedFrom, "vd_1");
+        assert!(unexcluded_competing_hypotheses(&db, "q_sci").is_empty());
+        link(&mut db, "h_2", Role::CompetesWith, "h_1");
         let unexcl = unexcluded_competing_hypotheses(&db, "q_sci");
         assert_eq!(unexcl.len(), 1);
         assert_eq!(unexcl[0].id, "h_2");
+    }
+
+    #[test]
+    fn version_research_chain_and_timestamp_formatting_work_on_demo() {
+        let root = std::env::temp_dir().join(crate::new_id(crate::Kind::Space));
+        let (space, _) = crate::Store::init_space(&root, "链条测试空间").unwrap();
+        let (_, proj_db) = crate::workspace::create_demo(&space).unwrap();
+
+        let chain_a2 = version_research_chain(&proj_db, "mv_a2");
+        assert!(!chain_a2.method_map_ids.is_empty(), "mv_a2 应关联独立抽象架构");
+        assert!(!chain_a2.solutions.is_empty(), "mv_a2 应关联方案实现");
+        assert!(!chain_a2.experiments.is_empty(), "mv_a2 应关联对应实验");
+        assert!(!chain_a2.hypotheses.is_empty(), "mv_a2 应可追溯到所检验的假设");
+        assert!(!chain_a2.verdicts.is_empty(), "mv_a2 应可追溯到人工判定");
+
+        // 2026-12-11 08:00 UTC+8 = 2026-12-11 00:00 UTC = 1796947200000 ms
+        let formatted = crate::format_timestamp_ms(1_796_947_200_000);
+        assert_eq!(formatted, "2026-12-11 08:00");
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

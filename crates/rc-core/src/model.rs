@@ -46,10 +46,15 @@ pub enum Kind {
     Criterion,
     Dataset,
     Slice,
+    Comparison,
+    Observation,
+    Prediction,
+    Revision,
+    RunContext,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 31] = [
+    pub const ALL: [Kind; 36] = [
         Kind::Space,
         Kind::Project,
         Kind::Model,
@@ -81,6 +86,11 @@ impl Kind {
         Kind::Criterion,
         Kind::Dataset,
         Kind::Slice,
+        Kind::Comparison,
+        Kind::Observation,
+        Kind::Prediction,
+        Kind::Revision,
+        Kind::RunContext,
     ];
 
     pub fn prefix(self) -> &'static str {
@@ -116,6 +126,11 @@ impl Kind {
             Kind::Criterion => "crit",
             Kind::Dataset => "ds",
             Kind::Slice => "sl",
+            Kind::Comparison => "cmp",
+            Kind::Observation => "obs",
+            Kind::Prediction => "pred",
+            Kind::Revision => "rev",
+            Kind::RunContext => "ctx",
         }
     }
 
@@ -152,6 +167,11 @@ impl Kind {
             Kind::Criterion => "criteria",
             Kind::Dataset => "datasets",
             Kind::Slice => "slices",
+            Kind::Comparison => "comparisons",
+            Kind::Observation => "observations",
+            Kind::Prediction => "predictions",
+            Kind::Revision => "revisions",
+            Kind::RunContext => "run_contexts",
         }
     }
 
@@ -188,6 +208,11 @@ impl Kind {
             Kind::Criterion => "判据",
             Kind::Dataset => "数据集",
             Kind::Slice => "切片",
+            Kind::Comparison => "评测比较",
+            Kind::Observation => "观察",
+            Kind::Prediction => "预测",
+            Kind::Revision => "结论与决策沿革",
+            Kind::RunContext => "运行条件",
         }
     }
 
@@ -395,6 +420,9 @@ pub struct Block {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DomainCardPin {
     pub card_id: Id,
+    /// Only filled when the researcher explicitly states where this assumption fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_conditions: Option<String>,
     #[serde(default = "one_u32")]
     pub rev: u32,
     pub title: String,
@@ -583,6 +611,7 @@ impl Card {
     pub fn to_pin(&self) -> DomainCardPin {
         DomainCardPin {
             card_id: self.id.clone(),
+            failure_conditions: None,
             rev: self.rev,
             title: self.title.clone(),
             excerpt: self.excerpt(),
@@ -688,6 +717,9 @@ impl MethodNodeKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MethodNode {
     pub id: Id,
+    /// 父节点（支持多层嵌套架构/子流程下钻，顶层为 None）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<Id>,
     pub title: String,
     #[serde(default)]
     pub kind: MethodNodeKind,
@@ -697,6 +729,8 @@ pub struct MethodNode {
     pub origin: ProvenanceOrigin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_ref: Option<SourceRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_ref: Option<CodeRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_condition: Option<String>,
     #[serde(default)]
@@ -758,6 +792,11 @@ pub struct MethodMap {
     pub title: String,
     #[serde(default)]
     pub kind: MethodMapKind,
+    /// 可选：归属的基线或模型版本（每个基线/版本可有自己独立的抽象架构图）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_id: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_id: Option<Id>,
     #[serde(default)]
     pub paper_ids: Vec<Id>,
     #[serde(default)]
@@ -999,6 +1038,12 @@ pub struct ModelVersion {
     pub baseline_id: Option<Id>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_id: Option<Id>,
+    /// 该版本对应的独立抽象架构/流程图 ID。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method_map_id: Option<Id>,
+    /// 明确的改动记录条目（“改了什么”）。
+    #[serde(default)]
+    pub changes_summary: Vec<String>,
     #[serde(default)]
     pub borrows_from: Vec<BorrowRef>,
     #[serde(default)]
@@ -1539,4 +1584,9 @@ entity! {
     Criterion => Kind::Criterion,
     Dataset => Kind::Dataset,
     Slice => Kind::Slice,
+    crate::Comparison => Kind::Comparison,
+    crate::Observation => Kind::Observation,
+    crate::Prediction => Kind::Prediction,
+    crate::Revision => Kind::Revision,
+    crate::RunContext => Kind::RunContext,
 }

@@ -205,6 +205,11 @@ db! {
     criteria: Criterion,
     datasets: Dataset,
     slices: Slice,
+    comparisons: crate::Comparison,
+    observations: crate::Observation,
+    predictions: crate::Prediction,
+    revisions: crate::Revision,
+    run_contexts: crate::RunContext,
 }
 
 impl Db {
@@ -631,7 +636,7 @@ impl Store {
             schema_version: SCHEMA_VERSION,
         });
         store.save_all(&db)?;
-        crate::prompts::ensure_project_guide(store.root())?;
+        crate::project_guide::ensure_project_guide(store.root())?;
         Ok((store, db))
     }
 
@@ -722,7 +727,7 @@ impl RcRunFile {
                 label: Some(format!("rc-{}", self.commit.chars().take(7).collect::<String>())),
                 commit: self.commit, params: self.params.clone(), diff_hash: self.diff_hash, dirty: self.dirty,
                 fingerprint, note: "由 rc 运行记录器自动建版".into(), created_at: self.started_at,
-                baseline_id: self.baseline_id, snapshot_id: None, borrows_from: vec![], planned_changes: vec![] });
+                baseline_id: self.baseline_id, snapshot_id: None, method_map_id: None, changes_summary: vec![], borrows_from: vec![], planned_changes: vec![] });
             id
         };
         let mut incoming = Run { id: self.run_id, version_id, seed: self.seed, params: self.params,
