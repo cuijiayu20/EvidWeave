@@ -65,6 +65,25 @@ impl Coverage {
         }
     }
 }
+/// A match describes this observation only. It never settles a hypothesis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PredictionMatch {
+    Consistent,
+    Contrary,
+    Inconclusive,
+}
+impl PredictionMatch {
+    pub const ALL: [Self; 3] = [Self::Consistent, Self::Contrary, Self::Inconclusive];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Consistent => "符合预测",
+            Self::Contrary => "与预测相反",
+            Self::Inconclusive => "暂时无法判断",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Observation {
@@ -78,6 +97,8 @@ pub struct Observation {
     pub findings: Vec<Finding>,
     pub evidence: Vec<Id>,
     pub prediction_ids: Vec<Id>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub prediction_matches: std::collections::BTreeMap<Id, PredictionMatch>,
     pub experiment_ids: Vec<Id>,
     pub coverage: Coverage,
     pub count: Option<u64>,
@@ -147,6 +168,9 @@ impl Observation {
             return Err("请写下观察到的内容".into());
         }
         match (self.count, self.total) {
+            (None, None) if self.coverage == Coverage::NotObserved => {
+                return Err("请选择实际复测的样本，填写发生数为零、受测总数和统计单位。".into());
+            }
             (None, None) => {}
             (Some(n), Some(d)) if n <= d && !self.unit.trim().is_empty() => {
                 if self.coverage == Coverage::NotObserved && (n != 0 || d == 0) {
@@ -176,6 +200,9 @@ impl Observation {
                 return Err(format!("找不到唯一的观察证据 {e}"));
             }
         }
+        if self.prediction_matches.keys().any(|p| !self.prediction_ids.contains(p)) {
+            return Err("请先关联要对照的预测，再记录是否相符。".into());
+        }
         for h in &self.prediction_ids {
             if !db.predictions.contains_key(h) {
                 return Err(format!("预测不存在 {h}"));
@@ -196,6 +223,25 @@ impl Observation {
                 .chain(&self.prediction_ids)
                 .chain(&self.experiment_ids)
                 .any(|e| e == id)
+    }
+    /// A cross-experiment citation is allowed but is not a measurement of this experiment.
+    pub fn borrowed_evidence(&self, db: &Db, experiment: &str) -> Vec<String> {
+        let mut names = BTreeSet::new();
+        let mut collect = |run: &Run| {
+            if db.links.find(experiment, Role::Uses, &run.id).is_none() {
+                let mut owners = db.links.sources(&run.id, Role::Uses)
+                    .filter_map(|id| db.experiments.get(id)).peekable();
+                if owners.peek().is_none() {
+                    names.insert("未归入实验的运行".to_owned());
+                }
+                for e in owners { names.insert(e.title.clone()); }
+            }
+        };
+        for r in self.direct_runs(db) { collect(r); }
+        for cmp in self.evidence.iter().filter_map(|e| db.comparisons.get(e)) {
+            for (r,_) in cmp.eval_ids().filter_map(|id| db.find_eval(id)) { collect(r); }
+        }
+        names.into_iter().collect()
     }
     pub fn direct_runs<'a>(&self, db: &'a Db) -> Vec<&'a Run> {
         let mut seen = BTreeSet::new();
@@ -219,6 +265,7 @@ impl Observation {
         let label = self.coverage.label();
         match (self.count, self.total) {
             (_, Some(0)) => "无适用样本".into(),
+            (None, _) | (_, None) if self.coverage == Coverage::NotObserved => "受测数量待补充".into(),
             (Some(n), Some(d)) if self.coverage == Coverage::Recorded && n > 0 => {
                 format!("{n}/{d} {} · {:.1}%", self.unit, 100. * n as f64 / d as f64)
             }
@@ -268,7 +315,7 @@ pub fn references(db: &Db, id: &str) -> Vec<Id> {
         out.extend(
             db.comparisons
                 .values()
-                .filter(|c| c.eval_ids().any(|i| i == k))
+                .filter(|c| c.experiment_id.as_deref() == Some(k) || c.eval_ids().any(|i| i == k))
                 .map(|c| c.id.clone()),
         );
         out.extend(
@@ -298,7 +345,7 @@ pub fn references(db: &Db, id: &str) -> Vec<Id> {
         out.extend(
             db.verdicts
                 .values()
-                .filter(|v| v.evidence.iter().any(|e| e == k))
+                .filter(|v| v.experiment_id == k || v.evidence.iter().any(|e| e == k))
                 .map(|p| p.id.clone()),
         );
         out.extend(
@@ -486,6 +533,25 @@ mod tests {
             .iter()
             .any(|i| i.message.contains("eval_missing")));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn retest45_missing_counts_and_borrowed_results_remain_distinguishable() {
+        let dir = crate::testutil::tmpdir("observed_coverage");
+        let (space, _) = Store::init_space(&dir, "复测").unwrap();
+        let (_, db) = workspace::create_demo(&space).unwrap();
+        let mut o = db.observations["obs_cross_0"].clone();
+        o.coverage = Coverage::NotObserved;
+        o.count = None;
+        o.total = None;
+        assert!(o.validate(&db).is_err());
+        assert!(o.summary().contains("待补充"));
+        o.count = Some(0);
+        o.total = Some(20);
+        o.unit = "个样本".into();
+        o.evidence = vec!["eval_a1_v1".into()];
+        assert!(o.validate(&db).is_ok());
+        assert!(o.borrowed_evidence(&db,"exp_distinguish").is_empty());
+        assert_eq!(o.borrowed_evidence(&db,"exp_verify"), [db.experiments["exp_distinguish"].title.clone()]);
     }
     #[test]
     fn matrix_distinguishes_coverage_and_does_not_attribute_joint_results_to_one_version() {

@@ -237,7 +237,16 @@ impl CompareState {
                                 }
                                 ui.add_space(5.0);
                                 let text = theme::text(&block.text, theme::BODY);
-                                if block.kind == BlockKind::Paragraph
+                                if block.kind == BlockKind::Code {
+                                    ui.collapsing(format!("查看代码（{} 行）", block.text.lines().count()), |ui| {
+                                        egui::ScrollArea::both()
+                                            .id_salt("observation_code")
+                                            .max_height(220.)
+                                            .show(ui, |ui| {
+                                                ui.add(egui::Label::new(text.monospace()).extend().selectable(true));
+                                            });
+                                    });
+                                } else if block.kind == BlockKind::Paragraph
                                     && crate::math::contains_math(&block.text)
                                 {
                                     crate::math::show_rich_math_text(ui, &block.text, theme::BODY);
@@ -246,7 +255,6 @@ impl CompareState {
                                         BlockKind::Heading => {
                                             theme::text(&block.text, theme::TITLE).strong()
                                         }
-                                        BlockKind::Code => text.monospace(),
                                         BlockKind::Quote => text.italics(),
                                         _ => text,
                                     });

@@ -1,6 +1,7 @@
 //! 手动备份空间，网络传输与压缩工作均在后台运行。
 mod archive;
 mod dav;
+mod tables;
 
 use crate::settings;
 use dav::Server;
@@ -20,6 +21,8 @@ struct Connection {
 enum Completed {
     Listed(Vec<String>),
     Uploaded(String),
+    Saved(PathBuf),
+    Tables(PathBuf,usize,usize),
     Restored(PathBuf),
 }
 
@@ -30,6 +33,7 @@ pub struct BackupPage {
     selected: Option<String>,
     restored: Option<PathBuf>,
     note: String,
+    output: Option<PathBuf>,
     busy: Option<Receiver<JobResult>>,
 }
 
@@ -46,6 +50,7 @@ impl Default for BackupPage {
             selected: None,
             restored: None,
             note: String::new(),
+            output:None,
             busy: None,
         }
     }
@@ -79,12 +84,19 @@ impl BackupPage {
             self.note = format!("连接设置保存失败：{e}");
             return;
         }
+        self.launch(ctx,title,move ||job(server));
+    }
+
+    fn launch<F>(&mut self, ctx:&egui::Context, title:&str, job:F)
+    where F:FnOnce()->Result<Completed,Box<dyn std::error::Error+Send+Sync>> +Send+'static {
+        self.output=None;
+        self.restored=None;
         let (tx, rx) = mpsc::channel();
         self.busy = Some(rx);
         self.note = title.to_string();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(job(server).map_err(|e| e.to_string()));
+            let _ = tx.send(job().map_err(|e| e.to_string()));
             ctx.request_repaint();
         });
     }
@@ -115,6 +127,14 @@ impl BackupPage {
                 self.selected = Some(name.clone());
                 self.note = format!("备份已上传：{}", dav::display_name(&name));
             }
+            Ok(Completed::Saved(path)) => {
+                self.note = "备份已导出并通过恢复校验".into();
+                self.output=Some(path);
+            }
+            Ok(Completed::Tables(path,experiments,rows)) => {
+                self.note = format!("已导出 {experiments} 项实验和 {rows} 条评测");
+                self.output=Some(path);
+            }
             Ok(Completed::Restored(path)) => {
                 self.note = format!("恢复完成：{}", path.display());
                 self.restored = Some(path);
@@ -123,11 +143,63 @@ impl BackupPage {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, space: &Path) -> Option<PathBuf> {
+    pub fn show(&mut self, ui: &mut egui::Ui, space: &Path, info: Option<&rc_core::Space>) -> Option<PathBuf> {
         self.receive();
         let mut open = None;
         egui::ScrollArea::vertical().show(ui,|ui|{
             ui.add_enabled_ui(self.busy.is_none(),|ui|{
+                let p = crate::theme::Palette::from_ui(ui);
+                ui.set_max_width(ui.available_width().min(730.));
+                let card=||egui::Frame::new().fill(p.panel).corner_radius(12)
+                    .stroke(egui::Stroke::new(1.,p.line)).inner_margin(16);
+                if let Some(space)=info {
+                    ui.horizontal_wrapped(|ui|{
+                        ui.strong(&space.name);
+                        ui.weak(format!("{} 个项目",space.projects.len()));
+                    });
+                    ui.add_space(6.);
+                }
+                card().show(ui,|ui|{
+                    ui.set_width(ui.available_width());
+                    ui.strong(crate::theme::text("空间备份",16.));
+                    ui.label("保存整个空间的研究记录、卡片与连线、推理画布布局、历史和托管证据。恢复时新建独立空间，保留原件。");
+                    ui.add_space(6.);
+                    ui.horizontal_wrapped(|ui|{
+                        if ui.add(egui::Button::new(crate::theme::text("导出空间备份…",14.).color(egui::Color32::WHITE)).fill(crate::theme::BLUE).min_size(egui::vec2(138.,32.))).on_hover_text("选择保存文件夹，自动打包并校验").clicked() {
+                            if let Some(parent)=settings::pick_folder(){
+                                let root=space.to_owned();
+                                self.launch(ui.ctx(),"正在打包并校验备份…",move || Ok(Completed::Saved(archive::export_local(&root,&parent)?)));
+                            }
+                        }
+                        if ui.add(egui::Button::new("从文件恢复…").min_size(egui::vec2(126.,32.))).on_hover_text("先选择备份文件，再选择新空间的存放目录").clicked(){
+                            if let Some(file)=settings::pick_file("选择研脉空间备份（.tar.gz），再选择恢复位置"){
+                                if let Some(parent)=settings::pick_folder(){
+                                    self.launch(ui.ctx(),"正在校验并恢复到新空间…",move ||Ok(Completed::Restored(archive::restore(&file,&parent,"空间")?)));
+                                }
+                            }
+                        }
+                    });
+                    ui.add_space(6.);
+                    ui.weak("外链材料、代码仓库、原始运行目录和模型权重需另行保存。");
+                });
+                ui.add_space(8.);
+                card().show(ui,|ui|{
+                    ui.set_width(ui.available_width());
+                    ui.strong(crate::theme::text("实验数据",16.));
+                    ui.label("导出实验清单和评测明细两张 CSV 表。共享评测只列一次，保留实验角色和评测条件。");
+                    ui.add_space(6.);
+                    if ui.add(egui::Button::new(crate::theme::text("导出评测表…",14.).color(p.flow)).fill(p.flow_bg).min_size(egui::vec2(126.,32.))).on_hover_text("用 Excel 或 WPS 打开。恢复空间请选择上方的备份文件").clicked(){
+                        if let Some(parent)=settings::pick_folder(){
+                            let root=space.to_owned();
+                            self.launch(ui.ctx(),"正在导出表格…",move ||{
+                                let (path,n,m)=tables::export(&root,&parent)?;
+                                Ok(Completed::Tables(path,n,m))
+                            });
+                        }
+                    }
+                });
+                ui.add_space(10.);
+                ui.collapsing("WebDAV 服务器备份与恢复", |ui| {
                 ui.strong("连接服务器");
                 let mut changed=false;
                 egui::Grid::new("backup-connection").num_columns(2).spacing([14.0,8.0]).show(ui,|ui|{
@@ -146,7 +218,7 @@ impl BackupPage {
                 ui.small("远程连接须使用 HTTPS。密码仅保存在本次应用会话内。");
                 ui.add_space(10.0);
                 ui.strong("备份当前空间");
-                ui.label("包含空间内外所有登记项目的卡片、实验记录、关系、审阅历史、材料快照，以及 artifacts 目录中引用的图表。外链目录、原始运行目录、代码仓库及模型权重保留路径。");
+                ui.label("包含空间内外所有登记项目的卡片、实验记录、关系、审阅历史、材料快照，以及项目引用的图表、错误图像和标注。外链目录、原始运行目录、代码仓库及模型权重保留路径。");
                 if ui.button("立即备份到服务器").clicked(){
                     let root=space.to_owned();
                     self.start(ui.ctx(),"正在打包并上传当前空间…",move|server|{
@@ -175,10 +247,20 @@ impl BackupPage {
                         });
                     }
                 }
+                });
             });
             ui.add_space(10.0);
             if self.busy.is_some(){ui.spinner();}
             if !self.note.is_empty(){ui.label(&self.note);}
+            if let Some(path)=&self.output {
+                ui.weak(path.display().to_string());
+                #[cfg(target_os="macos")]
+                if ui.link("在访达中显示").clicked(){
+                    if let Err(e)=std::process::Command::new("open").arg("-R").arg(path).spawn() {
+                        self.note=format!("无法在访达中显示文件。{e}");
+                    }
+                }
+            }
             if let Some(path)=&self.restored {
                 if ui.button("打开已恢复的空间").clicked(){open=Some(path.clone());}
             }
@@ -291,14 +373,38 @@ mod tests {
     fn complete_demo_retains_project_entities_and_evidence_after_restore() {
         let test = tempfile::tempdir().unwrap();
         let (space, _) = Store::init_space(test.path().join("full-demo"), "完整演示").unwrap();
-        let (project, _) = workspace::create_demo(&space).unwrap();
-        let archive = test.path().join("demo.tar.gz");
-        archive::pack(space.root(), &archive).unwrap();
+        let (project, demo) = workspace::create_demo(&space).unwrap();
+        let mut sample = demo.anomalies["an_cross_1"].clone();
+        sample.sample_ref = format!("artifacts/error-images/{}/image.png", sample.id);
+        let files = crate::views::error_image_io::attachment_paths(&sample.sample_ref).unwrap();
+        fs::create_dir_all(project.root().join(&files[0]).parent().unwrap()).unwrap();
+        image::RgbImage::new(16, 16).save(project.root().join(&files[0])).unwrap();
+        fs::write(project.root().join(&files[1]), r#"{"name":"example.png","marks":[]}"#).unwrap();
+        project.save(&sample).unwrap();
+        let folder=project.root().join("evidence");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("sources.json"),"[]").unwrap();
+        fs::write(folder.join("validation.jsonl"),"{\"step\":1}").unwrap();
+        fs::write(folder.join("private.json"),"unrelated").unwrap();
+        let mut run=demo.runs["run_a1"].clone();
+        run.curves_ref=Some("evidence/validation.jsonl".into());
+        project.save(&run).unwrap();
+        let layout=crate::views::reasoning::layout::PORTABLE_LAYOUT;
+        fs::create_dir_all(project.root().join("presentation")).unwrap();
+        fs::write(project.root().join(layout),r#"{"boards":{}}"#).unwrap();
+        let archive=archive::export_local(space.root(),test.path()).unwrap();
         let restored = archive::restore(&archive, test.path(), "科研案例").unwrap();
         let (db, issues) = Store::new(&restored).load().unwrap();
         assert!(issues.is_empty());
         let member = db.space.unwrap().projects.into_iter().next().unwrap();
         let recovered = restored.join(member.path);
+        for file in ["evidence/validation.jsonl","evidence/sources.json",layout] {
+            assert_eq!(fs::read(project.root().join(file)).unwrap(),fs::read(recovered.join(file)).unwrap());
+        }
+        assert!(!recovered.join("evidence/private.json").exists());
+        for path in files {
+            assert_eq!(fs::read(project.root().join(&path)).unwrap(), fs::read(recovered.join(&path)).unwrap());
+        }
         // Compare original entity documents byte-for-byte, including evidence records and judgments.
         fn compare_dir(source: &Path, copy: &Path) {
             for entry in fs::read_dir(source).unwrap() {

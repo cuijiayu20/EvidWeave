@@ -1,6 +1,8 @@
 use crate::theme::{self, Focus, Palette};
-use egui::{pos2, vec2, Align2, FontId, Painter, Pos2, Rect, Shape, Stroke};
-use rc_core::{derive, Card, Db, EdgeStyle, FieldStatus, ModelKind, Role};
+use egui::text::{LayoutJob, TextWrapping};
+use egui::{pos2, vec2, Color32, FontId, Galley, Painter, Pos2, Rect, Shape, Stroke};
+use rc_core::{derive, BlockKind, Card, Db, EdgeStyle, FieldStatus, ModelKind, Role};
+use std::sync::Arc;
 
 pub(super) fn background(p: &Painter, rect: Rect, origin: Pos2, zoom: f32, colors: &Palette) {
     p.rect_filled(rect, theme::CARD_RADIUS, colors.bg);
@@ -14,6 +16,17 @@ pub(super) fn background(p: &Painter, rect: Rect, origin: Pos2, zoom: f32, color
         }
         y += step;
     }
+}
+
+/// Keep each card row to its own space, including at fractional zoom and during drills.
+fn single_row(p: &Painter, value: &str, size: f32, color: Color32, width: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::simple_singleline(
+        value.replace(['\n', '\r', '\t'], " "),
+        FontId::proportional(size),
+        color,
+    );
+    job.wrap = TextWrapping::truncate_at_width(width.max(0.));
+    p.layout_job(job)
 }
 
 pub(super) fn node(
@@ -107,73 +120,62 @@ pub(super) fn node(
     } else {
         *c
     };
+    let tag_color = if novelty || changed { tag_colors.hyp } else { c.muted };
+    let label = single_row(
+        &tag_painter,
+        tag,
+        theme::CAPTION * zoom,
+        tag_color,
+        badges_left - left - 6. * zoom,
+    );
     if novelty || changed {
-        let galley = tag_painter.layout_no_wrap(
-            tag.into(),
-            FontId::proportional(theme::CAPTION * zoom),
-            tag_colors.hyp,
-        );
         tag_painter.rect_filled(
-            Rect::from_min_size(tag_at, galley.size()).expand2(vec2(3.0, 1.0) * zoom),
+            Rect::from_min_size(tag_at, label.size()).expand2(vec2(3.0, 1.0) * zoom),
             4.0 * zoom,
             tag_colors.hyp_bg,
         );
     }
-    tag_painter.text(
-        tag_at,
-        Align2::LEFT_TOP,
-        tag,
-        FontId::proportional(theme::CAPTION * zoom),
-        if novelty || changed {
-            tag_colors.hyp
-        } else {
-            c.muted
-        },
-    );
-    text.text(
-        pos2(left, draw_rect.top() + 28. * zoom),
-        Align2::LEFT_TOP,
-        &card.title,
-        FontId::proportional(theme::TITLE * zoom),
-        c.ink,
-    );
+    tag_painter.galley(tag_at, label, tag_color);
+    let row_width = draw_rect.width() - 24. * zoom;
+    let title = single_row(&text, &card.title, theme::TITLE * zoom, c.ink, row_width);
+    text.galley(pos2(left, draw_rect.top() + 28. * zoom), title, c.ink);
     let mut labels = Vec::new();
     let count = db.children(&card.id).len();
     if uncertain {
         labels.push("待核实".into());
     }
     if count > 0 {
-        labels.push(format!("{count} 张子卡"));
+        labels.push(format!("{count} 张子卡 · 双击进入"));
     }
     if let Some(status) = ideal {
         labels.push(format!("理想{}", status.label()));
     }
     let badges = derive::card_badges(db, &card.id);
     if badges.hypotheses > 0 {
-        labels.push(format!("H {}", badges.hypotheses));
+        labels.push(format!("假设 {}", badges.hypotheses));
     }
     if badges.anomalies > 0 {
         labels.push(format!("异常 {}", badges.anomalies));
     }
-    if badges.versions > 0 {
-        labels.push(format!("v {}", badges.versions));
-    }
     if labels.is_empty() {
         if let Some(first) = card.body.first() {
-            if crate::math::contains_math(&first.text) {
-                labels.push("fx 公式".into());
+            if first.kind == BlockKind::Code {
+                labels.push("含代码 · 编辑时展开".into());
+            } else if crate::math::contains_math(&first.text) {
+                labels.push("含公式".into());
             } else {
                 labels.push(first.text.lines().next().unwrap_or("").to_owned());
             }
         }
     }
-    text.text(
-        pos2(left, draw_rect.top() + 55. * zoom),
-        Align2::LEFT_TOP,
-        labels.join(" · "),
-        FontId::proportional(theme::CAPTION * zoom),
+    let summary = single_row(
+        &text,
+        &labels.join(" · "),
+        theme::CAPTION * zoom,
         c.muted,
+        row_width,
     );
+    text.galley(pos2(left, draw_rect.top() + 55. * zoom), summary, c.muted);
     for (side, point) in [rect.left_center(), rect.right_center()]
         .into_iter()
         .enumerate()
@@ -361,18 +363,25 @@ pub(super) fn wire(
     p.line_segment([base - normal, tip], stroke);
     if let Some(label) = label.filter(|s| !s.is_empty()) {
         let mid = points[14];
-        let galley = p.layout_no_wrap(
-            label.into(),
-            FontId::proportional(theme::CAPTION * zoom),
-            c.muted,
-        );
+        // Horizontal neighbors leave only the inter-card gap for the caption.
+        let clear = |r: Rect| (mid.y - r.center().y).abs() > r.height() / 2. + 11. * zoom;
+        let max_width = if clear(a) && clear(b) {
+            148. * zoom
+        } else {
+            let gap = (a.center().x - b.center().x).abs() - (a.width() + b.width()) / 2.;
+            (gap - 20. * zoom).min(148. * zoom)
+        };
+        if max_width < theme::CAPTION * zoom {
+            return;
+        }
+        let galley = single_row(p, label, theme::CAPTION * zoom, c.muted, max_width);
         let r = Rect::from_center_size(mid, galley.size());
         p.rect_filled(
             r.expand2(vec2(4., 2.) * zoom),
             f32::from(theme::CARD_RADIUS) * zoom,
             c.panel,
         );
-        p.galley(r.min, galley, c.muted);
+        p.with_clip_rect(r.expand(zoom)).galley(r.min, galley, c.muted);
     }
 }
 
@@ -382,6 +391,52 @@ mod tests {
     use egui::{Context, Event, RawInput};
     use rc_core::{Link, ModelVersion, Sourced, Verdict, VerdictKind};
     use serde_json::json;
+
+    #[test]
+    fn card_rows_and_edge_labels_scale_and_elide_without_showing_code() {
+        let card: Card = serde_json::from_value(json!({
+            "id":"card_zoom", "model_id":"model_d",
+            "title":"多尺度\nFeature projection_".repeat(12),
+            "component_type":"模型组件及版本说明".repeat(12),
+            "pos":{"x":0,"y":0},
+            "body":[{"id":"blk_code","kind":"code","text":"fn private_helper() {}"}]
+        })).unwrap();
+        let colors = Palette::new(false);
+        let ctx = Context::default();
+        for zoom in [0.2, 0.75, 1.0, 2.6] {
+            let rect = Rect::from_min_size(pos2(10., 10.), super::super::CARD_SIZE * zoom);
+            let other = rect.translate(vec2(230. * zoom, 0.));
+            let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                node(ui.painter(), rect, &card, &Db::default(), ModelKind::Domain,
+                     false, false, zoom, &colors);
+                wire(ui.painter(), rect, other, EdgeStyle::Relation,
+                     Some("长连线说明 long unbroken_identifier_more_than_fits"), 0., false,
+                     zoom, &colors);
+            });
+            out.textures_delta.clear();
+            let mut count = 0;
+            for clipped in &out.shapes {
+                let Shape::Text(t) = &clipped.shape else { continue };
+                count += 1;
+                let g = &t.galley;
+                assert_eq!(g.rows.len(), 1);
+                assert!(!g.text().contains("private_helper"));
+                let size = if g.text().starts_with("多尺度") { theme::TITLE } else { theme::CAPTION };
+                assert_eq!(g.job.sections[0].format.font_id.size, size * zoom);
+                if g.text().starts_with("长连线") {
+                    assert!(g.elided);
+                    assert!(clipped.clip_rect.left() >= rect.right());
+                    assert!(clipped.clip_rect.right() <= other.left());
+                } else {
+                    assert!(rect.contains_rect(clipped.clip_rect));
+                    if !g.text().starts_with("含代码") {
+                        assert!(g.elided);
+                    }
+                }
+            }
+            assert_eq!(count, 4);
+        }
+    }
 
     #[test]
     fn selected_card_draws_semantic_marks_and_expands_only_hovered_port() {

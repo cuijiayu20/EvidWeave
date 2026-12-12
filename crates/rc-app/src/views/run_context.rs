@@ -1,4 +1,5 @@
 //! R7 运行条件。只读评测原值，补录条件时追加一份新记录，保留旧依据。
+use super::comparisons::{eval_text, metric_label, parameters, sample_label};
 use super::{badge, JumpTarget};
 use crate::history::{Change, Command, Submit};
 use crate::theme::{self, Palette};
@@ -29,50 +30,62 @@ impl ContextState {
         ui: &mut Ui,
         submit: &mut Submit,
         db: &mut Db,
+        experiment: Option<&str>,
+        only_run: Option<&str>,
     ) -> Result<Option<JumpTarget>, String> {
         let mut jump = None;
-        if db.runs.is_empty() {
-            ui.label("导入运行后，可追溯每条评测的数据版本、切片与代码，并补录训练及推理条件。");
+        let allowed = |id: &str| {
+            only_run.is_none_or(|run| id == run)
+                && experiment.is_none_or(|eid| db.links.find(eid, Role::Uses, id).is_some())
+        };
+        let mut runs: Vec<_> = db.runs.values().filter(|r| allowed(&r.id)).collect();
+        if runs.is_empty() {
+            ui.label(if only_run.is_some() {
+                "这次运行已不存在或已从实验解除关联。"
+            } else if experiment.is_some() {
+                "此实验没有关联运行。请先在实验卡片中关联运行。"
+            } else {
+                "导入运行后，可追溯每条评测的数据版本、切片与代码，并补录训练及推理条件。"
+            });
             return Ok(None);
         }
-        let datasets: BTreeSet<_> = db
-            .runs
-            .values()
-            .flat_map(|r| &r.evals)
-            .map(|e| (e.dataset_id.clone(), e.dataset_version.clone()))
-            .collect();
-        if self.dataset.as_ref().is_some_and(|d| !datasets.contains(d)) {
-            self.dataset = None;
+        if let Some(eid) = experiment {
+            ui.strong(super::experiment_scope::experiment_name(db, eid));
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.label(theme::text("从数据查运行", theme::TITLE).strong());
-            egui::ComboBox::from_id_salt("context_dataset")
-                .selected_text(self.dataset.as_ref().map_or_else(
-                    || "所有评测数据".into(),
-                    |(id, rev)| dataset_name(db, id, rev),
-                ))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.dataset, None, "所有评测数据");
-                    for d in datasets {
-                        let label = dataset_name(db, &d.0, &d.1);
-                        ui.selectable_value(&mut self.dataset, Some(d), label);
-                    }
-                });
-            ui.add(
-                TextEdit::singleline(&mut self.query)
-                    .desired_width(350.)
-                    .hint_text("查训练、推理数据、环境、版本、实验或切片"),
-            );
-        });
-        let q = self.query.trim().to_lowercase();
-        let mut runs: Vec<_> = db
-            .runs
-            .values()
-            .filter(|r| {
+        if only_run.is_none() {
+            let datasets: BTreeSet<_> = runs.iter()
+                .flat_map(|r| &r.evals)
+                .map(|e| (e.dataset_id.clone(), e.dataset_version.clone()))
+                .collect();
+            if self.dataset.as_ref().is_some_and(|d| !datasets.contains(d)) {
+                self.dataset = None;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(theme::text("从数据查运行", theme::TITLE).strong());
+                egui::ComboBox::from_id_salt("context_dataset")
+                    .selected_text(self.dataset.as_ref().map_or_else(
+                        || "所有评测数据".into(),
+                        |(id, rev)| dataset_name(db, id, rev),
+                    ))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.dataset, None, "所有评测数据");
+                        for d in datasets {
+                            let label = dataset_name(db, &d.0, &d.1);
+                            ui.selectable_value(&mut self.dataset, Some(d), label);
+                        }
+                    });
+                ui.add(
+                    TextEdit::singleline(&mut self.query)
+                        .desired_width(350.)
+                        .hint_text("查训练、推理数据、环境、版本、实验或切片"),
+                );
+            });
+            let q = self.query.trim().to_lowercase();
+            runs.retain(|r| {
                 (self.dataset.is_none() || r.evals.iter().any(|e| self.matches(e)))
                     && (q.is_empty() || searchable(db, r, &q))
-            })
-            .collect();
+            });
+        }
         runs.sort_by_key(|r| std::cmp::Reverse(r.started_at));
         if runs.is_empty() {
             ui.weak("没有匹配的运行。可以清空筛选条件或改用数据集名称查询。");
@@ -81,27 +94,30 @@ impl ContextState {
         if !runs.iter().any(|r| r.id == self.selected) {
             self.selected = runs[0].id.clone();
         }
-        ScrollArea::vertical()
-            .id_salt("context_runs")
-            .max_height(90.)
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for r in &runs {
-                        let label = version_name(db, r);
-                        ui.selectable_value(
-                            &mut self.selected,
-                            r.id.clone(),
-                            format!("{label} · {}", r.id),
-                        )
-                        .on_hover_text(format!(
-                            "{} · {} 条评测",
-                            format_timestamp_ms(r.started_at),
-                            r.evals.len()
-                        ));
-                    }
+        if only_run.is_none() {
+            ScrollArea::vertical()
+                .id_salt(("context_runs", experiment))
+                .max_height(90.)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, r) in runs.iter().enumerate() {
+                            let label = version_name(db, r);
+                            ui.selectable_value(
+                                &mut self.selected,
+                                r.id.clone(),
+                                format!("{} · {label}", i + 1),
+                            )
+                            .on_hover_text(format!(
+                                "{} · {} · {} 条评测",
+                                r.id,
+                                format_timestamp_ms(r.started_at),
+                                r.evals.len()
+                            ));
+                        }
+                    });
                 });
-            });
-        ui.separator();
+            ui.separator();
+        }
         let run = &db.runs[&self.selected];
         let p = Palette::from_ui(ui);
         let mut follow = None;
@@ -122,15 +138,11 @@ impl ContextState {
                         p.flow,
                         p.flow_bg,
                     );
-                    ui.label(format!(
-                        "{} · 种子 {} · {}",
-                        run.id,
-                        run.seed,
-                        format_timestamp_ms(run.started_at)
-                    ));
-                    if let Some(parent) = &run.parent_run_id {
+                    ui.label(format_timestamp_ms(run.started_at))
+                        .on_hover_text(&run.id);
+                    if let Some(parent) = run.parent_run_id.as_ref().filter(|id| allowed(id)) {
                         if db.runs.contains_key(parent) {
-                            if ui.link(format!("原运行 {parent}")).clicked() {
+                            if ui.link("原运行").on_hover_text(parent).clicked() {
                                 follow = Some(parent.clone());
                             }
                         } else {
@@ -140,9 +152,16 @@ impl ContextState {
                     for child in db
                         .runs
                         .values()
-                        .filter(|r| r.parent_run_id.as_ref() == Some(&run.id))
+                        .filter(|r| r.parent_run_id.as_ref() == Some(&run.id) && allowed(&r.id))
                     {
-                        if ui.link(format!("后续运行 {}", child.id)).clicked() {
+                        if ui
+                            .link(format!(
+                                "后续运行 · {}",
+                                super::experiment_scope::run_summary(db, child)
+                            ))
+                            .on_hover_text(&child.id)
+                            .clicked()
+                        {
                             follow = Some(child.id.clone());
                         }
                     }
@@ -152,31 +171,15 @@ impl ContextState {
                 }
                 if let Some(v) = db.versions.get(&run.version_id) {
                     ui.horizontal_wrapped(|ui| {
-                        if let Some(b) = v
-                            .baseline_id
-                            .as_ref()
-                            .filter(|b| db.baselines.contains_key(*b))
-                        {
-                            if ui.link("打开版本和结构").clicked() {
-                                jump = Some(JumpTarget::BaselineComponent {
-                                    baseline_id: b.clone(),
-                                    version_id: v.id.clone(),
-                                    lineage_id: None,
-                                });
-                            }
+                        if ui.link("查看版本详情").clicked() {
+                            jump = Some(JumpTarget::VersionDetails(v.id.clone()));
                         }
-                        ui.small(format!(
-                            "版本 {} · 代码 {} · 结构 {}",
-                            v.id,
-                            display(&v.commit),
-                            v.snapshot_id.as_deref().unwrap_or("未记录")
-                        ));
                     });
                 }
                 ui.horizontal_wrapped(|ui| {
                     ui.label("引用实验");
                     let mut any = false;
-                    for id in db.links.sources(&run.id, Role::Uses) {
+                    for id in db.links.sources(&run.id, Role::Uses).filter(|id| experiment.is_none_or(|eid| *id == eid)) {
                         if let Some(exp) = db.experiments.get(id) {
                             any = true;
                             let name = match db
@@ -274,7 +277,7 @@ impl ContextState {
                     .collect();
                 contexts.sort_by_key(|c| (c.created_at, &c.id));
                 if let Some(active) = contexts.pop() {
-                    show_context(ui, active);
+                    ui.collapsing("查看训练与推理参数", |ui| show_context(ui, active));
                     if !contexts.is_empty() {
                         ui.collapsing(
                             format!("此前的 {} 份条件记录", contexts.len()),
@@ -288,8 +291,18 @@ impl ContextState {
                 } else if !self.drafts.contains_key(&run.id) {
                     ui.weak("未补录训练和推理条件。评测的样本范围见下方。");
                 }
-                ui.collapsing("原始参数与产物", |ui| {
-                    ui.label(format!("运行参数 {}", run.params));
+                ui.collapsing("运行编号、版本与产物", |ui| {
+                    ui.label(format!("运行 {} · {}", run.id, super::experiment_scope::seed_label(run)));
+                    if let Some(v) = db.versions.get(&run.version_id) {
+                        ui.small(format!(
+                            "版本 {} · 代码 {} · 结构 {}",
+                            v.id,
+                            display(&v.commit),
+                            v.snapshot_id.as_deref().unwrap_or("未记录")
+                        ));
+                        parameters(ui, "版本参数", &v.params);
+                    }
+                    parameters(ui, "运行参数", &run.params);
                     for a in &run.artifacts {
                         ui.small(format!("{} · {}", a.path, a.hash));
                     }
@@ -302,69 +315,71 @@ impl ContextState {
                 if run.evals.len() > 1 {
                     ui.small("各条评测共用同一次运行，切片重评不会增加运行次数。");
                 }
-                for ev in run.evals.iter().filter(|e| self.matches(e)) {
-                    ui.group(|ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.strong(format!("{}   {}", ev.metric, ev.value));
-                            ui.label(dataset_name(db, &ev.dataset_id, &ev.dataset_version));
-                            ui.label(if ev.sample_count == 0 {
-                                "样本数未确认".to_owned()
-                            } else {
-                                format!("{} 个样本", ev.sample_count)
+                for ev in run.evals.iter().filter(|e| only_run.is_some() || self.matches(e)) {
+                    ui.push_id(&ev.eval_id, |ui| {
+                        ui.group(|ui| {
+                            let slice = db.slices.get(&ev.slice_id);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.strong(eval_text(ev))
+                                    .on_hover_text(format!("{} · 原值 {}", ev.metric, ev.value));
+                                ui.label(slice.map_or(ev.slice_id.as_str(), |s| s.name.as_str()));
+                                ui.small(sample_label(ev.sample_count));
+                                if ui.link("查看评测").on_hover_text(&ev.eval_id).clicked() {
+                                    jump = Some(JumpTarget::RunEval {
+                                        run_id: run.id.clone(),
+                                        eval_id: Some(ev.eval_id.clone()),
+                                    });
+                                }
                             });
-                            if ui.link(&ev.eval_id).clicked() {
-                                jump = Some(JumpTarget::RunEval {
-                                    run_id: run.id.clone(),
-                                    eval_id: Some(ev.eval_id.clone()),
-                                });
+                            if slice.is_some_and(|s| s.version != ev.slice_version) {
+                                ui.colored_label(p.warn, "与当前切片版本不同，不能直接同比。");
                             }
-                        });
-                        let slice = db
-                            .slices
-                            .get(&ev.slice_id)
-                            .map_or(ev.slice_id.as_str(), |s| s.name.as_str());
-                        ui.label(format!(
-                            "{slice} · v{} · {}",
-                            ev.slice_version,
-                            rule_for_eval(db, ev).unwrap_or("该版本的规则未记录")
-                        ));
-                        ui.small(format!(
-                            "计分口径 {} · 评测脚本 {} · {}",
-                            display(&ev.protocol),
-                            display(&ev.eval_script_version),
-                            format_timestamp_ms(ev.created_at)
-                        ));
-                        if let Some(d) = db
-                            .datasets
-                            .get(&ev.dataset_id)
-                            .filter(|d| !d.version.is_empty() && d.version == ev.dataset_version)
-                        {
-                            ui.small(format!(
-                                "数据来源 {} · 摘要 {}",
-                                display(&d.path),
-                                display(&d.hash)
-                            ));
-                        }
-                        ui.horizontal_wrapped(|ui| {
-                            for c in db
-                                .comparisons
-                                .values()
-                                .filter(|c| c.eval_ids().any(|id| id == &ev.eval_id))
-                            {
-                                if ui.link(format!("比较 · {}", c.title)).clicked() {
-                                    jump = Some(JumpTarget::Comparison(c.id.clone()));
+                            ui.collapsing("原值、计分口径与数据来源", |ui| {
+                                ui.label(format!("{} · {} = {}", ev.eval_id, ev.metric, ev.value));
+                                ui.label(dataset_name(db, &ev.dataset_id, &ev.dataset_version));
+                                ui.label(format!(
+                                    "切片 v{} · {}",
+                                    ev.slice_version,
+                                    rule_for_eval(db, ev).unwrap_or("该版本的规则未记录")
+                                ));
+                                ui.small(format!(
+                                    "计分口径 {} · 评测脚本 {} · {}",
+                                    display(&ev.protocol),
+                                    display(&ev.eval_script_version),
+                                    format_timestamp_ms(ev.created_at)
+                                ));
+                                if let Some(d) = db.datasets.get(&ev.dataset_id).filter(|d| {
+                                    !d.version.is_empty() && d.version == ev.dataset_version
+                                }) {
+                                    ui.small(format!(
+                                        "数据来源 {} · 摘要 {}",
+                                        display(&d.path),
+                                        display(&d.hash)
+                                    ));
                                 }
-                            }
-                            for o in db
-                                .observations
-                                .values()
-                                .filter(|o| o.evidence.contains(&ev.eval_id))
-                            {
-                                if ui.link(format!("观察 · {}", o.text)).clicked() {
-                                    jump = Some(JumpTarget::Observation(o.id.clone()));
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                for c in db
+                                    .comparisons
+                                    .values()
+                                    .filter(|c| c.eval_ids().any(|id| id == &ev.eval_id)
+                                        && experiment.is_none_or(|eid| c.experiment_ids(db).iter().any(|id| id == eid)))
+                                {
+                                    if ui.link(format!("比较 · {}", c.title)).clicked() {
+                                        jump = Some(JumpTarget::Comparison(c.id.clone()));
+                                    }
                                 }
-                            }
-                        });
+                                for o in db
+                                    .observations
+                                    .values()
+                                    .filter(|o| o.evidence.contains(&ev.eval_id) && experiment.is_none_or(|eid| o.experiment_ids.iter().any(|id| id == eid)))
+                                {
+                                    if ui.link(format!("观察 · {}", o.text)).clicked() {
+                                        jump = Some(JumpTarget::Observation(o.id.clone()));
+                                    }
+                                }
+                            });
+                        })
                     });
                 }
             });
@@ -415,7 +430,7 @@ fn dataset_name(db: &Db, id: &str, rev: &str) -> String {
 }
 
 fn version_name(db: &Db, r: &Run) -> String {
-    super::version_label(db, &r.version_id)
+    super::experiment_scope::run_label(db, r)
 }
 
 fn searchable(db: &Db, run: &Run, term: &str) -> bool {
@@ -436,6 +451,7 @@ fn searchable(db: &Db, run: &Run, term: &str) -> bool {
         || run.evals.iter().any(|e| {
             has(&e.eval_id)
                 || has(&e.metric)
+                || has(metric_label(&e.metric))
                 || has(&e.slice_id)
                 || has(&e.dataset_id)
                 || has(&dataset_name(db, &e.dataset_id, &e.dataset_version))
@@ -528,7 +544,7 @@ mod tests {
             let mut out = ctx.run_ui(input, |ui| {
                 let width = ui.available_width();
                 state
-                    .show(ui, &mut |db, c| h.submit(&store, db, c), &mut db)
+                    .show(ui, &mut |db, c| h.submit(&store, db, c), &mut db, None, None)
                     .unwrap();
                 assert!(
                     ui.min_rect().width() <= width + 1.0,

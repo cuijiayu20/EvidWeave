@@ -1,13 +1,11 @@
-//! M2c · 七站研究线索地铁图、能力五项诊断看板、能力 × 路线覆盖矩阵。
-//! 所有展示全部由 `rc_core::derive` 实时从落盘数据推导，点击站点直达对应证据。
-
+//! 能力诊断看板和覆盖矩阵。
 use super::{badge, id_pill, warn_box, JumpTarget};
 use crate::theme::{self, Palette};
 use egui::{vec2, CornerRadius, Frame, RichText, Stroke, Ui};
 use rc_core::derive::{
-    capability_diagnostics, capability_route_matrix, metro_board, MetroStation,
+    capability_diagnostics, capability_route_matrix,
 };
-use rc_core::{CardRole, Db, Id, Kind, ModelKind};
+use rc_core::{CardRole, Db, Id, ModelKind};
 
 #[derive(Default)]
 pub struct MetroState {
@@ -17,151 +15,6 @@ pub struct MetroState {
 impl MetroState {
     pub fn focus_capability(&mut self, cap_id: &str) {
         self.selected_capability = Some(cap_id.to_owned());
-    }
-
-    /// 七站研究线索地铁图（能力差距 → 现象 → 成因 → 科学问题 → 方案 → 验证 → 结论）
-    pub fn show_metro(&mut self, ui: &mut Ui, db: &Db, space_db: &Db) -> Option<JumpTarget> {
-        let mut jump = None;
-        let palette = Palette::from_ui(ui);
-        let board = metro_board(db, Some(space_db));
-
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                theme::text(
-                    "七站研究线索地铁图 · 实心圆=已有判定/实测证据，空心圆=尚无证据，琥珀色提示约束越界或未排除竞争解释",
-                    theme::META,
-                )
-                .color(palette.muted),
-            );
-        });
-        ui.add_space(8.0);
-
-        let columns: [(&str, &[MetroStation]); 7] = [
-            ("① 能力差距", &board.capabilities_gaps),
-            ("② 现象", &board.phenomena),
-            ("③ 成因假设", &board.causes),
-            ("④ 科学问题", &board.scientific_questions),
-            ("⑤ 方案", &board.solutions),
-            ("⑥ 验证实验", &board.verifications),
-            ("⑦ 结论", &board.claims),
-        ];
-
-        egui::ScrollArea::both()
-            .id_salt("metro_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    for (col_idx, (heading, stations)) in columns.iter().enumerate() {
-                        ui.vertical(|ui| {
-                            ui.set_width(210.0);
-                            Frame::new()
-                                .fill(palette.flow_bg)
-                                .corner_radius(CornerRadius::same(7))
-                                .inner_margin(egui::Margin::symmetric(8, 5))
-                                .show(ui, |ui| {
-                                    ui.set_min_width(194.0);
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(*heading)
-                                                .strong()
-                                                .color(palette.flow),
-                                        );
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.small(format!("{}", stations.len()));
-                                            },
-                                        );
-                                    });
-                                });
-                            ui.add_space(6.0);
-
-                            if stations.is_empty() {
-                                ui.weak("（暂无）");
-                            }
-                            for st in *stations {
-                                let has_warn = !st.warnings.is_empty();
-                                Frame::new()
-                                    .fill(if has_warn {
-                                        palette.warn_bg
-                                    } else {
-                                        palette.panel
-                                    })
-                                    .stroke(Stroke::new(
-                                        if has_warn { 1.3 } else { 1.0 },
-                                        if has_warn { palette.warn } else { palette.line },
-                                    ))
-                                    .corner_radius(theme::CARD_RADIUS)
-                                    .inner_margin(8)
-                                    .show(ui, |ui| {
-                                        ui.set_min_width(190.0);
-                                        ui.horizontal(|ui| {
-                                            let (dot_rect, _) = ui.allocate_exact_size(
-                                                vec2(12.0, 12.0),
-                                                egui::Sense::hover(),
-                                            );
-                                            let dot_color = if has_warn {
-                                                palette.warn
-                                            } else if st.judged {
-                                                palette.flow
-                                            } else {
-                                                palette.muted
-                                            };
-                                            if st.judged {
-                                                ui.painter().circle_filled(
-                                                    dot_rect.center(),
-                                                    4.5,
-                                                    dot_color,
-                                                );
-                                            } else {
-                                                ui.painter().circle_stroke(
-                                                    dot_rect.center(),
-                                                    4.5,
-                                                    Stroke::new(1.5, dot_color),
-                                                );
-                                            }
-                                            if ui
-                                                .add(
-                                                    egui::Button::selectable(
-                                                        false,
-                                                        RichText::new(&st.title).strong(),
-                                                    )
-                                                    .wrap(),
-                                                )
-                                                .clicked()
-                                            {
-                                                jump = Some(station_jump(st));
-                                            }
-                                        });
-                                        if !st.detail.is_empty() {
-                                            ui.label(
-                                                RichText::new(&st.detail)
-                                                    .size(theme::META)
-                                                    .color(palette.muted),
-                                            );
-                                        }
-                                        for w in &st.warnings {
-                                            ui.label(
-                                                RichText::new(format!("⚠ {w}"))
-                                                    .size(theme::META)
-                                                    .color(palette.warn),
-                                            );
-                                        }
-                                    });
-                                ui.add_space(6.0);
-                            }
-                        });
-                        if col_idx + 1 < columns.len() {
-                            ui.vertical(|ui| {
-                                ui.add_space(10.0);
-                                ui.label(RichText::new("→").color(palette.muted).strong());
-                            });
-                        }
-                    }
-                });
-            });
-
-        jump
     }
 
     /// 能力五项诊断看板（① 测差距 + 现实约束检查 ② 切分定位 ③ 找失效边界 ④ 追踪失效过程 ⑤ 检查违反假设）
@@ -524,17 +377,4 @@ fn diag_col(ui: &mut Ui, title: &str, palette: &Palette, body: impl FnOnce(&mut 
             ui.separator();
             body(ui);
         });
-}
-
-fn station_jump(st: &MetroStation) -> JumpTarget {
-    match st.kind {
-        Kind::Card => JumpTarget::CapabilityDiagnostics(st.entity_id.clone()),
-        Kind::Phenomenon => JumpTarget::Phenomenon(st.entity_id.clone()),
-        Kind::Hypothesis => JumpTarget::Hypothesis(st.entity_id.clone()),
-        Kind::Question => JumpTarget::Question(st.entity_id.clone()),
-        Kind::Solution => JumpTarget::Solution(st.entity_id.clone()),
-        Kind::Experiment => JumpTarget::Experiment(st.entity_id.clone()),
-        Kind::Claim => JumpTarget::Claim(st.entity_id.clone()),
-        _ => JumpTarget::Gap(st.entity_id.clone()),
-    }
 }

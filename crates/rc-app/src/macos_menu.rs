@@ -44,6 +44,8 @@ define_class!(
                 10 => MenuCommand::Undo,
                 11 => MenuCommand::Redo,
                 12 => MenuCommand::Run(Action::Page(Page::Guide)),
+                16 => MenuCommand::Run(Action::Page(Page::Statistics)),
+                15 => MenuCommand::Run(Action::Page(Page::Overview)),
                 14 => MenuCommand::Run(Action::Page(Page::Settings)),
                 13 => MenuCommand::Run(Action::Page(Page::Backup)),
                 _ => return
@@ -84,7 +86,9 @@ impl Menu {
                 "视图",
                 &[
                     (0, "命令面板…", "k"),
-                    (1, "项目总览", "1"),
+                    (1, "空间总览", "1"),
+                    (15, "项目总览", ""),
+                    (16, "跨实验统计", ""),
                     (12, "研究导航", ""),
                     (2, "对照现状与目标", "2"),
                     (3, "梳理领域知识", "3"),

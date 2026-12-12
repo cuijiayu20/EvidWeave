@@ -300,14 +300,8 @@ fn name(db: &Db, id: &str) -> String {
     if let Some(v) = db.verdicts.get(id) {
         return format!("判定 · {} {}", v.verdict.label(), v.note);
     }
-    if let Some(v) = db.versions.get(id) {
-        let baseline = v
-            .baseline_id
-            .as_ref()
-            .and_then(|b| db.baselines.get(b))
-            .map(|b| b.name.as_str())
-            .unwrap_or("版本");
-        return format!("{baseline} · {}", v.label.as_deref().unwrap_or(id));
+    if db.versions.contains_key(id) {
+        return super::tree_names::version_title(db, id);
     }
     id.to_owned()
 }

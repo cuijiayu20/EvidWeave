@@ -95,7 +95,7 @@ impl TodayState {
                                         .and_then(|m| m.nodes.first())
                                         .map(|n| n.id.clone())
                                         .unwrap_or_default();
-                                    if id_pill(ui, "打开流程图 →").clicked() {
+                                    if id_pill(ui, "打开方法流程 →").clicked() {
                                         jump = Some(JumpTarget::MethodNode {
                                             map_id: map_id.clone(),
                                             node_id: first_node,
@@ -239,8 +239,8 @@ impl TodayState {
                 ui.separator();
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    badge(ui, &format!("方法图 {}", db.method_maps.len()), palette.flow, palette.flow_bg);
-                    badge(ui, &format!("基线 {}", db.baselines.len()), palette.flow, palette.flow_bg);
+                    badge(ui, &format!("方法 {}", rc_core::card_library::frameworks(db,space_db).len()), palette.flow, palette.flow_bg);
+                    badge(ui, &format!("模型 {}", db.baselines.keys().filter(|id| !super::evaluation_tools::is_tool_model(db, id)).count()), palette.flow, palette.flow_bg);
                     badge(ui, &format!("现象 {}", db.phenomena.len()), palette.ink, palette.panel);
                     badge(ui, &format!("假设 {}", db.hypotheses.len()), palette.ink, palette.panel);
                     badge(ui, &format!("实验 {}", db.experiments.len()), palette.ink, palette.panel);

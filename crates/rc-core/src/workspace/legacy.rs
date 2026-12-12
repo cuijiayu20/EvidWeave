@@ -375,10 +375,17 @@ pub fn migrate_workspace(space: &Store, old: &Path) -> Result<ProjectRef, StoreE
     })?;
     let snapshot = Snapshot::parse(&raw)?;
     let digest = blake3::hash(&bytes).to_hex().to_string();
+    let projects = space.root().join("projects");
+    if projects.is_symlink() {
+        return Err(invalid("当前空间的 projects 文件夹是符号链接，不能在此导入。"));
+    }
     let mut refs = Vec::new();
     for key in &snapshot.project_keys {
         let tag = short_hash(&format!("{}\0{key}", file.display()));
-        let path = space.root().join("projects").join(format!("legacy-{tag}"));
+        let path = projects.join(format!("legacy-{tag}"));
+        if path.is_symlink() {
+            return Err(invalid(format!("导入位置不能是符号链接：{}", path.display())));
+        }
         let project_id = format!("proj_{tag}");
         if path.exists() {
             let (existing, _) = Store::new(&path).load()?;

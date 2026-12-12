@@ -4,9 +4,10 @@
 //! - 节点直接挂载代码位置 `code_ref` 与本地源码片段预览 + 双向基线实现映射
 //! - 明确交互提示：悬停手型光标与提示、无下层节点双击时给出原因与一键操作
 
-use super::graph_canvas::{paint_interactive_card, GraphCamera};
-use super::source_code;
-use super::{badge, id_pill, warn_box, JumpTarget};
+use super::graph_canvas::{paint_interactive_card, paint_node_text, GraphCamera};
+use super::{source_code, tree_names};
+use super::tree_names::component_name;
+use super::{badge, warn_box, JumpTarget};
 use crate::history::{Change, Command, Submit};
 use crate::theme::{self, Palette};
 use egui::{pos2, vec2, Align2, CornerRadius, FontId, Frame, Rect, RichText, Sense, Stroke, Ui};
@@ -17,22 +18,228 @@ use rc_core::{
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-const NODE_SIZE: egui::Vec2 = vec2(174.0, 82.0);
+pub(super) const NODE_SIZE: egui::Vec2 = vec2(174.0, 82.0);
+
+fn add_edge(map: &mut MethodMap, edge: MethodEdge, quick: bool) -> bool {
+    let Some(from) = map.nodes.iter().find(|n| n.id == edge.from) else {
+        return false;
+    };
+    if edge.from == edge.to
+        || !map
+            .nodes
+            .iter()
+            .any(|n| n.id == edge.to && n.parent_id == from.parent_id)
+    {
+        return false;
+    }
+    // Keep distinct conditional branches, but never add a second plain arrow
+    // just because the user clicks two already connected modules.
+    if map.edges.iter().any(|e| {
+        e.from == edge.from
+            && e.to == edge.to
+            && (quick
+                || (e.is_loop == edge.is_loop
+                    && e.label == edge.label
+                    && e.condition == edge.condition
+                    && e.exit_condition == edge.exit_condition))
+    }) {
+        return false;
+    }
+    map.edges.push(edge);
+    true
+}
+
+// All three choices describe the same abstract architecture view.
+fn map_style(kind: MethodMapKind) -> &'static str {
+    match kind {
+        MethodMapKind::Architecture => "模块关系",
+        MethodMapKind::Flowchart => "执行步骤",
+        MethodMapKind::Hybrid => "模块与步骤",
+    }
+}
+
+#[derive(Default)]
+struct MapDraft {
+    editing: Option<Id>,
+    title: String,
+    kind: MethodMapKind,
+    parent: Option<Id>,
+}
+
+pub(super) fn new_version_map(db: &Db, version: &Id, title: &str) -> Result<Command, String> {
+    if !db.versions.contains_key(version) {
+        return Err("所属模型或版本已移除，请重新选择。".into());
+    }
+    MapDraft {
+        title: title.trim().to_owned(),
+        kind: MethodMapKind::Architecture,
+        parent: Some(version.clone()),
+        ..Default::default()
+    }.command(db).map(|(_, command)| command)
+}
+
+impl MapDraft {
+    fn edit(map: &MethodMap) -> Self {
+        Self {
+            editing: Some(map.id.clone()),
+            title: map.title.clone(),
+            kind: map.kind,
+            parent: None,
+        }
+    }
+
+    fn needs_parent(&self, db: &Db) -> bool {
+        self.editing.as_ref().and_then(|id| db.method_maps.get(id))
+            .is_none_or(|m| !tree_names::has_parent(db, m))
+    }
+
+    fn check(&self, db: &Db) -> Result<(), String> {
+        if self.editing.as_ref().is_some_and(|id| !db.method_maps.contains_key(id)) {
+            return Err("该方法流程已移除，请重新选择。".into());
+        }
+        if self.needs_parent(db) {
+            if db.versions.is_empty() && db.solutions.is_empty() {
+                return Err("请先在项目树里新建模型，或在「提出假设与方案」中记录方案。".into());
+            }
+            let Some(id) = &self.parent else {
+                return Err("请选择此方法流程所属的模型、版本或方案。".into());
+            };
+            if !db.versions.contains_key(id) && !db.solutions.contains_key(id) {
+                return Err("原选项已移除，请重新选择归属。".into());
+            }
+        }
+        tree_names::check_map_title(db, self.title.trim(), self.editing.as_deref())
+    }
+
+    fn command(&self, db: &Db) -> Result<(Id, Command), String> {
+        self.check(db)?;
+        let now = now_ms();
+        // 保存时读取最新内容，只修改名称和缺失的归属，不覆盖画布编辑。
+        let mut map = match &self.editing {
+            Some(id) => db.method_maps[id].clone(),
+            None => MethodMap {
+                id: new_id(Kind::MethodMap),
+                title: String::new(),
+                kind: self.kind,
+                baseline_id: None,
+                version_id: None,
+                paper_ids: vec![],
+                solution_ids: vec![],
+                nodes: vec![
+                    MethodNode {
+                        id: format!("mn_{}", now % 100000),
+                        parent_id: None,
+                        title: "输入层".into(),
+                        kind: MethodNodeKind::Start,
+                        summary: String::new(),
+                        origin: ProvenanceOrigin::Unspecified,
+                        source_ref: None,
+                        code_ref: None,
+                        exit_condition: None,
+                        pos: Pos::new(40., 80.),
+                    },
+                    MethodNode {
+                        id: format!("mn_{}", (now + 1) % 100000),
+                        parent_id: None,
+                        title: "核心模块".into(),
+                        kind: MethodNodeKind::Module,
+                        summary: String::new(),
+                        origin: ProvenanceOrigin::Inferred,
+                        source_ref: None,
+                        code_ref: None,
+                        exit_condition: None,
+                        pos: Pos::new(280., 80.),
+                    },
+                ],
+                edges: vec![],
+                mappings: vec![],
+                created_at: now,
+                updated_at: now,
+            },
+        };
+        map.title = self.title.trim().to_owned();
+        map.updated_at = now;
+        let id = map.id.clone();
+        let mut changes = Vec::new();
+        if self.needs_parent(db) {
+            let parent = self.parent.as_ref().ok_or("请选择归属。")?;
+            if let Some(version) = db.versions.get(parent) {
+                map.baseline_id = version.baseline_id.clone();
+                map.version_id = Some(version.id.clone());
+                // 版本的单值字段只存默认图，其他图从 version_id 反查。
+                if version.method_map_id.is_none() {
+                    let mut version = version.clone();
+                    version.method_map_id = Some(id.clone());
+                    changes.push(Change::put(db, version));
+                }
+            } else {
+                map.solution_ids.push(parent.clone());
+            }
+        }
+        changes.insert(0, Change::put(db, map));
+        let label = if self.editing.is_some() { "整理方法流程名称与归属" } else { "新建方法流程" };
+        Ok((id, Command::new(db, label, changes)))
+    }
+
+    fn fields(&mut self, ui: &mut Ui, db: &Db) {
+        ui.label("方法流程名称");
+        ui.add(egui::TextEdit::singleline(&mut self.title)
+            .hint_text("如 多跳检索 · 候选重排").desired_width(205.0));
+        if self.editing.is_none() {
+            egui::ComboBox::from_id_salt("mm_new_kind")
+                .selected_text(map_style(self.kind))
+                .show_ui(ui, |ui| {
+                    for k in [MethodMapKind::Hybrid, MethodMapKind::Architecture, MethodMapKind::Flowchart] {
+                        ui.selectable_value(&mut self.kind, k, map_style(k));
+                    }
+                });
+        }
+        if self.needs_parent(db) {
+            let options = db.versions.keys()
+                .map(|id| {
+                    let label = tree_names::version_title(db, id);
+                    let name = if tree_names::is_model_root(db, id) { label } else { format!("版本 · {label}") };
+                    (id, name)
+                })
+                .chain(db.solutions.values().map(|s| (&s.id, format!("方案 · {}", s.title))))
+                .collect::<Vec<_>>();
+            if !options.is_empty() {
+                let selected = options.iter().find(|(id, _)| Some(*id) == self.parent.as_ref())
+                    .map_or("选择所属模型、版本或方案", |(_, label)| label.as_str());
+                egui::ComboBox::from_id_salt("mm_parent")
+                    .width(235.0)
+                    .truncate()
+                    .selected_text(selected)
+                    .show_ui(ui, |ui| {
+                        ui.set_max_width(390.0);
+                        for (id, name) in options {
+                            ui.selectable_value(&mut self.parent, Some(id.clone()), name);
+                        }
+                    });
+            }
+        } else {
+            ui.weak("已有关联，仅修改名称。");
+        }
+    }
+}
 
 pub struct MethodMapsState {
     pub selected_map: Option<Id>,
     pub selected_node: Option<Id>,
     pub current_parent: Option<Id>,
     pub project_root: Option<PathBuf>,
+    // The tree target stays fixed while users drill down within this canvas.
+    tree_target: Option<(Id, Option<Id>)>,
+    pub(crate) framework_mode: bool,
     pub show_left: bool,
     pub show_right: bool,
     pub status_hint: Option<String>,
     camera: GraphCamera,
     last_view_key: (Option<Id>, Option<Id>),
-    new_map_title: String,
-    new_map_kind: MethodMapKind,
+    draft: Option<MapDraft>,
     new_node_title: String,
     new_node_kind: MethodNodeKind,
+    connecting: bool,
     new_edge_to: String,
     new_edge_label: String,
     new_edge_loop: bool,
@@ -64,15 +271,17 @@ impl Default for MethodMapsState {
             selected_node: None,
             current_parent: None,
             project_root: None,
+            tree_target: None,
+            framework_mode:false,
             show_left: true,
             show_right: false,
             status_hint: None,
             camera: GraphCamera::default(),
             last_view_key: (None, None),
-            new_map_title: String::new(),
-            new_map_kind: MethodMapKind::Hybrid,
+            draft: None,
             new_node_title: String::new(),
             new_node_kind: MethodNodeKind::Module,
+            connecting: false,
             new_edge_to: String::new(),
             new_edge_label: String::new(),
             new_edge_loop: false,
@@ -98,16 +307,78 @@ impl Default for MethodMapsState {
 }
 
 impl MethodMapsState {
+    pub(crate) fn organize(&mut self, db: &Db) {
+        self.restrict_to(None, None);
+        self.show_left = true;
+        self.show_right = false;
+        let target = db.method_maps.values().find(|mm| !tree_names::has_parent(db, mm))
+            .or_else(|| self.selected_map.as_ref().and_then(|id| db.method_maps.get(id)))
+            .or_else(|| db.method_maps.values().next());
+        if let Some(map) = target {
+            self.focus(&map.id, "");
+            self.draft = Some(MapDraft::edit(map));
+        } else {
+            self.draft = Some(MapDraft { kind: MethodMapKind::Hybrid, ..Default::default() });
+        }
+    }
+
+    fn edit_map(&mut self, ui: &mut Ui, db: &mut Db, submit: &mut Submit) -> Result<(), String> {
+        let Some(draft) = &mut self.draft else { return Ok(()) };
+        let create = draft.editing.is_none();
+        let mut cancel = false;
+        let mut save = false;
+        ui.horizontal_wrapped(|ui| {
+            draft.fields(ui, db);
+            let check = draft.check(db);
+            save = ui.add_enabled(check.is_ok(), egui::Button::new(
+                if create { "创建" } else { "保存" }
+            )).clicked();
+            cancel = ui.button("取消").clicked();
+            if let Err(message) = check {
+                ui.colored_label(Palette::from_ui(ui).warn, message);
+            }
+        });
+        if save {
+            let (id, cmd) = draft.command(db)?;
+            submit(db, cmd)?;
+            if create {
+                self.focus(&id, "");
+            }
+        }
+        if cancel || save {
+            self.draft = None;
+            self.camera.request_fit();
+        }
+        Ok(())
+    }
+
     pub fn set_project_root(&mut self, root: PathBuf) {
         self.project_root = Some(root);
     }
 
+    pub(crate) fn restrict_to(&mut self, map: Option<&str>, node: Option<&str>) {
+        let node = node.filter(|id| !id.is_empty());
+        let previous = self.tree_target.as_ref().map(|(m, n)| (m.as_str(), n.as_deref()));
+        if previous == map.map(|m| (m, node)) {
+            return;
+        }
+        self.tree_target = map.map(|m| (m.to_owned(), node.map(str::to_owned)));
+        if let Some(id) = map {
+            self.focus(id, node.unwrap_or_default());
+        } else {
+            self.camera.request_fit();
+        }
+    }
+
     pub fn focus(&mut self, map_id: &str, node_id: &str) {
+        self.draft = None;
         // 同一张图内也可能从别的组件反查到完全不同的子层。
         self.last_view_key = (None, None);
         self.edit_node_id = None;
+        self.connecting = false;
         self.selected_map = Some(map_id.to_owned());
         if node_id.is_empty() {
+            self.show_right = false;
             self.selected_node = None;
             self.current_parent = None;
         } else {
@@ -122,7 +393,11 @@ impl MethodMapsState {
         if self.edit_node_id.as_deref() != Some(node.id.as_str()) {
             self.edit_node_id = Some(node.id.clone());
             self.edit_source = node.source_ref.clone();
-            self.edit_locator = node.source_ref.as_ref().and_then(|s| s.locator.clone()).unwrap_or_default();
+            self.edit_locator = node
+                .source_ref
+                .as_ref()
+                .and_then(|s| s.locator.clone())
+                .unwrap_or_default();
             self.map_target_lin.clear();
             self.map_target_path.clear();
             self.map_target_detail.clear();
@@ -157,6 +432,60 @@ impl MethodMapsState {
         chain
     }
 
+    fn diagram_controls(&mut self,ui:&mut Ui,db:&Db,space_db:&Db,mm:&MethodMap,restricted:bool,jump:&mut Option<JumpTarget>){
+        let palette=Palette::from_ui(ui);
+        let framework_mode=self.framework_mode && restricted;
+        if !restricted {ui.strong(tree_names::map_title(db, mm));
+            badge(ui, map_style(mm.kind), palette.flow, palette.flow_bg);}
+        if restricted && ui.small_button("图名与归属").clicked(){self.draft=Some(MapDraft::edit(mm));}
+        if restricted && !framework_mode && ui.small_button(if self.show_right { "收起属性" } else { "节点属性" }).clicked() {
+            self.show_right = !self.show_right;
+            self.camera.request_fit();
+        }
+        if let Some(vid) = mm.version_id.as_ref().filter(|id| db.versions.contains_key(*id)) {
+            if super::evaluation_tools::is_tool(db, vid) {
+                if ui.small_button("评测工具 · 查看实现与源码").clicked() {
+                    *jump = Some(JumpTarget::BaselineComponent {
+                        baseline_id: db.versions[vid].baseline_id.clone().unwrap_or_default(),
+                        version_id: vid.clone(), lineage_id: None,
+                    });
+                }
+            } else {
+                let name = tree_names::version_title(db, vid);
+                let root = tree_names::is_model_root(db, vid);
+                let owner = if root { "对应模型" } else { "对应版本" };
+                let caption=if restricted {format!("{owner}详情")}else{format!("{owner} · {name} →")};
+                if ui.small_button(caption).on_hover_text(&name).clicked() {
+                    *jump = if let Some(model) = db.versions[vid].baseline_id.as_ref().filter(|_| root) {
+                        Some(JumpTarget::ModelTree(model.clone()))
+                    } else { Some(JumpTarget::VersionDetails(vid.clone())) };
+                }
+            }
+        } else if let Some(base) = mm.baseline_id.as_ref().and_then(|id| db.baselines.get(id)) {
+            let name = tree_names::baseline_title(db, &base.id);
+            if ui.small_button(format!("对应模型 · {name} →")).clicked() {
+                *jump = Some(JumpTarget::ModelTree(base.id.clone()));
+            }
+        }
+        for pid in &mm.paper_ids {
+            let pid=pid.strip_prefix("space/").unwrap_or(pid);
+            let title = space_db
+                .papers
+                .get(pid)
+                .map(|p| p.title.as_str())
+                .unwrap_or("原文献已移除");
+            if ui.small_button(format!("文献 · {title}")).clicked() {
+                *jump = Some(JumpTarget::Paper(pid.to_owned()));
+            }
+        }
+        for sid in &mm.solution_ids {
+            let name = db.solutions.get(sid).map_or("未找到方案", |s| s.title.as_str());
+            if ui.small_button(format!("方案 · {name}")).clicked() {
+                *jump = Some(JumpTarget::Solution(sid.clone()));
+            }
+        }
+    }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -167,42 +496,76 @@ impl MethodMapsState {
         let mut jump = None;
         let palette = Palette::from_ui(ui);
 
-        if self
+        let restricted = self.tree_target.is_some();
+        if let Some((id, node)) = &self.tree_target {
+            let Some(map) = db.method_maps.get(id) else {
+                ui.weak("找不到此方法流程，请返回项目总览重新选择。");
+                return Ok(None);
+            };
+            if node.as_ref().is_some_and(|nid| !map.nodes.iter().any(|n| n.id == *nid)) {
+                ui.weak("此方法流程中没有指定的模块。");
+                return Ok(None);
+            }
+            self.selected_map = Some(id.clone());
+        } else if self
             .selected_map
             .as_ref()
             .is_none_or(|id| !db.method_maps.contains_key(id))
         {
-            self.selected_map = db.method_maps.keys().next().cloned();
+            self.selected_map = rc_core::card_library::frameworks(db,space_db).values().next().map(|f|f.main.clone());
             self.current_parent = None;
             self.selected_node = None;
             self.camera.request_fit();
         }
 
+        self.camera.update_inspector(ui, &mut self.show_right);
+        let narrow = ui.available_width() < 925.0;
+        if self.show_right && narrow && !restricted {
+            self.show_left = false;
+        }
+
         // 顶部精简工具栏：侧栏折叠开关 + 新建图
-        ui.horizontal_wrapped(|ui| -> Result<(), String> {
+        if !restricted {
+        ui.horizontal_wrapped(|ui| {
+            if let Some(map) = self.selected_map.as_ref().and_then(|id| db.method_maps.get(id)) {
+                if ui.button("整理归属").on_hover_text("修改方法流程名称，补充所属模型、版本或方案").clicked() {
+                    if !restricted {
+                        self.show_left = true;
+                        if narrow {
+                            self.show_right = false;
+                        }
+                    }
+                    self.draft = Some(MapDraft::edit(map));
+                }
+            }
             let left_btn = if self.show_left {
                 "◂ 收起列表"
             } else {
-                "▸ 图列表"
+                "▸ 方法流程列表"
             };
             if ui
                 .button(left_btn)
-                .on_hover_text("折叠/展开左侧架构图列表以扩大画布")
+                .on_hover_text("显示或收起方法流程列表")
                 .clicked()
             {
                 self.show_left = !self.show_left;
+                if self.show_left && narrow {
+                    self.show_right = false;
+                }
+                self.camera.request_fit();
             }
             let right_btn = if self.show_right {
-                "收起详情 ▸"
+                "收起属性 ▸"
             } else {
-                "◂ 节点详情与代码"
+                "◂ 节点属性"
             };
             if ui
                 .button(right_btn)
-                .on_hover_text("折叠/展开右侧代码预览与实现映射面板")
+                .on_hover_text("查看节点说明与对应实现")
                 .clicked()
             {
                 self.show_right = !self.show_right;
+                self.camera.request_fit();
             }
             if ui
                 .small_button(if !self.show_left && !self.show_right {
@@ -210,7 +573,7 @@ impl MethodMapsState {
                 } else {
                     "专注大画布"
                 })
-                .on_hover_text("一键隐藏两侧边栏，全宽浏览架构图")
+                .on_hover_text("收起两侧边栏，全宽查看方法流程")
                 .clicked()
             {
                 if !self.show_left && !self.show_right {
@@ -221,138 +584,56 @@ impl MethodMapsState {
                 }
             }
             ui.separator();
-            ui.label(theme::text("抽象架构与方法流程", theme::TITLE).strong());
+            ui.label(theme::text("从输入到输出", theme::TITLE).strong());
             ui.separator();
-            ui.add(
-                egui::TextEdit::singleline(&mut self.new_map_title)
-                    .hint_text("新图名称，如：多跳检索架构")
-                    .desired_width(175.0),
-            );
-            egui::ComboBox::from_id_salt("mm_new_kind")
-                .selected_text(self.new_map_kind.label())
-                .show_ui(ui, |ui| {
-                    for k in [
-                        MethodMapKind::Hybrid,
-                        MethodMapKind::Architecture,
-                        MethodMapKind::Flowchart,
-                    ] {
-                        ui.selectable_value(&mut self.new_map_kind, k, k.label());
-                    }
-                });
-            if ui.button("＋ 新建图").clicked() {
-                let title = if self.new_map_title.trim().is_empty() {
-                    "新架构与流程图".to_owned()
-                } else {
-                    self.new_map_title.trim().to_owned()
-                };
-                let now = now_ms();
-                let mm = MethodMap {
-                    id: new_id(Kind::MethodMap),
-                    title,
-                    kind: self.new_map_kind,
-                    baseline_id: None,
-                    version_id: None,
-                    paper_ids: vec![],
-                    solution_ids: vec![],
-                    nodes: vec![
-                        MethodNode {
-                            id: format!("mn_{}", now % 100000),
-                            parent_id: None,
-                            title: "输入层".into(),
-                            kind: MethodNodeKind::Start,
-                            summary: String::new(),
-                            origin: ProvenanceOrigin::Unspecified,
-                            source_ref: None,
-                            code_ref: None,
-                            exit_condition: None,
-                            pos: Pos::new(40., 80.),
-                        },
-                        MethodNode {
-                            id: format!("mn_{}", (now + 1) % 100000),
-                            parent_id: None,
-                            title: "核心模块".into(),
-                            kind: MethodNodeKind::Module,
-                            summary: String::new(),
-                            origin: ProvenanceOrigin::Inferred,
-                            source_ref: None,
-                            code_ref: None,
-                            exit_condition: None,
-                            pos: Pos::new(280., 80.),
-                        },
-                    ],
-                    edges: vec![],
-                    mappings: vec![],
-                    created_at: now,
-                    updated_at: now,
-                };
-                let id = mm.id.clone();
-                let cmd = Command::new(db, "新建方法与架构图", vec![Change::put(db, mm)]);
-                submit(db, cmd)?;
-                self.selected_map = Some(id);
-                self.selected_node = None;
-                self.current_parent = None;
-                self.new_map_title.clear();
-                self.camera.request_fit();
+            if ui.button("＋ 新建方法流程").clicked() {
+                self.draft = Some(MapDraft { kind: MethodMapKind::Hybrid, ..Default::default() });
             }
-            Ok(())
-        })
-        .inner?;
+        });
         ui.add_space(4.0);
+        }
+        self.edit_map(ui, db, submit)?;
 
         // 动态计算三栏宽度（折叠后释放给中间无限画布）
-        let total_w = ui.available_width();
-        let left_w = if self.show_left { 188.0 } else { 0.0 };
-        let right_w = if self.show_right { 320.0 } else { 0.0 };
-        let sep_w = (if self.show_left { 12.0 } else { 0.0 })
-            + (if self.show_right { 12.0 } else { 0.0 });
-        let center_w = (total_w - left_w - right_w - sep_w).max(320.0);
+        if self.show_right && narrow && !restricted {
+            self.show_left = false;
+        }
+        let show_left = self.show_left && !restricted;
+        let (left_w, center_w, right_w) =
+            super::graph_canvas::column_widths(ui, show_left, self.show_right);
 
         ui.horizontal_top(|ui| -> Result<(), String> {
             // 左栏：图列表（可折叠）
-            if self.show_left {
+            if show_left {
                 ui.vertical(|ui| {
                     ui.set_width(left_w);
                     egui::ScrollArea::vertical()
                         .id_salt("mm_left_list")
                         .show(ui, |ui| {
-                            ui.strong("架构与流程图列表");
+                            ui.strong("方法流程列表");
                             ui.add_space(4.0);
                             if db.method_maps.is_empty() {
-                                ui.weak("尚未创建；可直接新建架构图或流程图，无需先建基线。");
+                                ui.weak("先选择模型、版本或方案，再创建方法流程。");
                             }
-                            for mm in db.method_maps.values() {
-                                let selected =
-                                    self.selected_map.as_deref() == Some(mm.id.as_str());
-                                let warn_cnt = mm.unspecified_loop_exits().len();
-                                let label = if warn_cnt > 0 {
-                                    format!("{}  ⚠{}", mm.title, warn_cnt)
-                                } else {
-                                    mm.title.clone()
-                                };
-                                if ui.selectable_label(selected, label).clicked() {
-                                    self.selected_map = Some(mm.id.clone());
-                                    self.edit_node_id = None;
-                                    self.current_parent = None;
-                                    self.selected_node = None;
-                                    self.status_hint = None;
-                                    self.camera.request_fit();
-                                }
-                                let mut meta = format!(
-                                    "{} · {} 节点 · {} 实现",
-                                    mm.kind.label(),
-                                    mm.nodes.len(),
-                                    mm.mappings.len()
-                                );
-                                if let Some(bid) = &mm.baseline_id {
-                                    let bname = db
-                                        .baselines
-                                        .get(bid)
-                                        .map(|b| b.name.as_str())
-                                        .unwrap_or(bid.as_str());
-                                    meta.push_str(&format!(" · {bname}"));
-                                }
-                                ui.small(meta);
-                                ui.add_space(4.0);
+                            for (key,group) in rc_core::card_library::frameworks(db,space_db) {
+                                let current=self.selected_map.as_ref().is_some_and(|m|group.maps.contains(m));
+                                let label=format!("{}  ·  {} 张图",group.title,group.maps.len());
+                                egui::CollapsingHeader::new(label).id_salt(key).default_open(current).show(ui,|ui| {
+                                    for id in &group.maps {
+                                        let mm=&db.method_maps[id];
+                                        let mut name=tree_names::map_title(db,mm);
+                                        if !mm.unspecified_loop_exits().is_empty(){name.push_str("  ⚠");}
+                                        if !tree_names::has_parent(db,mm){name.push_str(" · 待归属");}
+                                        let active=self.selected_map.as_ref()==Some(id);
+                                        if ui.selectable_label(active,name).clicked(){
+                                            let editing = self.draft.as_ref().is_some_and(|d| d.editing.is_some());
+                                            self.focus(id,"");
+                                            if editing || !tree_names::has_parent(db,mm) {
+                                                self.draft=Some(MapDraft::edit(mm));
+                                            }
+                                        }
+                                    }
+                                });
                             }
                         });
                 });
@@ -361,7 +642,7 @@ impl MethodMapsState {
 
             let Some(map_id) = self.selected_map.clone() else {
                 ui.vertical(|ui| {
-                    ui.weak("请选择或新建一张方法与架构图。");
+                    ui.weak("请选择或新建方法流程。");
                 });
                 return Ok(());
             };
@@ -386,6 +667,7 @@ impl MethodMapsState {
             }
             let view_key = (Some(map_id.clone()), self.current_parent.clone());
             if self.last_view_key != view_key {
+                self.connecting=false;
                 self.last_view_key = view_key;
                 self.camera.request_fit();
             }
@@ -395,69 +677,35 @@ impl MethodMapsState {
                 ui.set_width(center_w);
 
                 // 第 1 行：图标题 + 关联基线/版本 + 关联文献/方案
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(&mm.title);
-                    badge(ui, mm.kind.label(), palette.flow, palette.flow_bg);
-                    if let Some(bid) = &mm.baseline_id {
-                        let bname = db
-                            .baselines
-                            .get(bid)
-                            .map(|b| b.name.as_str())
-                            .unwrap_or(bid.as_str());
-                        let vid = mm
-                            .version_id
-                            .clone()
-                            .or_else(|| {
-                                db.baselines
-                                    .get(bid)
-                                    .and_then(|b| b.root_version_id.clone())
-                            })
-                            .unwrap_or_default();
-                        let name = if vid.is_empty() { bname.to_owned() } else { super::version_label(db, &vid) };
-                        if ui
-                            .add_enabled(!vid.is_empty(), egui::Button::new(format!("对应基线 · {name} →")).small())
-                            .on_disabled_hover_text("尚未绑定具体版本")
-                            .on_hover_text("跳转到该抽象架构对应的具体基线版本结构")
-                            .clicked()
-                            && !vid.is_empty()
-                        {
-                            jump = Some(JumpTarget::BaselineComponent {
-                                baseline_id: bid.clone(),
-                                version_id: vid,
-                                lineage_id: None,
-                            });
-                        }
-                    }
-                    for pid in &mm.paper_ids {
-                        let title = space_db
-                            .papers
-                            .get(pid)
-                            .map(|p| p.title.as_str())
-                            .unwrap_or(pid.as_str());
-                        if ui.small_button(format!("文献 · {title}")).clicked() {
-                            jump = Some(JumpTarget::Paper(pid.clone()));
-                        }
-                    }
-                    for sid in &mm.solution_ids {
-                        if ui.small_button(format!("方案 · {sid}")).clicked() {
-                            jump = Some(JumpTarget::Solution(sid.clone()));
-                        }
-                    }
-                });
+                let framework_mode=self.framework_mode && restricted;
+                if !framework_mode {
+                    ui.horizontal_wrapped(|ui|self.diagram_controls(ui,db,space_db,&mm,restricted,&mut jump));
+                }
 
-                // 第 2 行：层级面包屑导航（顶层架构 › 子模块 › ...）
+                // 第 2 行：层级面包屑导航（顶层 › 子模块 › ...）
                 let crumbs = self.breadcrumb_chain(&mm);
                 let mut next_parent: Option<Option<Id>> = None;
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(
+                    if framework_mode {
+                        ui.menu_button("图表操作",|ui|{
+                            ui.set_width(196.);
+                            self.diagram_controls(ui,db,space_db,&mm,restricted,&mut jump);
+                        });
+                        if ui.small_button(if self.show_right{"收起属性"}else{"节点属性"}).clicked(){
+                            self.show_right=!self.show_right;
+                            self.camera.request_fit();
+                        }
+                        ui.separator();
+                    } else {ui.label(
                         RichText::new("层级：")
                             .size(theme::META)
                             .color(palette.muted),
                     );
+                    }
                     let at_root = self.current_parent.is_none();
                     if ui
-                        .selectable_label(at_root, "顶层架构")
-                        .on_hover_text("返回顶层架构视图")
+                        .selectable_label(at_root, "整体框架")
+                        .on_hover_text("返回方法流程顶层")
                         .clicked()
                     {
                         next_parent = Some(None);
@@ -465,7 +713,7 @@ impl MethodMapsState {
                     for (i, node) in crumbs.iter().enumerate() {
                         ui.label(RichText::new("›").color(palette.muted));
                         let is_last = i + 1 == crumbs.len();
-                        if ui.selectable_label(is_last, &node.title).clicked() && !is_last {
+                        if ui.selectable_label(is_last, component_name(&node.title)).clicked() && !is_last {
                             next_parent = Some(Some(node.id.clone()));
                         }
                     }
@@ -476,14 +724,26 @@ impl MethodMapsState {
                         }
                     }
                     ui.separator();
-                    ui.label(
-                        RichText::new("提示：拖拽空白平移 · 双指/⌘滚轮缩放 · 双击模块进入子层")
-                            .size(theme::CAPTION)
-                            .color(palette.muted),
-                    );
+                    let nodes=||mm.nodes.iter().filter(|n|n.parent_id==self.current_parent);
+                    let start=nodes().find(|n|Some(&n.id)==self.selected_node.as_ref());
+                    if self.connecting {
+                        if ui.button("取消连线").clicked() || ui.input(|i|i.key_pressed(egui::Key::Escape)){self.connecting=false;}
+                        ui.colored_label(palette.flow,start.map(|n|format!("从「{}」出发 · 点击终点",component_name(&n.title))).unwrap_or_else(||"点击起点模块".into()));
+                    }else{
+                        if ui.add_enabled(nodes().count()>1,egui::Button::new("连接模块")).on_disabled_hover_text("本层需要两个模块").on_hover_text("依次选择起点与终点，在当前层创建有向连线。带条件的分支或回路可在详情添加。").clicked(){
+                            if start.is_none(){self.selected_node=None;}
+                            self.connecting=true;
+                            self.status_hint=None;
+                            self.camera.request_fit();
+                        }
+                        ui.small("单击看属性，双击进入子模块");
+                    }
                 });
                 if let Some(target_p) = next_parent {
+                    self.connecting=false;
                     self.current_parent = target_p;
+                    self.show_right=false;
+                    self.selected_node=None;
                     self.status_hint = None;
                     self.camera.request_fit();
                 }
@@ -495,11 +755,10 @@ impl MethodMapsState {
                     let msgs: Vec<String> = unspec
                         .iter()
                         .map(|(e, n)| {
-                            format!(
-                                "回路 {}（从「{}」出发）缺少停止重试条件 —— 退出条件未说明",
-                                e.id,
-                                n.map(|x| x.title.as_str()).unwrap_or(&e.from)
-                            )
+                            let from = n.map(|x| component_name(&x.title)).unwrap_or_else(|| "起点".into());
+                            let to = mm.nodes.iter().find(|x| x.id == e.to)
+                                .map(|x| component_name(&x.title)).unwrap_or_else(|| "上游模块".into());
+                            format!("从「{from}」返回「{to}」时，尚未说明何时停止重试")
                         })
                         .collect();
                     warn_box(ui, &msgs.join("；"));
@@ -550,7 +809,7 @@ impl MethodMapsState {
                                     if let Some(m) =
                                         mm.mappings.iter().find(|m| m.node_id == sel_id)
                                     {
-                                        if ui.small_button("跳到对应基线实现 →").clicked() {
+                                        if ui.small_button("查看实现架构 →").clicked() {
                                             let lin = match &m.target {
                                                 ImplTarget::Component { lineage_id } => {
                                                     Some(lineage_id.clone())
@@ -589,7 +848,7 @@ impl MethodMapsState {
                     .map(|(i, _)| i)
                     .collect();
 
-                let canvas_h = (ui.available_height() - 48.0).max(340.0);
+                let canvas_h = (ui.available_height() - 48.0).max(150.0);
                 let (rect, bg_resp) = ui.allocate_exact_size(
                     vec2(center_w, canvas_h),
                     Sense::click_and_drag(),
@@ -599,7 +858,7 @@ impl MethodMapsState {
                     .iter()
                     .map(|&i| (mm.nodes[i].pos, NODE_SIZE))
                     .collect();
-                if self.camera.needs_fit {
+                if self.camera.needs_fit(rect) {
                     self.camera.fit_nodes(rect, &layout_nodes);
                 }
 
@@ -697,7 +956,7 @@ impl MethodMapsState {
                     if !txt.is_empty() {
                         let galley = painter.layout_no_wrap(
                             txt,
-                            FontId::proportional((theme::META * self.camera.zoom).clamp(9.0, 15.0)),
+                            FontId::proportional(theme::META * self.camera.zoom),
                             color,
                         );
                         let bg = Rect::from_center_size(mid, galley.size() + vec2(8.0, 4.0));
@@ -706,8 +965,14 @@ impl MethodMapsState {
                     }
                 }
 
+                if self.connecting {
+                    if let (Some(start),Some(mouse))=(self.selected_node.as_ref().and_then(|id|node_rects.get(id)),ui.input(|i|i.pointer.hover_pos()).filter(|p|rect.contains(*p))){
+                        if start.center().distance(mouse)>0.5 {
+                            painter.arrow(start.center(),mouse-start.center(),Stroke::new(1.6,palette.flow));
+                        }
+                    }
+                }
                 // 绘制节点 + 悬停抬起 + 单击选中展开详情 + 双击下钻或清晰说明
-                let mut any_node_hovered = false;
                 let mut drill_into: Option<Id> = None;
                 for &idx in &visible_indices {
                     let nid = mm.nodes[idx].id.clone();
@@ -728,7 +993,6 @@ impl MethodMapsState {
                     let hovered = hit.hovered();
                     let dragging = hit.dragged();
                     if hovered || dragging {
-                        any_node_hovered = true;
                         ui.ctx().set_cursor_icon(if dragging {
                             egui::CursorIcon::Grabbing
                         } else {
@@ -761,67 +1025,39 @@ impl MethodMapsState {
                         painter.rect_filled(accent, CornerRadius::same(2), palette.flow);
                     }
 
-                    let z = self.camera.zoom;
-                    let pad_x = 12.0 * z;
-                    painter.text(
-                        draw_r.min + vec2(pad_x, 8.0 * z),
-                        Align2::LEFT_TOP,
-                        &mm.nodes[idx].title,
-                        FontId::proportional((theme::BODY * z).clamp(10.0, 18.0)),
-                        palette.ink,
-                    );
-                    let line2 = if let Some(cr) = &mm.nodes[idx].code_ref {
-                        source_code::compact(cr)
+                    let (hint,color)=if c_cnt>0 {
+                        (format!("进入 {c_cnt} 个子模块  ›"),palette.flow)
+                    } else if mapped_cnt>0 {
+                        (format!("{} · {mapped_cnt} 处实现",mm.nodes[idx].kind.label()), palette.ok)
+                    } else if has_code {
+                        ("已关联源码".to_string(),palette.muted)
                     } else {
-                        format!(
-                            "{} · {}",
-                            mm.nodes[idx].kind.label(),
-                            mm.nodes[idx].origin.label()
-                        )
+                        (mm.nodes[idx].kind.label().to_owned(),palette.muted)
                     };
-                    painter.text(
-                        draw_r.min + vec2(pad_x, 30.0 * z),
-                        Align2::LEFT_TOP,
-                        line2,
-                        FontId::proportional((theme::CAPTION * z).clamp(9.0, 14.0)),
-                        if has_code { palette.flow } else { palette.muted },
-                    );
-                    let line3 = if c_cnt > 0 {
-                        format!("▸ 含 {c_cnt} 子模块 · 双击下钻")
-                    } else if mapped_cnt > 0 {
-                        format!("● 已映射 {mapped_cnt} 处实现")
-                    } else {
-                        "单击看代码 · 双击建子层".into()
-                    };
-                    painter.text(
-                        draw_r.min + vec2(pad_x, 52.0 * z),
-                        Align2::LEFT_TOP,
-                        line3,
-                        FontId::proportional((theme::CAPTION * z).clamp(9.0, 14.0)),
-                        if c_cnt > 0 {
-                            palette.flow
-                        } else if mapped_cnt > 0 {
-                            palette.ok
-                        } else {
-                            palette.subtle
-                        },
-                    );
+                    let title = component_name(&mm.nodes[idx].title);
+                    paint_node_text(&painter,draw_r,self.camera.zoom,&title,&hint,palette.ink,color);
+                    if self.connecting {
+                        hit.clone().on_hover_text(if selected{"已选起点，点击另一模块"}else if self.selected_node.is_some(){"选为终点"}else{"选为起点"});
+                    }else{
+                        hit.clone().on_hover_ui(|ui|{
+                            ui.set_max_width(340.);
+                            ui.strong(&title);
+                            if !mm.nodes[idx].summary.trim().is_empty(){ui.label(&mm.nodes[idx].summary);}
+                            if c_cnt>0 { ui.weak("单击查看属性，双击或点下方进入子模块"); }
+                        });
+                    }
 
-                    // 悬停说明（彻底解决“点不动也不知道为什么”）
-                    let tip = if c_cnt > 0 {
-                        format!(
-                            "「{}」包含 {} 个内部子模块。\n单击：右侧查看代码与实现映射\n双击：进入下一层结构",
-                            mm.nodes[idx].title, c_cnt
-                        )
-                    } else {
-                        format!(
-                            "「{}」目前是最底层节点（无下级子模块）。\n单击：打开右侧编辑代码位置与实现映射\n双击：查看原因或直接为其新建子层",
-                            mm.nodes[idx].title
-                        )
-                    };
-                    hit.clone().on_hover_text(tip);
-
-                    if hit.double_clicked() {
+                    if self.connecting && (hit.clicked() || hit.double_clicked()) {
+                        if let Some(from)=self.selected_node.as_ref().filter(|id|node_rects.contains_key(*id)){
+                            if from!=&nid {
+                                let new=MethodEdge{id:format!("me_{}",now_ms()),from:from.clone(),to:nid.clone(),label:None,condition:None,
+                                    is_loop:false,exit_condition:None,origin:ProvenanceOrigin::Inferred};
+                                dirty|=add_edge(&mut mm,new,true);
+                                self.connecting=false;
+                                self.show_right=true;
+                            }
+                        }else{self.selected_node=Some(nid.clone());}
+                    }else if hit.double_clicked() || (c_cnt>0 && super::graph_canvas::footer_clicked(&hit,r)) {
                         self.selected_node = Some(nid.clone());
                         if c_cnt > 0 {
                             drill_into = Some(nid.clone());
@@ -829,13 +1065,12 @@ impl MethodMapsState {
                         } else {
                             self.show_right = true;
                             self.status_hint = Some(format!(
-                                "「{}」当前没有下级子模块，因此双击未展开子层；已在右侧打开其代码与实现映射，你也可以点击「＋ 进入并新建子模块」继续向下拆分。",
-                                mm.nodes[idx].title
+                                "「{title}」没有子模块，可在详情中添加。"
                             ));
                         }
                     } else if hit.clicked() {
                         self.selected_node = Some(nid.clone());
-                        self.show_right = true;
+                        self.camera.inspect(ui,c_cnt>0,&mut self.show_right);
                         self.status_hint = None;
                     }
                     if dragging {
@@ -857,18 +1092,24 @@ impl MethodMapsState {
 
                 if let Some(target_id) = drill_into {
                     self.current_parent = Some(target_id);
+                    self.show_right=false;
+                    self.selected_node=None;
                     self.camera.request_fit();
                 }
 
-                if !any_node_hovered {
-                    self.camera.handle_interaction(ui, rect, &bg_resp);
+                if bg_resp.clicked() {
+                    self.selected_node = None;
+                    self.show_right = false;
+                    self.camera.request_fit();
                 }
+                self.camera.handle_interaction(ui, rect, &bg_resp);
                 self.camera
                     .show_controls(ui, rect, &layout_nodes, &palette);
 
                 // 底部快捷添加当前层节点
                 ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
+                ui.menu_button("＋ 添加模块或步骤",|ui| {
+                    ui.set_max_width(300.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut self.new_node_title)
                             .hint_text(if self.current_parent.is_some() {
@@ -916,36 +1157,44 @@ impl MethodMapsState {
                         mm.updated_at = now_ms();
                         self.new_node_title.clear();
                         dirty = true;
+                        ui.close();
                     }
                 });
             });
 
-            // 右栏：节点详情、层级操作、源码预览与基线实现映射（可折叠）
-            if self.show_right {
+            // 右栏：节点属性、层级操作、源码预览与基线实现映射（可折叠）
+            if self.show_right && right_w>0.0 {
                 ui.separator();
                 ui.vertical(|ui| {
                     ui.set_width(right_w);
+                    ui.horizontal(|ui| {
+                        ui.strong("属性");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                            if ui.small_button("收起").clicked() { self.show_right = false; }
+                        });
+                    });
+                    ui.separator();
                     egui::ScrollArea::vertical()
-                        .id_salt("mm_right_inspector")
+                        .id_salt(("mm_right_inspector", &map_id, &self.selected_node))
                         .show(ui, |ui| {
-                            // 图级绑定：将此抽象架构图绑定到指定基线/版本
-                            ui.collapsing("图属性与关联基线", |ui| {
+                            // 图级绑定：将此方法流程绑定到指定模型或版本
+                            ui.collapsing("关联模型与版本", |ui| {
                                 let cur_bl = mm
                                     .baseline_id
                                     .as_deref()
                                     .and_then(|id| db.baselines.get(id))
-                                    .map(|b| b.name.as_str())
-                                    .unwrap_or("未绑定基线");
+                                    .map(|b| tree_names::baseline_title(db, &b.id))
+                                    .unwrap_or_else(|| "未关联模型".into());
                                 let mut chosen_bl = mm.baseline_id.clone();
                                 egui::ComboBox::from_id_salt("mm_bind_bl")
                                     .selected_text(cur_bl)
                                     .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut chosen_bl, None, "不绑定基线");
+                                        ui.selectable_value(&mut chosen_bl, None, "不关联模型");
                                         for b in db.baselines.values() {
                                             ui.selectable_value(
                                                 &mut chosen_bl,
                                                 Some(b.id.clone()),
-                                                &b.name,
+                                                tree_names::baseline_title(db, &b.id),
                                             );
                                         }
                                     });
@@ -967,8 +1216,8 @@ impl MethodMapsState {
                                         .version_id
                                         .as_deref()
                                         .and_then(|id| db.versions.get(id))
-                                        .and_then(|v| v.label.as_deref())
-                                        .unwrap_or("选择对应版本");
+                                        .map(|v| tree_names::version_title(db, &v.id))
+                                        .unwrap_or_else(|| "选择所属模型或版本".into());
                                     let mut chosen_v = mm.version_id.clone();
                                     egui::ComboBox::from_id_salt("mm_bind_ver")
                                         .selected_text(cur_v)
@@ -977,7 +1226,7 @@ impl MethodMapsState {
                                                 ui.selectable_value(
                                                     &mut chosen_v,
                                                     Some(v.id.clone()),
-                                                    v.label.as_deref().unwrap_or(&v.id),
+                                                    tree_names::version_title(db, &v.id),
                                                 );
                                             }
                                         });
@@ -990,7 +1239,7 @@ impl MethodMapsState {
                             ui.separator();
 
                             let Some(sel_id) = self.selected_node.clone() else {
-                                ui.weak("单击画布上的模块/步骤，在此查看源码、层级与基线实现映射。");
+                                ui.weak("点击模块或步骤，查看设计笔记、子模块和对应实现。");
                                 return;
                             };
                             let Some(nidx) = mm.nodes.iter().position(|n| n.id == sel_id) else {
@@ -1007,7 +1256,7 @@ impl MethodMapsState {
                                 .count();
 
                             ui.horizontal_wrapped(|ui| {
-                                ui.strong(format!("模块：{}", node_snapshot.title));
+                                ui.strong(component_name(&node_snapshot.title));
                                 badge(
                                     ui,
                                     node_snapshot.kind.label(),
@@ -1016,15 +1265,24 @@ impl MethodMapsState {
                                 );
                             });
 
+                            if !node_snapshot.summary.trim().is_empty() {
+                                ui.label(&node_snapshot.summary);
+                            }
+                            if let Some(exit) = &node_snapshot.exit_condition {
+                                ui.small(format!("退出条件 · {exit}"));
+                            }
+
                             // 层级下钻按钮
                             ui.add_space(4.0);
                             ui.horizontal_wrapped(|ui| {
                                 if c_cnt > 0 {
                                     if ui
-                                        .button(format!("▸ 进入内部子层（{c_cnt} 个子模块）"))
+                                        .button(format!("▸ 查看 {c_cnt} 个子模块"))
                                         .clicked()
                                     {
                                         self.current_parent = Some(sel_id.clone());
+                                        self.show_right = false;
+                                        self.selected_node = None;
                                         self.status_hint = None;
                                         self.camera.request_fit();
                                     }
@@ -1052,7 +1310,12 @@ impl MethodMapsState {
                             });
 
                             ui.separator();
-                            // 基本属性编辑
+                            if let Some(cr) = &mm.nodes[nidx].code_ref {
+                                ui.collapsing("对应源码与预览", |ui| {
+                                    source_code::show(ui, self.project_root.as_deref(), cr);
+                                });
+                            }
+                            ui.collapsing("编辑名称和笔记", |ui| {
                             ui.horizontal(|ui| {
                                 ui.label("名称");
                                 ui.text_edit_singleline(&mut self.edit_title);
@@ -1107,7 +1370,7 @@ impl MethodMapsState {
                                     ui.weak("可先在材料页导入文献，或在下方笔记中记录出处。");
                                 }
                             });
-                            ui.label("架构笔记 / 设计意图");
+                            ui.label("设计意图与笔记");
                             ui.add(
                                 egui::TextEdit::multiline(&mut self.edit_summary)
                                     .desired_rows(3)
@@ -1122,8 +1385,9 @@ impl MethodMapsState {
                             });
 
                             ui.separator();
-                            ui.strong("对应源码");
-                            self.edit_code.fields(ui, self.project_root.as_deref());
+                            ui.collapsing("编辑源码位置", |ui| {
+                                self.edit_code.fields(ui, self.project_root.as_deref());
+                            });
                             let old = node_snapshot.code_ref.as_ref();
                             let repo = old.map(|r| r.repo.as_str())
                                 .or_else(|| mm.baseline_id.as_ref().and_then(|id| db.baselines.get(id)).map(|b| b.name.as_str()))
@@ -1133,7 +1397,7 @@ impl MethodMapsState {
                                 .unwrap_or("HEAD");
                             let draft = self.edit_code.parse(self.project_root.as_deref(), old, repo, commit);
                             if let Err(msg) = draft.as_ref() { warn_box(ui, msg); }
-                            if ui.add_enabled(draft.is_ok(), egui::Button::new("保存节点属性与代码位置")).clicked() {
+                            if ui.add_enabled(draft.is_ok(), egui::Button::new("保存修改")).clicked() {
                                 let locator = self.edit_locator.trim();
                                 mm.nodes[nidx].source_ref = self.edit_source.clone().map(|mut source| {
                                     source.locator = (!locator.is_empty()).then(|| locator.to_owned());
@@ -1150,11 +1414,25 @@ impl MethodMapsState {
                                 }
                                 dirty = true;
                             }
-                            if let Some(cr) = &mm.nodes[nidx].code_ref {
-                                ui.collapsing("已保存的源码位置", |ui| source_code::show(ui, self.project_root.as_deref(), cr));
-                            }
+                            });
 
                             ui.separator();
+                            let mut remove_edge=None;
+                            for edge in mm.edges.iter().filter(|e|e.from==sel_id || e.to==sel_id) {
+                                let target=if edge.from==sel_id {&edge.to}else{&edge.from};
+                                let Some(other)=mm.nodes.iter().find(|n| &n.id==target) else{continue};
+                                let direction=if edge.from==sel_id {"连向"}else{"来自"};
+                                ui.horizontal_wrapped(|ui|{
+                                    ui.label(format!("{direction} · {}",component_name(&other.title)));
+                                    if let Some(label)=edge.label.as_deref().or(edge.condition.as_deref()){ui.small(label);}
+                                    if edge.is_loop {ui.small("回路");}
+                                    if ui.small_button("解除连线").clicked(){remove_edge=Some(edge.id.clone());}
+                                });
+                            }
+                            if let Some(id)=remove_edge{
+                                mm.edges.retain(|edge|edge.id!=id);
+                                dirty=true;
+                            }
                             ui.collapsing("添加同层连线 / 回路", |ui| {
                                 let siblings: Vec<&MethodNode> = mm
                                     .nodes
@@ -1168,15 +1446,15 @@ impl MethodMapsState {
                                         siblings
                                             .iter()
                                             .find(|n| n.id == self.new_edge_to)
-                                            .map(|n| n.title.as_str())
-                                            .unwrap_or("选择同层目标节点"),
+                                            .map(|n| component_name(&n.title))
+                                            .unwrap_or_else(|| "选择同层目标节点".into()),
                                     )
                                     .show_ui(ui, |ui| {
                                         for n in siblings {
                                             ui.selectable_value(
                                                 &mut self.new_edge_to,
                                                 n.id.clone(),
-                                                &n.title,
+                                                component_name(&n.title),
                                             );
                                         }
                                     });
@@ -1193,7 +1471,7 @@ impl MethodMapsState {
                                 }
                                 if ui.button("＋ 添加连线").clicked() && !self.new_edge_to.is_empty()
                                 {
-                                    mm.edges.push(MethodEdge {
+                                    let edge=MethodEdge {
                                         id: format!("me_{}", now_ms()),
                                         from: sel_id.clone(),
                                         to: self.new_edge_to.clone(),
@@ -1210,24 +1488,28 @@ impl MethodMapsState {
                                         } else {
                                             ProvenanceOrigin::Inferred
                                         },
-                                    });
-                                    self.new_edge_label.clear();
-                                    self.new_edge_exit.clear();
-                                    self.new_edge_loop = false;
-                                    dirty = true;
+                                    };
+                                    if add_edge(&mut mm,edge,false){
+                                        self.new_edge_label.clear();
+                                        self.new_edge_exit.clear();
+                                        self.new_edge_loop = false;
+                                        dirty = true;
+                                    }else{
+                                        ui.weak("该连线已存在或节点不在同一层。");
+                                    }
                                 }
                             });
 
                             ui.separator();
-                            ui.strong("基线实现映射（跨版本跳转）");
                             let mappings: Vec<ImplMapping> = mm
                                 .mappings
                                 .iter()
                                 .filter(|m| m.node_id == sel_id)
                                 .cloned()
                                 .collect();
+                            ui.collapsing(format!("对应实现 · {} 处", mappings.len()), |ui| {
                             if mappings.is_empty() {
-                                badge(ui, "未映射（尚无实现）", palette.muted, palette.bg);
+                                badge(ui, "尚未关联实现", palette.muted, palette.bg);
                             } else {
                                 for m in mappings {
                                     Frame::new()
@@ -1235,9 +1517,25 @@ impl MethodMapsState {
                                         .corner_radius(CornerRadius::same(8))
                                         .inner_margin(8)
                                         .show(ui, |ui| {
-                                            ui.label(RichText::new(super::version_label(db, &m.version_id)).strong());
-                                            source_code::mapping(ui, self.project_root.as_deref(), db, &m);
-                                            if ui.small_button("解除此映射").on_hover_text("保留设计节点和具体实现").clicked() {
+                                            ui.strong(tree_names::version_title(db, &m.version_id));
+                                            let details = match &m.target {
+                                                ImplTarget::Component { lineage_id } => {
+                                                    if let Some(c) = db.snapshot_of_version(&m.version_id)
+                                                        .and_then(|s| s.components.iter().find(|c| &c.lineage_id == lineage_id)) {
+                                                        ui.label(component_name(&c.title));
+                                                    }
+                                                    "查看组件源码"
+                                                }
+                                                ImplTarget::Script { .. } => "查看脚本与路径",
+                                                ImplTarget::Code { .. } => "查看源码与位置",
+                                                ImplTarget::Service { .. } => "查看服务地址",
+                                            };
+                                            ui.push_id(&m.id, |ui| {
+                                                ui.collapsing(details, |ui| {
+                                                    source_code::mapping(ui, self.project_root.as_deref(), db, &m);
+                                                });
+                                            });
+                                            if ui.small_button("解除关联").on_hover_text("保留设计节点和具体实现").clicked() {
                                                 mm.mappings.retain(|entry| entry != &m);
                                                 dirty = true;
                                             }
@@ -1251,19 +1549,20 @@ impl MethodMapsState {
                                                     }
                                                     _ => None,
                                                 };
-                                                if ui.small_button("跳到实现 →").clicked() {
+                                                if ui.small_button("查看实现架构 →").clicked() {
                                                     jump = Some(JumpTarget::BaselineComponent {
                                                         baseline_id: m.baseline_id.clone(),
                                                         version_id: m.version_id.clone(),
                                                         lineage_id: lin,
                                                     });
                                                 }
-                                                if id_pill(ui, &m.version_id).clicked() {
-                                                    jump = Some(JumpTarget::BaselineComponent {
-                                                        baseline_id: m.baseline_id.clone(),
-                                                        version_id: m.version_id.clone(),
-                                                        lineage_id: None,
-                                                    });
+                                                if tree_names::is_model_root(db, &m.version_id) {
+                                                    if !super::evaluation_tools::is_tool(db, &m.version_id)
+                                                        && ui.small_button("查看模型").clicked() {
+                                                        jump = Some(JumpTarget::ModelTree(m.baseline_id.clone()));
+                                                    }
+                                                } else if ui.small_button("查看版本").clicked() {
+                                                    jump = Some(JumpTarget::VersionDetails(m.version_id.clone()));
                                                 }
                                             });
                                         });
@@ -1271,22 +1570,24 @@ impl MethodMapsState {
                                 }
                             }
 
+                            });
+
                             // 新增映射表单
                             let baselines: Vec<_> = db.baselines.values().collect();
                             if !baselines.is_empty() {
                                 ui.add_space(4.0);
-                                ui.collapsing("＋ 新增实现映射", |ui| {
+                                ui.collapsing("＋ 关联具体实现", |ui| {
                                     self.map_baseline_idx =
                                         self.map_baseline_idx.min(baselines.len() - 1);
                                     let previous = self.map_baseline_idx;
                                     egui::ComboBox::from_id_salt("mm_map_bl")
-                                        .selected_text(&baselines[previous].name)
+                                        .selected_text(tree_names::baseline_title(db, &baselines[previous].id))
                                         .show_ui(ui, |ui| {
                                             for (i, b) in baselines.iter().enumerate() {
                                                 ui.selectable_value(
                                                     &mut self.map_baseline_idx,
                                                     i,
-                                                    &b.name,
+                                                    tree_names::baseline_title(db, &b.id),
                                                 );
                                             }
                                         });
@@ -1305,13 +1606,13 @@ impl MethodMapsState {
                                             self.map_version_idx.min(versions.len() - 1);
                                         let ver = versions[self.map_version_idx];
                                         egui::ComboBox::from_id_salt("mm_map_ver")
-                                            .selected_text(ver.label.as_deref().unwrap_or(&ver.id))
+                                            .selected_text(tree_names::version_title(db, &ver.id))
                                             .show_ui(ui, |ui| {
                                                 for (i, v) in versions.iter().enumerate() {
                                                     ui.selectable_value(
                                                         &mut self.map_version_idx,
                                                         i,
-                                                        v.label.as_deref().unwrap_or(&v.id),
+                                                        tree_names::version_title(db, &v.id),
                                                     );
                                                 }
                                             });
@@ -1322,7 +1623,7 @@ impl MethodMapsState {
                                             self.map_target_lin.clear();
                                         }
                                         let target_kinds =
-                                            ["基线版本中的组件", "脚本条件", "代码位置", "服务调用"];
+                                            ["模型组件", "脚本", "代码位置", "服务调用"];
                                         egui::ComboBox::from_id_salt("mm_map_tk")
                                             .selected_text(target_kinds[self.map_target_kind])
                                             .show_ui(ui, |ui| {
@@ -1338,13 +1639,13 @@ impl MethodMapsState {
                                             egui::ComboBox::from_id_salt("mm_map_lin")
                                                 .selected_text(comps.iter()
                                                     .find(|c| c.lineage_id == self.map_target_lin)
-                                                    .map(|c| c.title.as_str()).unwrap_or("选择组件"))
+                                                    .map(|c| component_name(&c.title)).unwrap_or_else(|| "选择组件".into()))
                                                 .show_ui(ui, |ui| {
                                                     for c in comps {
                                                         ui.selectable_value(
                                                             &mut self.map_target_lin,
                                                             c.lineage_id.clone(),
-                                                            format!("{} ({})", c.title, c.lineage_id),
+                                                            component_name(&c.title),
                                                         );
                                                     }
                                                 });
@@ -1361,7 +1662,7 @@ impl MethodMapsState {
                                                 egui::TextEdit::singleline(
                                                     &mut self.map_target_detail,
                                                 )
-                                                .hint_text("函数符号或说明"),
+                                                .hint_text("函数名或说明"),
                                             );
                                             if self.map_target_kind == 2 {
                                                 ui.add(egui::DragValue::new(&mut self.map_line)
@@ -1370,7 +1671,7 @@ impl MethodMapsState {
                                         }
                                         ui.add(
                                             egui::TextEdit::singleline(&mut self.map_note)
-                                                .hint_text("映射备注"),
+                                                .hint_text("关联说明"),
                                         );
                                         let path = if matches!(self.map_target_kind, 1 | 2) && !self.map_target_path.trim().is_empty() {
                                             source_code::relative(self.project_root.as_deref(), &self.map_target_path)
@@ -1383,8 +1684,8 @@ impl MethodMapsState {
                                         } else {
                                             !self.map_target_path.trim().is_empty()
                                         };
-                                        if ui.add_enabled(ready && path.is_ok(), egui::Button::new("保存映射"))
-                                            .on_disabled_hover_text("请先选择当前版本中的组件，或填写脚本、代码、服务的位置。")
+                                        if ui.add_enabled(ready && path.is_ok(), egui::Button::new("保存关联"))
+                                            .on_disabled_hover_text("请先选择实现架构中的组件，或填写脚本、代码、服务的位置。")
                                             .clicked()
                                         {
                                             let Ok(path) = path else { return };
@@ -1457,8 +1758,13 @@ impl MethodMapsState {
             }
 
             if dirty {
+                if db.method_maps.get(&mm.id).is_some_and(|old| tree_names::has_parent(db, old))
+                    && !tree_names::has_parent(db, &mm)
+                {
+                    return Err("请先为此方法流程选择另一项归属，再移除原有归属。".into());
+                }
                 mm.updated_at = now_ms();
-                let cmd = Command::new(db, "更新方法与架构图", vec![Change::put(db, mm)]);
+                let cmd = Command::new(db, "更新方法流程", vec![Change::put(db, mm)]);
                 submit(db, cmd)?;
             }
             Ok(())
@@ -1467,4 +1773,95 @@ impl MethodMapsState {
 
         Ok(jump)
     }
+}
+
+#[test]
+fn project_tree_method_links_are_distinct_and_stay_on_one_level() {
+    let temp = tempfile::tempdir().unwrap();
+    let (space, _) = rc_core::Store::init_space(temp.path(), "方法图").unwrap();
+    let (_, db) = rc_core::workspace::create_demo(&space).unwrap();
+    let mut map = db.method_maps["mm_retrieval_flow"].clone();
+    let mut edge = MethodEdge {
+        id: "me_test".into(),
+        from: "mn_start".into(),
+        to: "mn_end".into(),
+        label: None,
+        condition: None,
+        is_loop: false,
+        exit_condition: None,
+        origin: ProvenanceOrigin::Inferred,
+    };
+    assert!(add_edge(&mut map, edge.clone(), true));
+    assert!(!add_edge(&mut map, edge.clone(), true));
+    edge.to = "mn_ret_topk".into();
+    assert!(!add_edge(&mut map, edge, true));
+}
+
+#[test]
+fn home45_one_version_can_own_multiple_maps_without_replacing_its_default() {
+    let temp = tempfile::tempdir().unwrap();
+    let (space, _) = rc_core::Store::init_space(temp.path(), "图的归属").unwrap();
+    let (store, mut db) = rc_core::workspace::create_demo(&space).unwrap();
+    let mut history = crate::history::History::default();
+    let mut draft = MapDraft { title: "问题向量生成流程".into(), ..Default::default() };
+    assert!(draft.command(&db).is_err());
+    draft.parent = Some("mv_a0".into());
+    let (id, command) = draft.command(&db).unwrap();
+    history.submit(&store, &mut db, command).unwrap();
+    assert_eq!(db.method_maps[&id].version_id.as_deref(), Some("mv_a0"));
+    assert_eq!(db.method_maps[&id].baseline_id.as_deref(), Some("bl_dense"));
+    assert_eq!(db.versions["mv_a0"].method_map_id.as_deref(), Some("mm_retrieval_flow"));
+    assert!(draft.command(&db).is_err()); // 同名
+
+    draft.parent = Some("mv_b0".into());
+    draft.title.clear();
+    assert!(draft.command(&db).is_err());
+    draft.title = "稀疏检索的倒排索引".into();
+    let (other, command) = draft.command(&db).unwrap();
+    history.submit(&store, &mut db, command).unwrap();
+    assert_eq!(db.versions["mv_b0"].method_map_id.as_ref(), Some(&other));
+    history.step(false, &store, &mut db).unwrap();
+    assert!(!db.method_maps.contains_key(&other));
+    assert!(db.versions["mv_b0"].method_map_id.is_none());
+    assert!(db.method_maps.contains_key(&id));
+}
+
+#[test]
+fn home45_organize_repairs_one_legacy_map_and_preserves_existing_bindings() {
+    let temp = tempfile::tempdir().unwrap();
+    let (space, _) = rc_core::Store::init_space(temp.path(), "整理旧图").unwrap();
+    let (store, mut db) = rc_core::workspace::create_demo(&space).unwrap();
+    let mut history = crate::history::History::default();
+    let mut old = db.method_maps["mm_retrieval_flow"].clone();
+    old.id = "mm_unbound".into();
+    old.version_id = None;
+    old.baseline_id = None;
+    old.solution_ids.clear();
+    old.paper_ids.clear();
+    old.mappings.clear();
+    db.put(old.clone());
+    let mut state = MethodMapsState::default();
+    state.restrict_to(Some("mm_retrieval_flow"), None);
+    state.organize(&db);
+    assert!(state.show_left && state.tree_target.is_none());
+    assert_eq!(state.selected_map.as_ref(), Some(&old.id));
+    let mut draft = state.draft.unwrap();
+    draft.parent = Some("sol_1".into());
+    assert!(draft.command(&db).is_err()); // 与原图重名，需先改名
+    draft.title = "查询分解与证据合并".into();
+    let (id, command) = draft.command(&db).unwrap();
+    history.submit(&store, &mut db, command).unwrap();
+    assert_eq!(db.method_maps[&id].solution_ids, vec!["sol_1"]);
+    assert_eq!(db.method_maps[&id].nodes, old.nodes);
+    let mut rename = MapDraft::edit(&db.method_maps[&id]);
+    rename.parent = Some("mv_b0".into());
+    rename.title = "多跳查询分解与证据合并".into();
+    let (_, command) = rename.command(&db).unwrap();
+    history.submit(&store, &mut db, command).unwrap();
+    assert_eq!(db.method_maps[&id].solution_ids, vec!["sol_1"]);
+    assert!(db.method_maps[&id].version_id.is_none());
+    assert!(db.versions["mv_b0"].method_map_id.is_none());
+    history.step(false, &store, &mut db).unwrap();
+    history.step(false, &store, &mut db).unwrap();
+    assert_eq!(db.method_maps[&id], old);
 }

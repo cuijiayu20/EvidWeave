@@ -3,7 +3,7 @@ use crate::{history::Submit, theme};
 use egui::{ComboBox, Context, Id, ScrollArea, TextEdit, Ui};
 use rc_core::{
     new_id, Block, BlockKind, Card, CardRole, Db, EdgeStyle, Kind, ModelKind, Port, PortDir,
-    PortRef, Sourced,
+    PortRef, Role, Sourced,
 };
 
 pub(super) fn roles(kind: ModelKind) -> &'static [CardRole] {
@@ -133,6 +133,20 @@ impl CardEditor {
                 ui.label(theme::text(explanation, theme::BODY).color(palette.muted));
                 ui.strong("说明（选填）");
                 for b in &mut self.draft.body {
+                    if b.kind == BlockKind::Code {
+                        egui::CollapsingHeader::new(format!("代码 · {} 行", b.text.lines().count()))
+                            .id_salt(("card_code", &b.id))
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                ui.add(
+                                    TextEdit::multiline(&mut b.text)
+                                        .code_editor()
+                                        .desired_rows(4)
+                                        .desired_width(f32::INFINITY),
+                                );
+                            });
+                        continue;
+                    }
                     ui.add(
                         TextEdit::multiline(&mut b.text)
                             .hint_text("用自己的话写一两句；公式可以放在 $…$ 中")
@@ -141,8 +155,15 @@ impl CardEditor {
                             .desired_rows(3)
                             .desired_width(f32::INFINITY),
                     );
-                    if b.kind != BlockKind::Code && crate::math::contains_math(&b.text) {
-                        crate::math::show_rich_math_text(ui, &b.text, crate::theme::BODY);
+                    if crate::math::contains_math(&b.text) {
+                        let width = ui.available_width();
+                        ScrollArea::horizontal()
+                            .id_salt(("card_formula", &b.id))
+                            .max_width(width)
+                            .show(ui, |ui| {
+                                ui.set_max_width(width);
+                                crate::math::show_rich_math_text(ui, &b.text, theme::BODY);
+                            });
                     }
                 }
                 if ui.small_button("＋ 段落").clicked() {
@@ -153,6 +174,23 @@ impl CardEditor {
                     });
                 }
                 ui.separator();
+                let versions: std::collections::BTreeSet<_> = db
+                    .links
+                    .sources(&self.draft.id, Role::Modifies)
+                    .chain(db.links.sources(&self.draft.id, Role::Realizes))
+                    .filter(|id| db.versions.contains_key(*id))
+                    .collect();
+                if !versions.is_empty() {
+                    ui.collapsing(format!("关联版本 · {}", versions.len()), |ui| {
+                        for id in versions {
+                            let version = &db.versions[id];
+                            ui.strong(crate::views::tree_names::version_title(db, id));
+                            for change in &version.changes_summary {
+                                ui.label(format!("• {change}"));
+                            }
+                        }
+                    });
+                }
                 ui.collapsing("更多选项 · 自定义属性与连线端口", |ui| {
                     ui.label("组件类型（用于匹配两张画布上的同类组件）");
                     let tag = self.draft.component_type.get_or_insert_with(String::new);

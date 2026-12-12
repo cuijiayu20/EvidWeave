@@ -21,6 +21,7 @@ fn matrix(db: &Db, solution: &str) -> Matrix {
     let mut rows: Matrix = db
         .baselines
         .keys()
+        .filter(|id| !super::evaluation_tools::is_tool_model(db, id))
         .map(|id| (Some(id.clone()), Vec::new()))
         .collect();
     for imp in solution_implementations(db, solution) {
@@ -120,17 +121,8 @@ fn show_implementation(
     let Some(version) = db.versions.get(&imp.version_id) else {
         return;
     };
-    let v = version.label.as_deref().unwrap_or(&version.id);
-    if let Some(bid) = &imp.baseline_id {
-        if ui.link(v).on_hover_text("打开版本与改动记录").clicked() {
-            *jump = Some(JumpTarget::BaselineComponent {
-                baseline_id: bid.clone(),
-                version_id: version.id.clone(),
-                lineage_id: None,
-            });
-        }
-    } else {
-        ui.strong(v);
+    if ui.link(super::tree_names::version_title(db, &version.id)).on_hover_text("打开版本与改动记录").clicked() {
+        *jump = Some(JumpTarget::VersionDetails(version.id.clone()));
     }
     if !imp.ablated_lineages.is_empty() {
         let names = imp

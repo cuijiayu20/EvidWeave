@@ -1,4 +1,5 @@
 //! A portable archive of the files owned by EvidWeave, not the surrounding code repositories.
+use crate::views::reasoning::layout::{layout_source, validate_layout, PORTABLE_LAYOUT};
 use flate2::{read::MultiGzDecoder, write::GzEncoder, Compression};
 use rc_core::{Db, Kind, Level, Space, Store};
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,7 +21,7 @@ struct Source {
 
 type Files = BTreeMap<PathBuf, Source>;
 
-fn checked_db(path: &Path) -> Result<Db> {
+pub(super) fn checked_db(path: &Path) -> Result<Db> {
     let (db, issues) = Store::new(path).load()?;
     if let Some(error) = issues
         .iter()
@@ -184,6 +185,27 @@ fn inventory(root: &Path) -> Result<(Space, Files)> {
         member.path = format!("projects/project-{:04}", i + 1);
         let prefix = Path::new(&member.path);
         managed(&mut files, &folder, prefix, true)?;
+        if let Some(file) = layout_source(&crate::settings::data_dir(), &folder, &member.id)? {
+            validate_layout(&file)?;
+            add_file(&mut files, &prefix.join(PORTABLE_LAYOUT), &file)?;
+        }
+        // Some importers keep the provenance manifest next to the referenced
+        // validation curve. Only take that manifest and explicitly used files.
+        let evidence = folder.join("evidence");
+        if evidence.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+            return Err("项目证据目录使用了符号链接".into());
+        }
+        optional_file(
+            &mut files,
+            &prefix.join("evidence/sources.json"),
+            &evidence.join("sources.json"),
+        )?;
+        let images = db
+            .anomalies
+            .values()
+            .filter_map(|a| crate::views::error_image_io::attachment_paths(&a.sample_ref))
+            .flatten()
+            .collect::<Vec<_>>();
         let referenced = db
             .runs
             .values()
@@ -197,7 +219,8 @@ fn inventory(root: &Path) -> Result<(Space, Files)> {
                     .values()
                     .flat_map(|experiment| experiment.figures.iter().map(|f| &f.path)),
             )
-            .chain(db.inbox.values().flat_map(|item| item.attachments.iter()));
+            .chain(db.inbox.values().flat_map(|item| item.attachments.iter()))
+            .chain(images.iter());
         for reference in referenced {
             let path = Path::new(reference);
             let chart = path.extension().and_then(|v| v.to_str()).is_some_and(|e| {
@@ -217,7 +240,7 @@ fn inventory(root: &Path) -> Result<(Space, Files)> {
             });
             if chart
                 && relative(path)
-                && path.starts_with("artifacts")
+                && (path.starts_with("artifacts") || path.starts_with("evidence"))
                 && folder.join(path).try_exists()?
             {
                 let src = folder.join(path);
@@ -285,6 +308,10 @@ fn check_restored(root: &Path) -> Result<()> {
         if !relative(path) || !path.starts_with("projects") || !ids.insert(member.id.clone()) {
             return Err("备份的项目清单含无效路径或重复项目".into());
         }
+        let layout = root.join(path).join(PORTABLE_LAYOUT);
+        if layout.try_exists()? {
+            validate_layout(&layout)?;
+        }
         let db = checked_db(&root.join(path))?;
         if db.project.as_ref().map(|v| &v.id) != Some(&member.id) {
             return Err("备份的项目 ID 与空间清单不符".into());
@@ -296,7 +323,19 @@ fn check_restored(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn restore(backup: &Path, parent: &Path, stem: &str) -> Result<PathBuf> {
+pub(super) fn export_local(root: &Path, parent: &Path) -> Result<PathBuf> {
+    // Never expose a partial backup in Finder, or clobber an older copy.
+    let temp = tempfile::NamedTempFile::new_in(parent)?;
+    let space = pack(root, temp.path())?;
+    let output = parent.join(super::dav::filename(&space));
+    // Check the exact bytes written, including the gzip trailer, and load
+    // every restored project before announcing success.
+    drop(unpack(temp.path(), parent)?);
+    temp.persist_noclobber(&output)?;
+    Ok(output)
+}
+
+fn unpack(backup: &Path, parent: &Path) -> Result<tempfile::TempDir> {
     let staging = tempfile::Builder::new()
         .prefix(".evidweave-restore-")
         .tempdir_in(parent)?;
@@ -340,6 +379,11 @@ pub(super) fn restore(backup: &Path, parent: &Path, stem: &str) -> Result<PathBu
     }
     fs::remove_file(staging.path().join("backup-format"))?;
     check_restored(staging.path())?;
+    Ok(staging)
+}
+
+pub(super) fn restore(backup: &Path, parent: &Path, stem: &str) -> Result<PathBuf> {
+    let staging = unpack(backup, parent)?;
     // Reserve a fresh directory atomically. Never rename over a pre-existing empty folder.
     let destination = tempfile::Builder::new()
         .prefix(&format!("研脉恢复-{stem}-"))

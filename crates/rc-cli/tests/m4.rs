@@ -252,3 +252,150 @@ fn module_paths_are_portable_across_checkouts_and_checked_before_writes() {
     assert_eq!(data, invoke_json("get", &[mm]));
     ok(&project, "validate", &[]);
 }
+
+#[test]
+fn home45_method_maps_have_real_parents_and_distinct_names_without_breaking_legacy_maps() {
+    let temp = std::env::temp_dir().join(rc_core::new_id(rc_core::Kind::Project));
+    std::fs::create_dir(&temp).unwrap();
+    let sandbox = Demo(temp);
+    let root = sandbox.0.join("图归属");
+    let project = root.as_path();
+    let (store, _) = rc_core::Store::init_project(project, "图归属").unwrap();
+    let rejected = |cmd: &str, args: &[&str]| {
+        assert!(!invoke(project, cmd, args).status.success(), "{cmd} {args:?}");
+    };
+    let add = |args: &[&str]| -> Value {
+        serde_json::from_slice(&ok(project, "add-method-map", args)).unwrap()
+    };
+
+    rejected("add-method-map", &["候选重排流程"]);
+    rejected("add-method-map", &["候选重排流程", "--version", "mv_missing"]);
+    rejected("put", &["method_map", r#"{"title":"候选重排流程","solution_ids":["sol_missing"]}"#]);
+
+    // A design can be recorded against a solution before there is any model.
+    let sol = put(project, "solution", json!({"title":"交叉重排"}));
+    for name in [" ", "123", "新检索流程图", "新架构与流程图"] {
+        rejected("add-method-map", &[name, "--solution", &sol]);
+    }
+    let added = add(&["候选重排流程", "--solution", &sol]);
+    let mm = added["method_map_id"].as_str().unwrap();
+    let mut map = get(project, mm)["entity"].clone();
+    assert_eq!(map["solution_ids"], json!([sol]));
+    rejected("add-method-map", &[" 候选 重排流程 ", "--solution", &sol]);
+    rejected("delete", &["solution", &sol]);
+    map["solution_ids"] = json!([]);
+    rejected("put", &["method_map", &map.to_string()]);
+    assert_eq!(get(project, mm)["entity"]["solution_ids"], json!([sol]));
+
+    let baseline: Value = serde_json::from_slice(&ok(project, "add-baseline", &["编码器"])).unwrap();
+    let version = baseline["version_id"].as_str().unwrap();
+    let primary = baseline["method_map_id"].as_str().unwrap();
+    let _ = add(&["编码器输入归一化", "--version", version]);
+    let mut v = get(project, version)["entity"].clone();
+    assert_eq!(v["method_map_id"], primary);
+    let mut main = get(project, primary)["entity"].clone();
+    main["version_id"] = Value::Null;
+    main["baseline_id"] = Value::Null;
+    put(project, "method_map", main); // the version still points to this map
+    v["method_map_id"] = Value::Null;
+    rejected("put", &["version", &v.to_string()]);
+
+    // Simulate an existing draft created before the ownership requirement.
+    let draft: rc_core::MethodMap = serde_json::from_value(json!({
+        "id":"mm_legacy", "title":"新检索流程图", "created_at":1
+    })).unwrap();
+    store.save(&draft).unwrap();
+    ok(project, "validate", &[]);
+    let mut legacy = get(project, "mm_legacy")["entity"].clone();
+    legacy["baseline_id"] = baseline["baseline_id"].clone();
+    put(project, "method_map", legacy.clone());
+    legacy["title"] = json!("候选 重排流程");
+    rejected("put", &["method_map", &legacy.to_string()]);
+    legacy["title"] = json!("编码器遮罩策略");
+    assert_eq!(put(project, "method_map", legacy), "mm_legacy");
+}
+
+#[test]
+fn mapping45_component_lists_only_explicit_method_nodes_across_versions() {
+    let temp = std::env::temp_dir().join(rc_core::new_id(rc_core::Kind::Project));
+    std::fs::create_dir(&temp).unwrap();
+    let space = Demo(temp);
+    ok(&space.0, "demo", &[]);
+    let root = space.0.join("projects/long-context-demo");
+    let before = get(&root, "lin_a_ret");
+    let original = before["method_mappings"].as_array().unwrap();
+    assert_eq!(original.len(), 1);
+    assert_eq!(original[0]["node_title"], "检索候选片段");
+    assert_eq!(original[0]["version_id"], "mv_a0");
+    assert_eq!(original[0]["component_title"], "稠密检索器");
+    // The two versions share a snapshot. The second link must not appear until saved.
+    ok(&root, "map-node", &["mm_retrieval_flow", "mn_ret_ann", "bl_dense", "mv_a1", "lin_a_ret"]);
+    let reverse = get(&root, "lin_a_ret");
+    let rows = reverse["method_mappings"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let flow = get(&root, "mm_retrieval_flow");
+    let links = flow["entity"]["mappings"].as_array().unwrap();
+    for row in rows {
+        assert_eq!(row["method_map_id"], flow["entity"]["id"]);
+        assert_eq!(row["method_map_title"], flow["entity"]["title"]);
+        assert!(links.iter().any(|m| m["id"] == row["mapping_id"]
+            && m["target"]["lineage_id"] == "lin_a_ret"
+            && m["version_id"] == row["version_id"] && m["node_id"] == row["node_id"]));
+    }
+    assert!(rows.iter().any(|m| m["version_id"] == "mv_a1" && m["node_title"] == "向量相似度打分"));
+}
+
+#[test]
+fn history45_reopening_keeps_recorded_run_versions_immutable_except_display_metadata() {
+    let temp = std::env::temp_dir().join(rc_core::new_id(rc_core::Kind::Project));
+    std::fs::create_dir(&temp).unwrap();
+    let space = Demo(temp);
+    ok(&space.0, "demo", &[]);
+    let root = space.0.join("projects/long-context-demo");
+    let project = root.as_path();
+
+    let run = get(project, "run_a1")["entity"].clone();
+    let id = run["version_id"].as_str().unwrap();
+    let original = get(project, id)["entity"].clone();
+    for (field, value) in [
+        ("commit", json!("b000009")),
+        ("snapshot_id", json!("snap_a2")),
+        ("parent_id", Value::Null),
+        ("baseline_id", json!("bl_hybrid")),
+        ("params", json!({"top_k": 999})),
+        ("fingerprint", json!("rewritten")),
+        ("diff_hash", json!("different")),
+        ("dirty", json!(true)),
+        ("created_at", json!(1)),
+    ] {
+        let mut changed = original.clone();
+        changed[field] = value;
+        let out = invoke(project, "put", &["version", &changed.to_string()]);
+        assert!(!out.status.success(), "unexpected change to {field}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("derive-version"));
+    }
+    assert!(!invoke(project, "delete", &["version", id]).status.success());
+    assert_eq!(get(project, id)["entity"], original);
+
+    let map = put(
+        project,
+        "method_map",
+        json!({"title":"检索预算对照流程", "version_id":id}),
+    );
+    let mut edited = original.clone();
+    edited["label"] = json!("检索预算对照版");
+    edited["note"] = json!("与基线对照时只提高候选数量");
+    edited["method_map_id"] = json!(map);
+    put(project, "version", edited.clone());
+    let child: Value = serde_json::from_slice(&ok(
+        project,
+        "derive-version",
+        &[id, "重排改动", "--commit", "b000009"],
+    ))
+    .unwrap();
+    let next = get(project, child["version_id"].as_str().unwrap());
+    assert_eq!(next["entity"]["parent_id"], id);
+    assert_eq!(next["entity"]["commit"], "b000009");
+    assert_eq!(get(project, id)["entity"], edited);
+    assert_eq!(get(project, "run_a1")["entity"], run);
+}

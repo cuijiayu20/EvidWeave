@@ -1,8 +1,8 @@
 //! Sources, follow-up measurements and predictions. No assumed order of entry.
-use super::{research::associate, warn_box, JumpTarget};
+use super::{warn_box, JumpTarget};
 use crate::history::{Change, Command, Submit};
 use egui::{ComboBox, ScrollArea, TextEdit, Ui};
-use rc_core::evidence::{Coverage, Finding, Relation};
+use rc_core::evidence::{Coverage, Finding, PredictionMatch, Relation};
 use rc_core::{
     format_timestamp_ms as stamp, new_id, now_ms, Db, Id, Kind, Link, Observation, Prediction, Role,
 };
@@ -223,15 +223,52 @@ fn draft(ui: &mut Ui, db: &Db, d: &mut Draft) {
         &mut o.evidence,
         evidence_choices(db),
     );
-    multi(
-        ui,
-        "对照预测",
-        &mut o.prediction_ids,
-        db.predictions
-            .values()
-            .map(|p| (p.id.clone(), p.expected.clone()))
-            .collect(),
-    );
+    if !db.predictions.is_empty() {
+        ComboBox::from_id_salt("match_predictions")
+            .width(ui.available_width().min(420.))
+            .selected_text("选择要对照的预测")
+            .show_ui(ui, |ui| {
+                for p in db.predictions.values() {
+                    let mut selected = o.prediction_ids.contains(&p.id);
+                    let saved = db.observations.get(&o.id)
+                        .is_some_and(|old| old.prediction_matches.contains_key(&p.id));
+                    if ui.add_enabled(!saved, egui::Checkbox::new(&mut selected, &p.expected)).changed() {
+                        if selected {
+                            o.prediction_ids.push(p.id.clone());
+                        } else {
+                            o.prediction_ids.retain(|id| id != &p.id);
+                            o.prediction_matches.remove(&p.id);
+                        }
+                    }
+                }
+            });
+        for id in &o.prediction_ids {
+            let Some(pred) = db.predictions.get(id) else { continue };
+            ui.push_id(id, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(&pred.expected);
+                    if let Some(saved) = db.observations.get(&o.id).and_then(|old| old.prediction_matches.get(id)) {
+                        ui.weak(saved.label());
+                        return;
+                    }
+                    let mut choice = o.prediction_matches.get(id).copied();
+                    ComboBox::from_id_salt("agreement")
+                        .selected_text(choice.map_or("尚未判断", PredictionMatch::label))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut choice, None, "尚未判断");
+                            for item in PredictionMatch::ALL {
+                                ui.selectable_value(&mut choice, Some(item), item.label());
+                            }
+                        });
+                    if let Some(value) = choice {
+                        o.prediction_matches.insert(id.clone(), value);
+                    } else {
+                        o.prediction_matches.remove(id);
+                    }
+                });
+            });
+        }
+    }
     if o.id.is_empty() {
         ui.horizontal_wrapped(|ui| {
             ui.label("覆盖情况");
@@ -379,6 +416,10 @@ impl EvidenceState {
                                 }
                                 for id in &o.experiment_ids {
                                     if let Some(e) = db.experiments.get(id) {
+                                        let source = o.borrowed_evidence(db, id);
+                                        if !source.is_empty() {
+                                            ui.weak(format!("「{}」引用了「{}」的结果。", e.title, source.join("、")));
+                                        }
                                         if ui.link(&e.title).clicked() {
                                             jump = Some(JumpTarget::Experiment(id.clone()));
                                         }
@@ -386,7 +427,8 @@ impl EvidenceState {
                                 }
                                 for id in &o.prediction_ids {
                                     if let Some(p) = db.predictions.get(id) {
-                                        if ui.link(format!("预测 · {}", p.expected)).clicked() {
+                                        let relation = o.prediction_matches.get(id).map_or("对照预测", |m| m.label());
+                                        if ui.link(format!("{relation} · {}", p.expected)).clicked() {
                                             jump = Some(JumpTarget::Prediction(id.clone()));
                                         }
                                     }
@@ -456,13 +498,14 @@ impl EvidenceState {
             });
         let available = ui.available_width();
         let first = (available * 0.25).clamp(145., 200.);
+        let mut versions: Vec<_> = db.versions.values()
+            .filter(|v| !super::evaluation_tools::is_tool(db, &v.id)).collect();
         let cell =
-            ((available - first - 24.) / db.versions.len().max(1) as f32 - 12.).clamp(116., 175.);
-        if first + (cell + 12.) * db.versions.len() as f32 > available {
+            ((available - first - 24.) / versions.len().max(1) as f32 - 12.).clamp(116., 175.);
+        if first + (cell + 12.) * versions.len() as f32 > available {
             ui.weak("横向滚动可查看其余版本");
         }
         ScrollArea::both().id_salt("retest_matrix").show(ui, |ui| {
-            let mut versions: Vec<_> = db.versions.values().collect();
             versions.sort_by_key(|v| (&v.baseline_id, v.created_at));
             egui::Grid::new("phen_version")
                 .striped(true)
@@ -820,15 +863,11 @@ impl EvidenceState {
                                         ui.small(&p.target);
                                     }
                                     ui.label(&p.expected);
-                                    ui.weak(format!(
-                                        "{} · {}",
-                                        if p.retrospective {
-                                            "事后补写"
-                                        } else {
-                                            "记录于"
-                                        },
-                                        stamp(p.created_at)
-                                    ));
+                                    if let Some(t) = p.proposed_at {
+                                        ui.weak(format!("提出于 {}", stamp(t)));
+                                    }
+                                    let how = if p.retrospective { "事后补写于" } else { "录入于" };
+                                    ui.weak(format!("{how} {}", stamp(p.created_at)));
                                 });
                                 ui.vertical(|ui| {
                                     ui.set_width(width);
@@ -849,7 +888,15 @@ impl EvidenceState {
                                                 jump = Some(JumpTarget::Comparison(c.id.clone()));
                                             }
                                         }
-                                        ui.small(format!("{}  {}", o.conditions, o.judgment));
+                                        if !o.conditions.is_empty() { ui.small(&o.conditions); }
+                                        if let Some(m) = o.prediction_matches.get(&p.id) {
+                                            ui.strong(m.label());
+                                        } else if o.prediction_ids.len() > 1 {
+                                            ui.weak("尚未单独判断这条预测");
+                                        }
+                                        if !o.judgment.is_empty() {
+                                            ui.small(format!("对整条观察的说明 · {}", o.judgment));
+                                        }
                                     }
                                     if !found {
                                         ui.weak("尚未关联观察");
@@ -920,58 +967,13 @@ pub(super) fn motivations(ui: &mut Ui, db: &Db, id: &str, jump: &mut Option<Jump
 
 pub(super) fn experiment(
     ui: &mut Ui,
-    db: &mut Db,
-    submit: &mut Submit,
+    db: &Db,
     eid: &str,
     jump: &mut Option<JumpTarget>,
-) -> Result<(), String> {
-    ui.collapsing(
-        "关联研究问题、复测现象与查看出处",
-        |ui| -> Result<(), String> {
-            let mut change = None;
-            for (id, role, label) in db
-                .questions
-                .values()
-                .map(|q| (&q.id, Role::Addresses, &q.title))
-                .chain(
-                    db.phenomena
-                        .values()
-                        .map(|p| (&p.id, Role::Retests, &p.title)),
-                )
-            {
-                let mut on = db.links.find(eid, role, id).is_some();
-                ui.horizontal_wrapped(|ui| {
-                    if ui.checkbox(&mut on, role.label()).changed() {
-                        change = Some((id.clone(), role, on));
-                    }
-                    if ui.link(label).clicked() {
-                        *jump = Some(if role == Role::Addresses {
-                            JumpTarget::Question(id.clone())
-                        } else {
-                            JumpTarget::Phenomenon(id.clone())
-                        });
-                    }
-                });
-            }
-            if let Some((id, role, on)) = change {
-                if on {
-                    associate(db, submit, Link::new(eid, role, id), "关联实验")?;
-                } else {
-                    let mut links = db.links.clone();
-                    links.remove(eid, role, &id);
-                    submit(
-                        db,
-                        Command::new(
-                            db,
-                            "取消实验关联",
-                            vec![Change::Links {
-                                before: db.links.clone(),
-                                after: links,
-                            }],
-                        ),
-                    )?;
-                }
-            }
+) {
+    egui::CollapsingHeader::new("查看观察出处与运行条件")
+        .id_salt(("experiment_sources", eid))
+        .show(ui, |ui| {
             for o in rc_core::evidence::experiment_observations(db, eid) {
                 let kinds = o
                     .findings
@@ -979,21 +981,22 @@ pub(super) fn experiment(
                     .map(|r| r.relation.label())
                     .collect::<Vec<_>>()
                     .join("、");
+                let source = o.borrowed_evidence(db, eid);
+                if !source.is_empty() {
+                    ui.weak(format!("引用了「{}」的结果。", source.join("、")));
+                }
                 if ui.link(format!("{kinds} · {}", o.text)).clicked() {
                     *jump = Some(JumpTarget::Observation(o.id.clone()));
                 }
             }
             for (rid, _) in db.links.runs_of(eid) {
-                if ui.link(format!("查看运行条件 · {rid}")).clicked() {
+                let Some(run) = db.runs.get(rid) else { continue };
+                let label = super::experiment_scope::run_label(db, run);
+                if ui.link(format!("运行条件 · {label} · {}", super::experiment_scope::seed_label(run))).on_hover_text(rid).clicked() {
                     *jump = Some(JumpTarget::RunContext(rid.clone()));
                 }
             }
-            Ok(())
-        },
-    )
-    .body_returned
-    .transpose()?;
-    Ok(())
+        });
 }
 
 #[cfg(test)]
@@ -1002,6 +1005,27 @@ mod tests {
     use crate::history::History;
     use egui::{Context, Pos2, RawInput, Rect, Theme};
     use rc_core::{workspace, Store};
+
+    #[test]
+    fn evidence45_one_observation_may_agree_with_only_one_prediction() {
+        let dir = tempfile::tempdir().unwrap();
+        let (space, _) = Store::init_space(dir.path(), "检验").unwrap();
+        let (store, mut db) = workspace::create_demo(&space).unwrap();
+        let previous = db.observations["obs_budget"].clone();
+        assert!(previous.prediction_matches.is_empty());
+        let mut d = Draft::from_record(&previous);
+        d.row.prediction_matches.insert("pred_budget_0".into(), PredictionMatch::Contrary);
+        d.row.prediction_matches.insert("pred_budget_1".into(), PredictionMatch::Consistent);
+        let updated = d.finish(&db).unwrap();
+        d.row.prediction_ids.pop();
+        assert!(d.finish(&db).is_err());
+        let mut history = History::default();
+        let cmd = Command::new(&db, "对照预测", vec![Change::put(&db, updated.clone())]);
+        history.submit(&store, &mut db, cmd).unwrap();
+        assert_eq!(store.load().unwrap().0.observations["obs_budget"], updated);
+        history.step(false, &store, &mut db).unwrap();
+        assert_eq!(db.observations["obs_budget"], previous);
+    }
 
     #[test]
     fn observation_source_survives_followup_undo_and_reopen() {
@@ -1044,7 +1068,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (space, _) = Store::init_space(dir.path(), "测试").unwrap();
         let (_, mut db) = workspace::create_demo(&space).unwrap();
-        assert_eq!(version_label(&db, "mv_a0"), "DenseRAG v0（基线）");
+        assert_eq!(version_label(&db, "mv_a0"), "DenseRAG");
         let mut state = EvidenceState::default();
         state.focus("obs_budget");
         state.focus_prediction("pred_budget_1");

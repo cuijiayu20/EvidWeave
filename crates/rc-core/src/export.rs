@@ -4,9 +4,10 @@
 //! - 证据附录（每条结论逐级追到人工判定、eval_id、Run、ModelVersion、Baseline、CodeRef 与当时引用的领域卡摘录）
 
 use crate::derive::{
-    baseline_of_version, capability_diagnostics, claim_evidence_runs, experiment_status,
+    baseline_of_version, capability_diagnostics, evidence_to_run, experiment_status,
     hypothesis_baseline_coverage, unexcluded_competing_hypotheses,
 };
+use crate::evolution::{EvidenceRole, RecordPin, Revision, RevisionAction, SourcePin};
 use crate::model::{
     CardRole, Claim, Criterion, Decision, ModelKind, Verdict, VerdictKind, FIVE_QUESTIONS,
 };
@@ -32,6 +33,113 @@ fn constraint_measure(check: &crate::derive::ConstraintCheck) -> f64 {
     } else {
         check.eval.value
     }
+}
+
+struct ClaimReview<'a> {
+    claim: &'a Claim,
+    revision: Option<&'a Revision>,
+    pin: Option<&'a RecordPin>,
+    status: &'static str,
+    current: bool,
+}
+
+impl<'a> ClaimReview<'a> {
+    fn text(&self) -> &str {
+        self.pin.map_or(&self.claim.statement, |p| &p.text)
+    }
+
+    fn scope(&self) -> &str {
+        self.pin.map_or(&self.claim.scope, |p| &p.scope)
+    }
+
+    // A correction can be the first time a legacy claim was captured.
+    // Keep the verdict text and evidence in the order reviewed at that time.
+    fn verdicts(&self, db: &'a Db) -> Vec<&'a Verdict> {
+        if let Some(pin) = self.pin {
+            pin.evidence.iter().filter_map(|(_, source)| match source {
+                SourcePin::Verdict(v) => Some(v),
+                _ => None,
+            }).collect()
+        } else {
+            self.claim.verdict_ids.iter().filter_map(|id| db.verdicts.get(id)).collect()
+        }
+    }
+
+    fn write_revision(&self, out: &mut String, db: &Db, technical: bool) {
+        if let Some(r) = self.revision {
+            if let Some(old) = &r.previous {
+                out.push_str(&format!("- {}，原文为「{}」\n", r.action.label(), old.text));
+            }
+            if !r.reason.trim().is_empty() {
+                out.push_str(&format!("- 理由 · {}\n", r.reason));
+            }
+        }
+        let Some(pin) = self.pin else { return };
+        for (role, source) in &pin.evidence {
+            let mut description = match source {
+                SourcePin::Verdict(_) if *role == EvidenceRole::Context => continue,
+                SourcePin::Verdict(v) => {
+                    let name = db.experiments.get(&v.experiment_id)
+                        .map_or("未命名实验", |e| e.title.as_str());
+                    format!("实验「{name}」的判定（{}）{}", v.verdict.label(), v.note)
+                }
+                SourcePin::Observation(o) => {
+                    let mut text = format!("观察「{}」", o.text);
+                    if !o.source.is_empty() { text.push_str(&format!("，见{}", o.source)); }
+                    if !o.conditions.is_empty() { text.push_str(&format!("（{}）", o.conditions)); }
+                    text
+                }
+                SourcePin::Comparison(c) => format!("比较「{}」 {}", c.title, c.coverage),
+            };
+            if technical {
+                description.push_str(&format!(" `{}`", source.id()));
+            }
+            for id in source.evidence() {
+                if let Some((_, ev)) = db.find_eval(id) {
+                    match ev.metric.as_str() {
+                        "latency_ms" => description.push_str(&format!(" · 延迟 {} 毫秒", ev.value)),
+                        "recall@5" => description.push_str(&format!(" · 前五项召回率 {}", ev.value)),
+                        metric => description.push_str(&format!(" · {metric} {}", ev.value)),
+                    }
+                    if technical { description.push_str(&format!("（{}）", ev.protocol)); }
+                } else if let Some(c) = db.comparisons.get(id) {
+                    description.push_str(&format!(" · 比较「{}」", c.title));
+                } else if let Some(run) = db.runs.get(id) {
+                    description.push_str(&format!(" · 随机种子为 {} 的运行", run.seed));
+                }
+                if technical { description.push_str(&format!(" `{id}`")); }
+            }
+            out.push_str(&format!("- **{}** · {description}\n", role.label()));
+        }
+    }
+}
+
+fn claim_reviews(db: &Db) -> Vec<ClaimReview<'_>> {
+    use RevisionAction::{Challenge, Correct, Supplement};
+    let mut claims = db.claims.values().collect::<Vec<_>>();
+    claims.sort_by_key(|c| c.seq);
+    let revisions = db.revisions.values()
+        .filter(|r| r.action.is_claim() && db.claims.contains_key(&r.current.id))
+        .collect::<Vec<_>>();
+    claims.into_iter().map(|claim| {
+        let revision = revisions.iter().copied().find(|r| r.current.id == claim.id);
+        let later = revisions.iter().copied()
+            .filter(|r| r.previous.as_ref().is_some_and(|p| p.id == claim.id));
+        let pin = revision.map(|r| &r.current).or_else(|| {
+            later.clone().min_by_key(|r| r.recorded_at).and_then(|r| r.previous.as_ref())
+        });
+        let has = |action| later.clone().any(|r| r.action == action);
+        let (status, current) = match revision.map(|r| r.action) {
+            _ if has(Correct) => ("修订前", false),
+            Some(Challenge) => ("质疑记录", false),
+            Some(Supplement) => ("补充记录", false),
+            _ if has(Challenge) && has(Supplement) => ("当前结论，已有质疑和补充", true),
+            _ if has(Challenge) => ("当前结论，已有质疑", true),
+            _ if has(Supplement) => ("当前结论，已有补充", true),
+            _ => ("当前结论", true),
+        };
+        ClaimReview { claim, revision, pin, status, current }
+    }).collect()
 }
 
 /// 生成 Markdown 组会周报。
@@ -61,52 +169,40 @@ pub fn export_weekly_report_md(db: &Db, space_db: Option<&Db>) -> String {
         db.decisions.values().filter(|x|this_week(x.created_at)).count()
     ));
 
-    // 结论（保留适用范围与反证）
-    out.push_str("## 2. 当前已形成结论（含适用范围与反证）\n\n");
-    let mut claims: Vec<&Claim> = db.claims.values().collect();
-    claims.sort_by_key(|c| c.seq);
-    if claims.is_empty() {
+    out.push_str("## 2. 结论与修订\n\n### 当前结论\n\n");
+    let reviews = claim_reviews(db);
+    if !reviews.iter().any(|r| r.current) {
         out.push_str("_暂无正式结论。_\n\n");
-    } else {
-        for c in &claims {
-            let runs = claim_evidence_runs(db, c);
-            out.push_str(&format!("### C{} · {}\n", c.seq, c.statement));
-            if !c.scope.is_empty() {
-                out.push_str(&format!("- **适用范围与代价**：{}\n", c.scope));
+    }
+    for r in reviews.iter().filter(|r| r.current) {
+        out.push_str(&format!("- **{}** · {}\n", r.status, r.text()));
+        if !r.scope().is_empty() {
+            out.push_str(&format!("  - 适用范围与代价 · {}\n", r.scope()));
+        }
+        let verdicts = r.verdicts(db);
+        let runs = verdicts.iter().flat_map(|v| &v.evidence)
+            .filter_map(|id| evidence_to_run(db, id))
+            .map(|r| &r.id).collect::<std::collections::BTreeSet<_>>();
+        out.push_str(&format!("  - 依据 {} 条人工判定，涉及 {} 次运行。\n", verdicts.len(), runs.len()));
+        for v in verdicts {
+            let name = db.experiments.get(&v.experiment_id)
+                .map_or("未命名实验", |e| e.title.as_str());
+            out.push_str(&format!("  - 实验「{name}」的判定为{}。{}", v.verdict.label(), v.note));
+            if !v.conditions.is_empty() {
+                out.push_str(&format!("（{}）", v.conditions));
             }
-            out.push_str(&format!(
-                "- **证据覆盖**：{} 条人工判定，反查去重 Run {} 个\n",
-                c.verdict_ids.len(),
-                runs.len()
-            ));
-            for vid in &c.verdict_ids {
-                if let Some(v) = db.verdicts.get(vid) {
-                    out.push_str(&format!(
-                        "  - 判定 `{}`（{}，条件：{}）：{}\n",
-                        v.id,
-                        v.verdict.label(),
-                        if v.conditions.is_empty() {
-                            "未注明"
-                        } else {
-                            &v.conditions
-                        },
-                        v.note
-                    ));
-                    for ev in &v.evidence {
-                        if let Some((run, er)) = db.find_eval(ev) {
-                            let bl = baseline_of_version(db, &run.version_id)
-                                .map(|b| b.name.as_str())
-                                .unwrap_or("未归属基线");
-                            out.push_str(&format!(
-                                "    - 证据 `{}`：`{}` / `{}` / 切片 `{}` v{} · `{} = {:.4}`（Run `{}`，seed={}）\n",
-                                er.eval_id, bl, run.version_id, er.slice_id, er.slice_version, er.metric, er.value, run.id, run.seed
-                            ));
-                        } else {
-                            out.push_str(&other_evidence(db, v, ev));
-                        }
-                    }
-                }
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+    if reviews.iter().any(|r| r.revision.is_some()) {
+        out.push_str("### 结论审阅记录\n\n仅明确修正的结论转入历史。质疑与补充保留原结论。\n\n");
+        for r in &reviews {
+            out.push_str(&format!("#### {} · {}\n\n", r.status, r.text()));
+            if !r.current && !r.scope().is_empty() {
+                out.push_str(&format!("- 适用范围与代价 · {}\n", r.scope()));
             }
+            r.write_revision(&mut out, db, false);
             out.push('\n');
         }
     }
@@ -638,23 +734,15 @@ pub fn export_evidence_appendix_md(db: &Db, space_db: Option<&Db>) -> String {
     let mut out = String::new();
     out.push_str(&format!("# 证据可追溯附录 · {proj_name}\n\n"));
 
-    let mut claims: Vec<&Claim> = db.claims.values().collect();
-    claims.sort_by_key(|c| c.seq);
-    for c in &claims {
-        out.push_str(&format!("## C{} (`{}`) · {}\n\n", c.seq, c.id, c.statement));
+    for r in claim_reviews(db) {
+        out.push_str(&format!("## {} · {}\n\n", r.status, r.text()));
+        out.push_str(&format!("- 结论索引 `{}`\n", r.claim.id));
+        r.write_revision(&mut out, db, true);
         out.push_str(&format!(
             "- **适用范围与代价**：{}\n\n",
-            if c.scope.is_empty() {
-                "未注明"
-            } else {
-                &c.scope
-            }
+            if r.scope().is_empty() { "未注明" } else { r.scope() }
         ));
-
-        for vid in &c.verdict_ids {
-            let Some(v) = db.verdicts.get(vid) else {
-                continue;
-            };
+        for v in r.verdicts(db) {
             let exp_title = db
                 .experiments
                 .get(&v.experiment_id)
@@ -899,6 +987,113 @@ mod tests {
         let root = tmpdir(label);
         let (space, _) = Store::init_space(&root, "科研回归").unwrap();
         workspace::create_demo(&space).unwrap().1
+    }
+
+    #[test]
+    fn export45_corrections_keep_review_order_and_pinned_counterexamples() {
+        let mut db = research_fixture("export45-claims");
+        let original = db.claims["clm_1"].clone();
+        let verdict_note = db.verdicts["vd_sol_a"].note.clone();
+        let observation = crate::Observation {
+            id: "obs_delay".into(),
+            text: "高分位延迟超过部署预算".into(),
+            source: "线上复核记录的图三".into(),
+            evidence: vec!["eval_a2_lat".into()],
+            ..Default::default()
+        };
+        db.put(observation);
+        let corrected = "召回改善只适用于跨界样本";
+        for (seq, action, text, previous, reason) in [
+            (2, RevisionAction::Correct, corrected, "clm_1", "延迟限制了部署条件"),
+            (3, RevisionAction::Challenge, "换域后仍需验证", "clm_2", "缺乏其他语料"),
+            (4, RevisionAction::Supplement, "另有短文本结果", "clm_2", "补充覆盖范围"),
+        ] {
+            let mut claim = original.clone();
+            claim.id = format!("clm_{seq}");
+            claim.seq = seq;
+            claim.statement = text.into();
+            claim.verdict_ids = vec!["vd_sol_a".into()];
+            db.put(claim.clone());
+            let evidence = if action == RevisionAction::Correct {
+                vec![("obs_delay".into(), EvidenceRole::Counterexample)]
+            } else {
+                vec![]
+            };
+            let r = Revision::capture(&db, action, &claim.id, Some(previous), &evidence, reason)
+                .unwrap();
+            db.put(r);
+        }
+        db.claims.get_mut("clm_1").unwrap().statement = "后来改写的原文".into();
+        db.verdicts.get_mut("vd_sol_a").unwrap().note = "后来改写的判定".into();
+        db.observations.get_mut("obs_delay").unwrap().source = "后来改写的出处".into();
+
+        let weekly = export_weekly_report_md(&db, None);
+        let (current, history) = weekly.split_once("### 结论审阅记录").unwrap();
+        assert!(current.contains(corrected) && current.contains("已有质疑和补充"));
+        assert!(!current.contains(&original.statement) && !current.contains("换域后仍需验证"));
+        assert!(!current.contains("另有短文本结果") && !current.contains("vd_sol_a"));
+        assert!(current.contains(&verdict_note));
+        let appendix = export_evidence_appendix_md(&db, None);
+        for report in [history, appendix.as_str()] {
+            assert!(report.contains("修订前") && report.contains("延迟限制了部署条件"));
+            assert!(report.contains("反例") && report.contains("线上复核记录的图三"));
+            assert!(!report.contains("后来改写"));
+            let order = [&original.statement[..], corrected, "换域后仍需验证", "另有短文本结果"]
+                .map(|text| report.find(text).unwrap());
+            assert!(order.windows(2).all(|p| p[0] < p[1]));
+        }
+        assert!(appendix.contains("obs_delay") && appendix.contains("eval_a2_lat"));
+        assert!(appendix.contains("vd_sol_b") && appendix.contains(&verdict_note));
+    }
+
+    #[test]
+    fn warning45_new_protocol_keeps_existing_limits_and_uses_its_own_control() {
+        let mut db = research_fixture("warning45-protocols");
+        let mut p50 = db.find_eval("eval_a2_lat").unwrap().1.clone();
+        p50.eval_id = "eval_a2_p50".into();
+        p50.protocol = "p50_cpu_gpu".into();
+        p50.value = 80.;
+        db.runs.get_mut("run_a2").unwrap().evals.push(p50);
+
+        let check = |db: &Db, id: &str| {
+            capability_diagnostics(db, None, "card_i1")
+                .unwrap()
+                .constraint_checks
+                .into_iter()
+                .find(|c| c.eval.eval_id == id)
+                .unwrap()
+        };
+        let p95 = check(&db, "eval_a2_lat");
+        assert!(p95.violated && p95.eval.incomparable.is_none());
+        assert_eq!(p95.eval.delta, Some(48.));
+        let p50 = check(&db, "eval_a2_p50");
+        assert!(!p50.violated && p50.eval.satisfied);
+        assert!(p50.constraint_title.contains("p50_cpu_gpu"));
+        assert!(crate::derive::today_summary(&db, None)
+            .constraint_violations.iter().any(|(_, t)| t.contains("p95_cpu_gpu")));
+        for report in [
+            export_weekly_report_md(&db, None),
+            export_evidence_appendix_md(&db, None),
+        ] {
+            assert!(report.lines().any(|l| l.contains("p95_cpu_gpu")
+                && l.contains("eval_a2_lat") && l.contains("268.00") && l.contains("220.00")));
+        }
+
+        // A P95 control exists, but the P50 observation has no matching control.
+        let crit = db.cards.get_mut("card_i_constraint").unwrap()
+            .criterion_target.as_mut().unwrap();
+        crit.direction = crate::ThresholdDir::MaxDrop;
+        crit.target = 10.;
+        let missing = check(&db, "eval_a2_p50");
+        assert!(!missing.violated && missing.eval.incomparable.is_some());
+        assert!(missing.eval.delta.is_none());
+        let mut control = db.find_eval("eval_a2_p50").unwrap().1.clone();
+        control.eval_id = "eval_a0_p50".into();
+        control.value = 110.;
+        db.runs.get_mut("run_a0").unwrap().evals.push(control);
+        let matched = check(&db, "eval_a2_p50");
+        assert!(matched.violated);
+        assert_eq!(matched.eval.delta, Some(30.));
     }
 
     #[test]

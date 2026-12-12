@@ -511,12 +511,6 @@ pub fn install(ctx: &Context) {
     }
 }
 
-pub fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(14.0);
-    ui.label(text(title, SMALL).color(ui.visuals().weak_text_color()));
-    ui.add_space(2.0);
-}
-
 pub fn logo(p: &egui::Painter, center: egui::Pos2, size: f32) {
     let r = egui::Rect::from_center_size(center, egui::vec2(size, size));
     let flow = Palette::new(p.ctx().global_style().visuals.dark_mode).flow;
