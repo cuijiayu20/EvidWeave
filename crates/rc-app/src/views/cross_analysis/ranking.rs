@@ -58,9 +58,21 @@ struct Measurements<'a> {
 type Versions<'a> = BTreeMap<&'a Id, Measurements<'a>>;
 
 pub(super) fn analyze(db: &Db) -> (Vec<Group>, Vec<(Id, String)>) {
+    analyze_for(db, None)
+}
+
+pub(super) fn analyze_for(
+    db: &Db,
+    filter: Option<&BTreeSet<Id>>,
+) -> (Vec<Group>, Vec<(Id, String)>) {
     let mut scopes = BTreeMap::<Scope<'_>, Versions<'_>>::new();
     let mut excluded = Vec::new();
     for cmp in db.comparisons.values() {
+        if let Some(ids) = filter {
+            if !cmp.experiment_ids(db).iter().any(|id| ids.contains(id)) {
+                continue;
+            }
+        }
         let (scope, points) = match records(db, cmp) {
             Ok(results) => results,
             Err(reason) => {

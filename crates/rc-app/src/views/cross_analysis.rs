@@ -17,6 +17,62 @@ use ranking::{Group, Row};
 use rc_core::{Db, Id};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Use the full statistics page's comparability rules before combining measurements.
+pub(super) fn progress_versions(
+    ui: &mut Ui,
+    db: &Db,
+    experiments: Option<&BTreeSet<Id>>,
+    selected: &mut String,
+) -> Option<Id> {
+    let (mut groups, _) = ranking::analyze_for(db, experiments);
+    groups.retain(|g| g.rows.len() > 1);
+    let current = groups.iter().position(|g| &g.key == selected).unwrap_or(0);
+    let Some(first) = groups.get(current) else {
+        ui.weak("当前范围还没有口径一致的跨版本比较。");
+        return None;
+    };
+    let mut choice = current;
+    egui::ComboBox::from_id_salt("comparison_scope")
+        .width(ui.available_width())
+        .truncate()
+        .selected_text(&first.label)
+        .show_ui(ui, |ui| {
+            for (i, g) in groups.iter().enumerate() {
+                ui.selectable_value(&mut choice, i, &g.label)
+                    .on_hover_text(&g.detail);
+            }
+        });
+    let g = &mut groups[choice];
+    selected.clone_from(&g.key);
+    ui.small(&g.sample_label).on_hover_text(&g.detail);
+    g.rows.sort_by_key(|r| {
+        db.versions
+            .get(&r.version_id)
+            .map(|v| (&v.baseline_id, v.created_at))
+    });
+    let mut version = None;
+    for row in &g.rows {
+        ui.horizontal(|ui| {
+            let score = value_text(row.mean, &g.unit);
+            if row.rank == Some(1) {
+                ui.colored_label(Palette::from_ui(ui).ok, score)
+                    .on_hover_text("该口径下的最佳值，含并列");
+            } else {
+                ui.label(score);
+            }
+            let title = version_name(db, &row.version_id);
+            if ui
+                .add(egui::Button::new(&title).frame(false).truncate())
+                .on_hover_text(format!("{} · {} 次运行", title, row.run_count))
+                .clicked()
+            {
+                version = Some(row.version_id.clone());
+            }
+        });
+    }
+    version
+}
+
 #[derive(Default)]
 pub(crate) struct Statistics {
     pub(crate) path: bool,

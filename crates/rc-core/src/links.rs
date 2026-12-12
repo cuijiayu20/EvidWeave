@@ -51,6 +51,18 @@ pub enum Role {
     RelatedComponent,
     /// 实验关注的组件，不代表已经执行或验证。
     Investigates,
+    BasedOn,
+    Anticipates,
+    OnSlice,
+    ObservedAt,
+    TriggeredBy,
+    Replicates,
+    Extends,
+    Cites,
+    ComparesWith,
+    ImprovesOn,
+    Introduces,
+    Inspires,
 }
 
 /// `uses` 的附加角色：Run 在实验里是对照组还是实验组（R2）。
@@ -139,7 +151,7 @@ const ANY: &[Kind] = &[
 ];
 
 impl Role {
-    pub const ALL: [Role; 37] = [
+    pub const ALL: [Role; 49] = [
         Role::SourcedFrom,
         Role::Explains,
         Role::Predicts,
@@ -177,6 +189,18 @@ impl Role {
         Role::MotivatedBy,
         Role::RelatedComponent,
         Role::Investigates,
+        Role::BasedOn,
+        Role::Anticipates,
+        Role::OnSlice,
+        Role::ObservedAt,
+        Role::TriggeredBy,
+        Role::Replicates,
+        Role::Extends,
+        Role::Cites,
+        Role::ComparesWith,
+        Role::ImprovesOn,
+        Role::Introduces,
+        Role::Inspires,
     ];
 
     pub fn label(self) -> &'static str {
@@ -212,17 +236,41 @@ impl Role {
             Role::About => "关于",
             Role::Refines => "细化为",
             Role::Similar => "同类",
-            Role::Retests => "复测",
+            Role::Retests => "计划复测",
             Role::CompetesWith => "竞争解释",
             Role::CoexistsWith => "可能共同作用",
             Role::MotivatedBy => "改动动机",
             Role::RelatedComponent => "关联组件",
             Role::Investigates => "研究组件",
+            Role::BasedOn => "方案依据",
+            Role::Anticipates => "预测现象",
+            Role::OnSlice => "适用切片",
+            Role::ObservedAt => "实测位置",
+            Role::TriggeredBy => "实验动机",
+            Role::Replicates => "复现实验",
+            Role::Extends => "延续实验",
+            Role::Cites => "引用文献",
+            Role::ComparesWith => "文献对照",
+            Role::ImprovesOn => "改进自",
+            Role::Introduces => "提出问题",
+            Role::Inspires => "启发方案",
         }
     }
 
     pub fn from_kinds(self) -> &'static [Kind] {
         match self {
+            Role::BasedOn => &[Kind::Solution],
+            Role::Anticipates => &[Kind::Prediction],
+            Role::OnSlice => &[Kind::Prediction, Kind::Observation, Kind::Phenomenon],
+            Role::ObservedAt => &[Kind::Observation],
+            Role::TriggeredBy => &[Kind::Experiment],
+            Role::Replicates => &[Kind::Experiment],
+            Role::Extends => &[Kind::Experiment],
+            Role::Cites => &[Kind::Paper],
+            Role::ComparesWith => &[Kind::Paper],
+            Role::ImprovesOn => &[Kind::Paper],
+            Role::Introduces => &[Kind::Paper],
+            Role::Inspires => &[Kind::Paper],
             Role::SourcedFrom | Role::Refines | Role::Targets => &[Kind::Question],
             Role::Explains | Role::Predicts | Role::CompetesWith | Role::CoexistsWith | Role::Challenges => &[Kind::Hypothesis],
             Role::Addresses => &[Kind::Hypothesis, Kind::Experiment],
@@ -249,6 +297,18 @@ impl Role {
 
     pub fn to_kinds(self) -> &'static [Kind] {
         match self {
+            Role::BasedOn => &[Kind::Hypothesis],
+            Role::Anticipates => &[Kind::Phenomenon],
+            Role::OnSlice => &[Kind::Slice],
+            Role::ObservedAt => &[Kind::Lineage],
+            Role::TriggeredBy => &[Kind::Observation, Kind::Phenomenon, Kind::Decision],
+            Role::Replicates => &[Kind::Experiment],
+            Role::Extends => &[Kind::Experiment],
+            Role::Cites => &[Kind::Paper],
+            Role::ComparesWith => &[Kind::Paper],
+            Role::ImprovesOn => &[Kind::Paper],
+            Role::Introduces => &[Kind::Question],
+            Role::Inspires => &[Kind::Solution],
             Role::SourcedFrom => &[
                 Kind::Gap,
                 Kind::Phenomenon,
@@ -291,7 +351,13 @@ impl Role {
     /// 能出现在哪一层。跨项目与项目→空间共享领域卡的关系均允许存于空间层。
     pub fn allowed_in(self, layer: Layer) -> bool {
         match self {
-            Role::Refines | Role::Similar => layer == Layer::Space,
+            Role::Refines
+            | Role::Similar
+            | Role::Cites
+            | Role::ComparesWith
+            | Role::ImprovesOn
+            | Role::Introduces
+            | Role::Inspires => layer == Layer::Space,
             Role::SourcedFrom
             | Role::ReliesOn
             | Role::Claims
@@ -308,8 +374,17 @@ impl Role {
     pub fn codex_may_create(self) -> bool {
         !matches!(
             self,
-            Role::CompetesWith | Role::CoexistsWith | Role::Exhibits | Role::Answers
-                | Role::About | Role::Refines | Role::Similar | Role::RelatedComponent
+            Role::BasedOn
+                | Role::ObservedAt
+                | Role::TriggeredBy
+                | Role::CompetesWith
+                | Role::CoexistsWith
+                | Role::Exhibits
+                | Role::Answers
+                | Role::About
+                | Role::Refines
+                | Role::Similar
+                | Role::RelatedComponent
         )
     }
 
@@ -341,6 +416,8 @@ pub struct Link {
     pub target_rev: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prediction_state: Option<PredictionState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<crate::evolution::Choice>,
     #[serde(default)]
     pub author: Author,
     #[serde(default)]
@@ -358,6 +435,7 @@ impl Link {
             ablated_lineages: Vec::new(),
             target_rev: None,
             prediction_state: None,
+            choice: None,
             author: Author::Human,
             created_at: crate::now_ms(),
         }
@@ -442,6 +520,11 @@ impl Link {
         if role != Role::ImplementedBy && (self.impl_role.is_some() || !self.ablated_lineages.is_empty()) {
             return Err(LinkError::StrayImplRole(role));
         }
+        if self.choice.as_ref().is_some_and(|c| {
+            role != Role::About || c.action.is_claim() || c.title.trim().is_empty()
+        }) {
+            return Err(LinkError::InvalidChoice);
+        }
         if self.author == Author::Codex && !role.codex_may_create() {
             return Err(LinkError::HumanOnly(role));
         }
@@ -501,6 +584,12 @@ fn check_space_sides(link: &Link, fk: Kind, tk: Kind) -> Result<(), LinkError> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum LinkError {
+    #[error("旧预测连线仅供回看，请新建 prediction 预测卡")]
+    LegacyPrediction,
+    #[error("请为决策对象指定继续、搁置、放弃或重启")]
+    InvalidChoice,
+    #[error("已有不同版本或不同取舍，请保留原记录并另行追加")]
+    ScopeConflict,
     #[error("无法识别的 ID：{0}")]
     UnknownId(Id),
     #[error("`{role:?}` 的 {side} 端不能是 {kind:?}")]
@@ -563,6 +652,11 @@ impl LinkSet {
     /// 加一条。完全重复返回 `Ok(false)`。不检查形状，见 [`LinkSet::insert_checked`]。
     pub fn insert(&mut self, link: Link) -> Result<bool, LinkError> {
         if let Some(old) = self.find(&link.from, link.role, &link.to) {
+            if old.choice != link.choice
+                || (link.role == Role::OnSlice && old.target_rev != link.target_rev)
+            {
+                return Err(LinkError::ScopeConflict);
+            }
             if old.run_role != link.run_role {
                 return Err(LinkError::RunRoleConflict(link.from, link.to));
             }
@@ -582,6 +676,9 @@ impl LinkSet {
     }
 
     pub fn insert_checked(&mut self, link: Link, layer: Layer) -> Result<bool, LinkError> {
+        if link.role == Role::Predicts {
+            return Err(LinkError::LegacyPrediction);
+        }
         link.check_shape(layer)?;
         self.insert(link)
     }

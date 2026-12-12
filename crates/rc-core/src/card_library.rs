@@ -173,7 +173,7 @@ impl CardLibrary {
                 );
             };
         for e in db.experiments.values() {
-            let runs = db.links.runs_of(&e.id).count();
+            let runs = crate::derive::experiment_measurements(db, &e.id).count();
             let detail = plain(&e.result);
             // Search the study design without crowding the result on the card.
             let aliases = g.aliases.entry(e.id.clone()).or_default();
@@ -183,7 +183,9 @@ impl CardLibrary {
                 }
             }
             let status = if runs == 0 {
-                "尚无运行".into()
+                crate::derive::experiment_status(db, &e.id)
+                    .label()
+                    .to_owned()
             } else {
                 format!("{runs} 次运行")
             };
@@ -340,6 +342,7 @@ impl CardLibrary {
         }
 
         g.catalog(db);
+        g.shared_papers(db, space);
         g.index_frameworks(db, space);
         g.index_issues(db);
         // Arrange the reasoning path left to right. Labels describe the actual saved relation.
@@ -365,7 +368,23 @@ impl CardLibrary {
                 Role::Solves => g.connect(b, a, "针对问题"),
                 Role::Explains => g.connect(b, a, "尝试解释"),
                 Role::RefinesPhenomenon => g.connect(b, a, "细化现象"),
-                Role::Retests => g.connect(b, a, "复测现象"),
+                Role::BasedOn | Role::TriggeredBy | Role::Replicates | Role::Extends => {
+                    g.connect(b, a, l.role.label())
+                }
+                Role::About if l.choice.is_some() => {
+                    g.connect(a, b, l.choice.as_ref().unwrap().action.label())
+                }
+                Role::ObservedAt => {
+                    if let Some(version) = db.observations.get(a).and_then(|o| o.version_id(db)) {
+                        g.in_version(a, b, l.role.label(), &version.to_owned());
+                    }
+                }
+                Role::OnSlice => g.connect(
+                    a,
+                    b,
+                    &format!("适用切片 · 第 {} 版", l.target_rev.unwrap_or(1)),
+                ),
+                Role::Retests => g.connect(b, a, "计划复测"),
                 Role::Predicts => {
                     g.connect(a, b, l.prediction_state.map_or("预测现象", |s| s.label()))
                 }
@@ -439,6 +458,9 @@ impl CardLibrary {
             g.connect(&v.hypothesis_id, &v.id, v.verdict.label());
         }
         for c in db.claims.values() {
+            for f in &c.figure_ids {
+                g.connect(f, &c.id, "结论附图");
+            }
             for v in &c.verdict_ids {
                 g.connect(v, &c.id, "引用判定");
             }
@@ -513,6 +535,21 @@ pub struct Pair {
 }
 
 impl Pair {
+    pub fn for_new(db: &Db, id: &str, source: Kind, target: Kind) -> Option<Self> {
+        if target == Kind::Solution
+            && db
+                .hypotheses
+                .get(id)
+                .is_some_and(|h| h.kind == crate::HypothesisKind::Cause)
+        {
+            return Some(Self {
+                relation: Relation::Link(Role::BasedOn),
+                reverse: true,
+            });
+        }
+        Self::between(source, target)
+    }
+
     // The first endpoint is the source card selected by the user. Store in schema order.
     pub fn between(source: Kind, target: Kind) -> Option<Self> {
         use Kind::*;
@@ -521,6 +558,8 @@ impl Pair {
                 (Experiment, Question) | (Hypothesis, Question) => Relation::Link(Role::Addresses),
                 (Question, Gap | Phenomenon | Verdict) => Relation::Link(Role::SourcedFrom),
                 (Hypothesis, Phenomenon) => Relation::Link(Role::Explains),
+                (Prediction, Phenomenon) => Relation::Link(Role::Anticipates),
+                (Experiment, Decision) => Relation::Link(Role::TriggeredBy),
                 (Solution, Question) => Relation::Link(Role::Solves),
                 (Experiment, Hypothesis) => Relation::Link(Role::Tests),
                 (Experiment, Phenomenon) => Relation::Link(Role::Retests),
@@ -546,6 +585,7 @@ impl Pair {
 
     fn label(&self) -> &'static str {
         match self.relation {
+            Relation::Link(Role::BasedOn) => "依据",
             Relation::Link(Role::Solves) => "针对",
             Relation::Link(Role::SourcedFrom) => "来自",
             Relation::Link(Role::Explains) => "尝试解释",
@@ -567,7 +607,19 @@ pub fn can_link(kind: Kind) -> bool {
 }
 
 pub fn candidate(db: &Db, g: &CardLibrary, a: &str, b: &str) -> Option<Pair> {
-    let pair = Pair::between(g.nodes.get(a)?.kind, g.nodes.get(b)?.kind)?;
+    let mut pair = Pair::between(g.nodes.get(a)?.kind, g.nodes.get(b)?.kind)?;
+    let (h, s) = pair.ends(a, b);
+    if db.solutions.contains_key(s)
+        && db
+            .hypotheses
+            .get(h)
+            .is_some_and(|h| h.kind == crate::HypothesisKind::Cause)
+    {
+        pair = Pair {
+            relation: Relation::Link(Role::BasedOn),
+            reverse: !pair.reverse,
+        };
+    }
     let (from, to) = pair.ends(a, b);
     match pair.relation {
         Relation::Link(role) => {

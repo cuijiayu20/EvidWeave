@@ -28,6 +28,8 @@ struct Draft {
     rejected: String,
     evidence: Vec<(Id, EvidenceRole)>,
     subjects: BTreeSet<Id>,
+    figures: BTreeSet<Id>,
+    choices: BTreeMap<Id, (Action, String)>,
     search: String,
 }
 impl Draft {
@@ -56,6 +58,7 @@ impl Draft {
         let created_at = now_ms();
         if claim {
             let c = Claim {
+                figure_ids: self.figures.iter().cloned().collect(),
                 id: id.clone(),
                 seq: db.next_seq(Kind::Claim),
                 statement: self.text.trim().to_owned(),
@@ -68,6 +71,7 @@ impl Draft {
                     .map(|(ev, _)| ev.clone())
                     .collect(),
             };
+            rc_core::evidence::check_figures(db, &c)?;
             changes.push(Change::put(db, c.clone()));
             next.put(c);
         } else {
@@ -90,8 +94,21 @@ impl Draft {
         if !self.subjects.is_empty() {
             let role = if claim { Role::Answers } else { Role::About };
             for subject in &self.subjects {
+                let mut link = Link::new(&id, role, subject);
+                if !claim {
+                    let (action, reason) = self
+                        .choices
+                        .get(subject)
+                        .cloned()
+                        .unwrap_or((self.action, String::new()));
+                    link.choice = Some(rc_core::evolution::Choice {
+                        action,
+                        title: name(db, subject),
+                        reason,
+                    });
+                }
                 next.links
-                    .insert_checked(Link::new(&id, role, subject), db.layer())
+                    .insert_checked(link, db.layer())
                     .map_err(|err| err.to_string())?;
             }
             changes.push(Change::Links {
@@ -193,6 +210,25 @@ impl Draft {
                 })
                 .desired_width(f32::INFINITY),
         );
+        if claim && db.experiments.values().any(|e| !e.figures.is_empty()) {
+            ui.collapsing("引用实验附图", |ui| {
+                for e in db.experiments.values() {
+                    for fig in &e.figures {
+                        let mut checked = self.figures.contains(&fig.id);
+                        if ui
+                            .checkbox(&mut checked, format!("{} · {}", e.title, fig.title))
+                            .changed()
+                        {
+                            if checked {
+                                self.figures.insert(fig.id.clone());
+                            } else {
+                                self.figures.remove(&fig.id);
+                            }
+                        }
+                    }
+                }
+            });
+        }
         let subjects = if claim {
             "回答的问题"
         } else {
@@ -212,7 +248,33 @@ impl Draft {
                                     self.subjects.insert(id.clone());
                                 } else {
                                     self.subjects.remove(id);
+                                    self.choices.remove(id);
                                 }
+                            }
+                            if checked && !claim {
+                                let (action, reason) = self
+                                    .choices
+                                    .entry(id.clone())
+                                    .or_insert((self.action, String::new()));
+                                ui.horizontal(|ui| {
+                                    egui::ComboBox::from_id_salt(("subject-action", id))
+                                        .selected_text(action.label())
+                                        .show_ui(ui, |ui| {
+                                            for a in [
+                                                Action::Continue,
+                                                Action::Pause,
+                                                Action::Abandon,
+                                                Action::Resume,
+                                            ] {
+                                                ui.selectable_value(action, a, a.label());
+                                            }
+                                        });
+                                    ui.add(
+                                        TextEdit::singleline(reason)
+                                            .hint_text("单独说明取舍（可选）")
+                                            .desired_width(ui.available_width()),
+                                    );
+                                });
                             }
                         };
                         db.questions.keys().for_each(&mut subject);
@@ -462,6 +524,19 @@ fn snapshot(ui: &mut Ui, db: &Db, p: &RecordPin, jump: &mut Option<JumpTarget>) 
     if !p.reason.is_empty() {
         ui.label(format!("理由 · {}", p.reason));
     }
+    for f in &p.figures {
+        if let Some(e) = db
+            .experiments
+            .values()
+            .find(|e| e.figures.iter().any(|fig| fig.id == f.id))
+        {
+            if ui.link(format!("原实验附图 · {}", f.title)).clicked() {
+                *jump = Some(JumpTarget::Experiment(e.id.clone()));
+            }
+        } else {
+            ui.small(&f.title);
+        }
+    }
     if !p.rejected.is_empty() {
         ui.label(format!("舍弃 · {}", p.rejected.join("、")));
     }
@@ -470,7 +545,20 @@ fn snapshot(ui: &mut Ui, db: &Db, p: &RecordPin, jump: &mut Option<JumpTarget>) 
             link(ui, db, &p.id, "打开原结论", jump);
         }
         for id in &p.subjects {
-            link(ui, db, id, &name(db, id), jump);
+            if let Some(c) = p.choices.get(id) {
+                link(
+                    ui,
+                    db,
+                    id,
+                    &format!("{} · {}", c.action.label(), c.title),
+                    jump,
+                );
+                if !c.reason.is_empty() {
+                    ui.weak(&c.reason);
+                }
+            } else {
+                link(ui, db, id, &name(db, id), jump);
+            }
         }
     });
     if !p.evidence.is_empty() {

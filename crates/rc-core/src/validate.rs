@@ -575,10 +575,20 @@ impl Checker<'_> {
                 if !cmp.eval_ids().all(|id| v.evidence.contains(id)) {
                     self.err(&v.id, format!("判定引用比较 {e} 时需同时引用其两侧的原始评测"));
                 }
+            } else if let Some(o) = db.observations.get(e) {
+                if !o.experiment_ids.contains(&v.experiment_id) {
+                    self.err(&v.id, "观察未关联本实验，请先核对来源");
+                }
+                if crate::evidence::circular(db, e, &v.id) {
+                    self.err(&v.id, "观察和判定不能循环引用");
+                }
+                if !o.borrowed_evidence(db, &v.experiment_id).is_empty() {
+                    self.err(&v.id, "观察借用了其他实验的测量，请核对实验范围后再引用");
+                }
             } else if !figures.contains(e.as_str()) {
                 self.err(
                     &v.id,
-                    format!("证据 {e} 既不是 Run/eval_id 也不是本实验的图"),
+                    format!("证据 {e} 未对应本实验的运行、评测、比较、观察或图表"),
                 );
             }
         }
@@ -587,6 +597,9 @@ impl Checker<'_> {
     fn claims(&mut self) {
         let db = self.db;
         for c in db.claims.values() {
+            if let Err(msg) = crate::evidence::check_figures(db, c) {
+                self.err(&c.id, msg);
+            }
             if c.verdict_ids.is_empty() {
                 self.err(&c.id, "结论至少要引用一条判定");
             }
@@ -646,6 +659,9 @@ impl Checker<'_> {
                 self.err(&at, e.to_string());
                 continue;
             }
+            if let Err(e) = crate::research::check_link(db, l) {
+                self.err(&at, e);
+            }
             for end in [&l.from, &l.to] {
                 if !is_qualified(end) && !db.contains(end) {
                     self.err(&at, format!("端点 {end} 不存在"));
@@ -694,6 +710,7 @@ mod tests {
             created_at: 0,
         });
         db.put(Claim {
+            figure_ids: vec![],
             id: "clm_1".into(),
             seq: 1,
             statement: "s".into(),

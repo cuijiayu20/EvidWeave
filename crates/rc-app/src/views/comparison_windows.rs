@@ -223,6 +223,7 @@ fn placement(bounds: Rect, slot: usize) -> Rect {
 pub(super) fn comparison_detail(ui: &mut Ui, db: &Db, c: &Comparison, experiments: &[Id]) {
     let p = Palette::from_ui(ui);
     let result = c.analyze(db);
+    super::data_scope::spread(ui, c, &result);
     let colors = series_colors(ui);
     let scale = Scale::new(
         &c.unit,

@@ -10,6 +10,7 @@ pub enum Edit {
     Model,
     Version(Id),
     Experiment(Option<Id>),
+    FollowUp(Vec<(rc_core::Role, Id)>),
     Record(Id),
     Map(Id),
     Relations(Id),
@@ -112,7 +113,17 @@ impl Actions {
 
 impl ProjectTree {
     pub(crate) fn start_edit(&mut self, action: Edit) {
-        self.editor = Some(Editor { action, record:None, create: Default::default(), relations: Default::default(), error: None });
+        let create = match &action {
+            Edit::FollowUp(sources) => tree_create::Form::from_sources(sources),
+            _ => Default::default(),
+        };
+        self.editor = Some(Editor {
+            action,
+            record: None,
+            create,
+            relations: Default::default(),
+            error: None,
+        });
     }
 
     pub(crate) fn show_editor(&mut self, ctx: &egui::Context, db: &mut Db, store: &Store, history: &mut History) {
@@ -128,7 +139,7 @@ impl ProjectTree {
             let title = match &dialog.action {
                 Edit::Model => "新建模型",
                 Edit::Version(_) => "新建改进版",
-                Edit::Experiment(_) => "新建实验",
+                Edit::Experiment(_) | Edit::FollowUp(_) => "新建实验",
                 Edit::Record(_) => "编辑实验记录",
                 Edit::Map(_) => "新建方法流程",
                 Edit::Relations(_) => "修改关系",
@@ -157,6 +168,7 @@ impl ProjectTree {
                     Edit::Model => Create::Model,
                     Edit::Version(id) => Create::Version(id.clone()),
                     Edit::Experiment(id) => Create::Experiment(id.clone()),
+                    Edit::FollowUp(_) => Create::Experiment(None),
                     Edit::Map(id) => Create::Map(id.clone()),
                 };
                 pending = tree_create::edit(ui, db, &kind, &mut dialog.create);
@@ -203,7 +215,7 @@ impl ProjectTree {
             self.expanded.clear();
             if let Some(id) = owner { self.show_model(&id); }
             match action {
-                Edit::Experiment(None) => self.show_experiments(),
+                Edit::Experiment(None) | Edit::FollowUp(_) => self.show_experiments(),
                 Edit::Map(id) | Edit::Experiment(Some(id)) => {
                     if let Some(parent) = db.versions.get(&id).and_then(|v| v.baseline_id.as_deref()) {
                         if self.model.as_deref().is_some_and(|bid| bid != parent) || self.current_view(db) != View::Versions {

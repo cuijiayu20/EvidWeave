@@ -122,6 +122,8 @@ pub struct Prediction {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RunContext {
+    #[serde(default, skip_serializing_if = "crate::research::Conditions::is_empty")]
+    pub conditions: crate::research::Conditions,
     pub id: Id,
     pub run_id: Id,
     pub training: String,
@@ -136,7 +138,8 @@ impl RunContext {
         if !db.runs.contains_key(&self.run_id) {
             return Err("请选择运行".into());
         }
-        if [
+        self.conditions.check(db,self)?;
+        if self.conditions.is_empty() && [
             &self.training,
             &self.inference,
             &self.preprocessing,
@@ -164,6 +167,15 @@ impl Prediction {
 }
 impl Observation {
     pub fn validate(&self, db: &Db) -> Result<(), String> {
+        if db
+            .links
+            .targets(&self.id, Role::ObservedAt)
+            .next()
+            .is_some()
+            && self.version_id(db) != db.observations.get(&self.id).and_then(|o| o.version_id(db))
+        {
+            return Err("这条观察已经定位到具体组件，跨版本结果请另记为联合观察".into());
+        }
         if self.text.trim().is_empty() {
             return Err("请写下观察到的内容".into());
         }
@@ -186,6 +198,9 @@ impl Observation {
             }
         }
         for e in &self.evidence {
+            if db.verdicts.contains_key(e) && circular(db, e, &self.id) {
+                return Err("这条判定已引用当前观察，不能循环作为依据".into());
+            }
             if !(db.comparisons.contains_key(e)
                 || db.anomalies.contains_key(e)
                 || db.runs.contains_key(e)
@@ -257,9 +272,24 @@ impl Observation {
     /// A per-version cell must have a unique direct version. Comparison-only
     /// observations and joint observations belong in the sources list instead.
     pub fn version_id<'a>(&self, db: &'a Db) -> Option<&'a str> {
-        let runs = self.direct_runs(db);
-        let v = runs.first()?.version_id.as_str();
-        runs.iter().all(|r| r.version_id == v).then_some(v)
+        let mut versions = self.evidence.iter().filter_map(|e| {
+            crate::derive::evidence_to_run(db, e)
+                .map(|r| &r.version_id)
+                .or_else(|| db.anomalies.get(e).and_then(|a| a.issue_version(db)))
+        });
+        let v = versions.next()?;
+        if !versions.all(|id| id == v) {
+            return None;
+        }
+        for cmp in self.evidence.iter().filter_map(|id| db.comparisons.get(id)) {
+            if cmp
+                .eval_ids()
+                .any(|id| db.find_eval(id).is_none_or(|(r, _)| &r.version_id != v))
+            {
+                return None;
+            }
+        }
+        Some(v.as_str())
     }
     pub fn summary(&self) -> String {
         let label = self.coverage.label();
@@ -310,6 +340,9 @@ pub fn references(db: &Db, id: &str) -> Vec<Id> {
     if let Some(r) = db.runs.get(id) {
         ids.extend(r.evals.iter().map(|e| e.eval_id.as_str()))
     }
+    if let Some(e) = db.experiments.get(id) {
+        ids.extend(e.figures.iter().map(|f| f.id.as_str()));
+    }
     let mut out = BTreeSet::new();
     for k in ids {
         out.extend(
@@ -339,22 +372,85 @@ pub fn references(db: &Db, id: &str) -> Vec<Id> {
         out.extend(
             db.run_contexts
                 .values()
-                .filter(|p| p.run_id == k)
+                .filter(|p| {
+                    p.run_id == k
+                        || p.conditions.datasets.iter().any(|d| d.dataset_id == k)
+                        || p.conditions
+                            .reports
+                            .iter()
+                            .any(|r| r.eval_id == k || r.baseline_id == k)
+                })
                 .map(|p| p.id.clone()),
         );
         out.extend(
             db.verdicts
                 .values()
-                .filter(|v| v.experiment_id == k || v.evidence.iter().any(|e| e == k))
+                .filter(|v| {
+                    v.experiment_id == k
+                        || v.hypothesis_id == k
+                        || v.evidence.iter().any(|e| e == k)
+                })
                 .map(|p| p.id.clone()),
         );
         out.extend(
             db.claims
                 .values()
-                .filter(|v| v.verdict_ids.iter().any(|e| e == k))
+                .filter(|v| v.verdict_ids.iter().chain(&v.figure_ids).any(|e| e == k))
                 .map(|p| p.id.clone()),
         );
     }
+    // Inbound references only: do not block deletion merely because a record has parents.
+    // A run owns its evaluations, and an experiment owns the IDs of its figures.
+    for r in db.runs.values() {
+        if r.version_id == id
+            || r.parent_run_id.as_deref() == Some(id)
+            || r.evals
+                .iter()
+                .any(|e| e.slice_id == id || e.dataset_id == id)
+        {
+            out.insert(r.id.clone());
+        }
+    }
+    out.extend(
+        db.questions
+            .values()
+            .filter(|q| q.parent_id.as_deref() == Some(id))
+            .map(|q| q.id.clone()),
+    );
+    out.extend(
+        db.slices
+            .values()
+            .filter(|s| s.dataset_id == id)
+            .map(|s| s.id.clone()),
+    );
+    out.extend(
+        db.versions
+            .values()
+            .filter(|v| {
+                v.parent_id.as_deref() == Some(id)
+                    || v.baseline_id.as_deref() == Some(id)
+                    || v.snapshot_id.as_deref() == Some(id)
+                    || v.borrows_from.iter().any(|b| {
+                        b.version_id == id
+                            || b.baseline_id == id
+                            || b.lineage_ids.iter().any(|i| i == id)
+                    })
+            })
+            .map(|v| v.id.clone()),
+    );
+    out.extend(
+        db.anomalies
+            .values()
+            .filter(|a| {
+                a.run_id == id
+                    || a.issue
+                        .as_ref()
+                        .is_some_and(|i| i.experiment_id == id || i.version_id == id)
+                    || a.observed_lineage_id.as_deref() == Some(id)
+                    || a.slice_id.as_deref() == Some(id)
+            })
+            .map(|a| a.id.clone()),
+    );
     out.remove(id);
     out.into_iter().collect()
 }
@@ -369,6 +465,73 @@ pub fn experiment_observations<'a>(db: &'a Db, experiment_id: &str) -> Vec<&'a O
 pub fn planned_retests<'a>(db: &'a Db, phenomenon_id: &'a str) -> impl Iterator<Item = &'a Id> {
     db.links.sources(phenomenon_id, Role::Retests)
 }
+/// Only evidence edges are followed. Topic links, shared experiments and hypotheses
+/// cannot by themselves create a circular argument.
+pub fn circular(db: &Db, start: &str, destination: &str) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![start];
+    while let Some(id) = pending.pop() {
+        if id == destination {
+            return true;
+        }
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Some(ev) = db
+            .verdicts
+            .get(id)
+            .map(|v| &v.evidence)
+            .or_else(|| db.observations.get(id).map(|o| &o.evidence))
+        {
+            pending.extend(ev.iter().map(String::as_str));
+        }
+    }
+    false
+}
+
+/// Expanding a comparison is a convenience at entry time. Validation still requires
+/// both sides, including on import. Observations remain separately attributable.
+pub fn include_evidence(db: &Db, selected: &mut Vec<Id>, id: &str) {
+    if !selected.iter().any(|e| e == id) {
+        selected.push(id.into());
+    }
+    if let Some(c) = db.comparisons.get(id) {
+        for e in c.eval_ids() {
+            if !selected.contains(e) {
+                selected.push(e.clone())
+            }
+        }
+    }
+}
+
+pub fn check_figures(db: &Db, c: &crate::Claim) -> Result<(), String> {
+    for id in &c.figure_ids {
+        if db
+            .experiments
+            .values()
+            .flat_map(|e| &e.figures)
+            .filter(|f| f.id == *id)
+            .count()
+            != 1
+        {
+            return Err("结论引用的图表不存在或来源不唯一".into());
+        }
+    }
+    Ok(())
+}
+
+pub fn check_legacy_predictions(db: &Db, h: &crate::Hypothesis) -> Result<(), String> {
+    if db
+        .hypotheses
+        .get(&h.id)
+        .map_or(&[][..], |old| old.predictions.as_slice())
+        != h.predictions.as_slice()
+    {
+        return Err("原有预测文字保留只读，新预测请单独保存为 prediction 卡片".into());
+    }
+    Ok(())
+}
+
 pub fn check_id(id: &str, kind: Kind) -> Result<(), String> {
     if Kind::of_id(id) != Some(kind)
         || id.contains(['/', '\\'])
@@ -400,6 +563,34 @@ pub(crate) fn seed_demo(db: &mut Db, t: i64) {
             ..Default::default()
         };
         db.put(p);
+    }
+    // New spaces expose a single writable form. Older spaces are never rewritten.
+    for (hyp, key) in [
+        ("h_cause_boundary", "boundary"),
+        ("h_cause_budget", "budget"),
+        ("h_cause_prompt", "prompt"),
+        ("h_sol_1", "solution"),
+    ] {
+        let h = db.hypotheses.get_mut(hyp).unwrap();
+        let proposed = h.created_at;
+        let old = std::mem::take(&mut h.predictions);
+        for (i, expected) in old.into_iter().enumerate() {
+            if db
+                .predictions
+                .values()
+                .any(|p| p.hypothesis_id == hyp && p.expected == expected)
+            {
+                continue;
+            }
+            db.put(Prediction {
+                id: format!("pred_{key}_{i}"),
+                hypothesis_id: hyp.into(),
+                expected,
+                created_at: proposed,
+                proposed_at: Some(proposed),
+                ..Default::default()
+            });
+        }
     }
     for (i, (key, title, a, b)) in [
         (
@@ -573,6 +764,9 @@ mod tests {
         assert_eq!(o.summary(), "无适用样本");
         o.count = Some(1);
         assert!(o.validate(&db).is_err());
+        let mut joint = o.clone();
+        joint.evidence.push("cmp_budget".into());
+        assert_eq!(joint.version_id(&db), None);
         o.evidence.push("eval_a1_v1".into());
         assert_eq!(o.version_id(&db), None);
         assert_eq!(db.observations["obs_budget"].version_id(&db), None);
@@ -624,7 +818,14 @@ mod tests {
         let planned = derive::version_research_chain(&db, "mv_b0");
         assert!(!planned.experiments.is_empty());
         assert!(planned.verdicts.is_empty() && planned.claims.is_empty());
-        assert!(planned.hypotheses.iter().all(|h| h.3 == "未检验"));
+        assert!(planned
+            .hypotheses
+            .iter()
+            .any(|h| h.0 == "h_cause_boundary" && h.3 == "已计划"));
+        assert!(planned
+            .hypotheses
+            .iter()
+            .all(|h| matches!(h.3, "已计划" | "未检验")));
         let actual = derive::version_research_chain(&db, "mv_a1");
         assert_eq!(actual.claims.len(), 1);
         assert!(actual

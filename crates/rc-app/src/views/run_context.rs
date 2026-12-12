@@ -250,10 +250,16 @@ impl ContextState {
                             );
                         });
                     }
+                    super::data_scope::edit(ui, db, run, draft);
+                    if let Err(message) = draft.validate(db) {
+                        ui.weak(message);
+                    }
                     let mut cancel = false;
                     ui.horizontal_wrapped(|ui| {
-                        let changed = latest_context(db, &run.id)
-                            .is_none_or(|old| context_fields(old) != context_fields(draft));
+                        let changed = latest_context(db, &run.id).is_none_or(|old| {
+                            context_fields(old) != context_fields(draft)
+                                || old.conditions != draft.conditions
+                        });
                         if ui
                             .add_enabled(
                                 changed && draft.validate(db).is_ok(),
@@ -277,6 +283,7 @@ impl ContextState {
                     .collect();
                 contexts.sort_by_key(|c| (c.created_at, &c.id));
                 if let Some(active) = contexts.pop() {
+                    super::data_scope::show(ui, db, &active.conditions);
                     ui.collapsing("查看训练与推理参数", |ui| show_context(ui, active));
                     if !contexts.is_empty() {
                         ui.collapsing(
@@ -284,6 +291,7 @@ impl ContextState {
                             |ui| {
                                 for c in contexts.into_iter().rev() {
                                     show_context(ui, c);
+                                    super::data_scope::show(ui, db, &c.conditions);
                                 }
                             },
                         );
@@ -447,7 +455,14 @@ fn searchable(db: &Db, run: &Run, term: &str) -> bool {
             .run_contexts
             .values()
             .filter(|c| c.run_id == run.id)
-            .any(|c| context_fields(c).iter().any(|(_, v)| has(v)))
+            .any(|c| {
+                context_fields(c).iter().any(|(_, v)| has(v))
+                    || has(&c.conditions.repeats)
+                    || c.conditions
+                        .datasets
+                        .iter()
+                        .any(|d| has(&d.split) || has(&dataset_name(db, &d.dataset_id, &d.version)))
+            })
         || run.evals.iter().any(|e| {
             has(&e.eval_id)
                 || has(&e.metric)

@@ -29,13 +29,13 @@ pub const AI_GUIDE: &str = r#"# 研脉 EvidWeave CLI (`rc-cli`) — 项目操作
       kind: card|baseline|version|snapshot|lineage|method_map|phenomenon|hypothesis|
             question|solution|experiment|run|verdict|claim|decision|criterion|slice|
             dataset|paper|anomaly|trace|material|link|observation|prediction|comparison|revision|run_context
-  rc-cli get <项目或空间目录> <entity_id 或 eval_id> [--json]
+  rc-cli get <项目或空间目录> <entity_id 或 eval_id> [--space 空间目录] [--json]
   rc-cli search <项目或空间目录> <关键词> [--json]
 
 ## 2. 实体读写与关联
   rc-cli put <项目或空间目录> <kind> '<json>'|@file.json [--json]
   rc-cli delete <项目或空间目录> <kind> <entity_id> [--json]
-  rc-cli link <项目或空间目录> <from_id> <role> <to_id> [--run-role control|treatment|reference] [--impl-role full|ablation] [--json]
+  rc-cli link <项目或空间目录> <from_id> <role> <to_id> [--run-role control|treatment|reference] [--impl-role full|ablation] [--author human|ai] [--json]
   rc-cli unlink <项目或空间目录> <from_id> <role> <to_id> [--json]
 
 ## 3. 常用快捷建模命令（自动填时间/指纹/关联）
@@ -76,11 +76,18 @@ pub const AI_GUIDE: &str = r#"# 研脉 EvidWeave CLI (`rc-cli`) — 项目操作
   observation 可追加 experiment_ids、prediction_ids、evidence 数组，count / total / unit 记录发生比例。
   prediction_matches 可按已关联的预测 ID 分别记录 consistent、contrary 或 inconclusive，未判断就留空。
   关联用途 discovery、unexpected、support、counterexample、boundary、retest 在 findings 内逐项标明。
-  用 link 建立 addresses（实验回应问题）、retests（实验复测现象）、competes_with（竞争解释）、coexists_with（可能共同作用）、motivated_by（版本改动动机）。
+  用 link 建立 addresses（实验回应问题）、retests（计划复测现象）、competes_with（竞争解释）、coexists_with（可能共同作用）、motivated_by（版本改动动机）。
   项目内可用 link <项目> exp_1 investigates lin_1 标记实验研究的组件，不代表该实验已有实测。
   研究者可用 link <项目> lin_1 related_component lin_2 标注双向关联。只需保存一次，可从任一端解除。
   get 组件返回 related_component_ids 和 investigating_experiment_ids，get 实验返回 investigated_component_ids。
-  引用已保存的比较作判定时，请同时传入比较 ID 和全部原始评测 ID。修订历史用 list / get revision 回看。
+  get 的 related_ids 为直接邻居，references 为字段反查。外部项目用 --space 指定已登记的空间。
+  只用 prediction 保存新预测。原有 predicts 及假设里的预测原文保留只读。retests 表示计划，实际复测来自观察。
+  项目内使用 based_on、anticipates、triggered_by、replicates、extends、observed_at 记录已确认的联系。
+  on_slice 可用 --slice-version N 绑定历史规则。决策 about 可带 --action continue|pause|abandon|resume 和 --reason 理由。
+  空间中的论文可用 cites、compares_with、improves_on、introduces、inspires。跨项目端点用项目编号限定。
+  AI 建立有依据的联系使用 --author ai，不能替研究者确认解释或取舍。修订历史用 list / get revision 回看。
+  add-verdict 引用比较时自动保留两侧评测，直接写入判定需显式包含两侧。引用观察需检查所属实验和证据循环。
+  run_context.conditions 支持 datasets、repeats、reports。只有同一编号体系下的两份样本清单才能核对标识交集。
 "#;
 
 pub fn has_flag(args: &[String], flag: &str) -> bool {
@@ -504,12 +511,60 @@ fn find_entity_json(db: &Db, id: &str) -> Option<(Kind, Value)> {
     None
 }
 
-pub fn cmd_get(root: &Path, source_root: &Path, id: &str, as_json: bool) -> Result<bool, String> {
+fn registered_space(root: &Path, db: &Db, explicit: Option<&Path>) -> Result<Option<Db>, String> {
+    if db.project.is_none() {
+        return Ok(None);
+    }
+    let project_path = root.canonicalize().map_err(|e| e.to_string())?;
+    let owner = explicit.or_else(|| {
+        project_path
+            .ancestors()
+            .skip(1)
+            .find(|p| Store::new(p).layer() == Some(Layer::Space))
+    });
+    let mut shared = None;
+    if let Some(owner) = owner {
+        let (space, _) = Store::new(owner).load().map_err(|e| e.to_string())?;
+        let registered = space.space.as_ref().is_some_and(|s| {
+            s.projects.iter().any(|p| {
+                db.project.as_ref().is_some_and(|proj| proj.id == p.id)
+                    && owner.join(&p.path).canonicalize().ok().as_ref() == Some(&project_path)
+            })
+        });
+        if registered {
+            shared = Some(space);
+        } else if explicit.is_some() {
+            return Err("这个空间没有登记当前项目".into());
+        }
+    }
+    Ok(shared)
+}
+
+pub fn cmd_get(
+    root: &Path,
+    source_root: &Path,
+    id: &str,
+    explicit: Option<&Path>,
+    as_json: bool,
+) -> Result<bool, String> {
     let (db, _) = Store::new(root).load().map_err(|e| e.to_string())?;
+    let shared = registered_space(root, &db, explicit)?;
+    let graph = rc_core::card_library::CardLibrary::build_in(&db, shared.as_ref().unwrap_or(&db));
+    let mut related = graph.neighbours.get(id).cloned().unwrap_or_default();
+    if db.space.is_some() {
+        for link in db.links.iter() {
+            if link.from.strip_prefix("space/").unwrap_or(&link.from) == id {
+                related.insert(link.to.clone());
+            }
+            if link.to.strip_prefix("space/").unwrap_or(&link.to) == id {
+                related.insert(link.from.clone());
+            }
+        }
+    }
     if let Some((run, eval)) = db.find_eval(id) {
         print_val(
             &json!({
-                "kind": "evaluation", "entity": eval, "run_id": run.id,
+                "kind": "evaluation", "entity": eval, "run_id": run.id, "related_ids":related,
                 "version_id": run.version_id, "references": rc_core::evidence::references(&db, id),
             }),
             as_json,
@@ -525,6 +580,7 @@ pub fn cmd_get(root: &Path, source_root: &Path, id: &str, as_json: bool) -> Resu
         "outgoing_links": outgoing,
         "incoming_links": incoming,
     });
+    payload["related_ids"] = json!(related);
     payload["references"] = json!(rc_core::evidence::references(&db, id));
     if matches!(
         kind,
@@ -831,6 +887,10 @@ pub fn cmd_put(
             ent.id
         }};
     }
+    if kind == Kind::Hypothesis {
+        let h: Hypothesis = serde_json::from_value(val.clone()).map_err(|e| e.to_string())?;
+        rc_core::evidence::check_legacy_predictions(&db, &h)?;
+    }
     if kind == Kind::Observation {
         let row: Observation = serde_json::from_value(val.clone()).map_err(|e| e.to_string())?;
         if db.project.is_none() {
@@ -967,7 +1027,13 @@ pub fn cmd_put(
     Ok(true)
 }
 
-pub fn cmd_delete(root: &Path, kind_str: &str, id: &str, as_json: bool) -> Result<bool, String> {
+pub fn cmd_delete(
+    root: &Path,
+    kind_str: &str,
+    id: &str,
+    explicit: Option<&Path>,
+    as_json: bool,
+) -> Result<bool, String> {
     let store = Store::new(root);
     let (mut db, _) = store.load().map_err(|e| e.to_string())?;
     let kind = parse_kind(kind_str)?;
@@ -978,6 +1044,23 @@ pub fn cmd_delete(root: &Path, kind_str: &str, id: &str, as_json: bool) -> Resul
     let refs = rc_core::evidence::references(&db, id);
     if !refs.is_empty() {
         return Err(format!("该记录仍被引用，请先检查 {}", refs.join("、")));
+    }
+    if db
+        .links
+        .iter()
+        .any(|l| (l.to == id || l.from == id) && (l.choice.is_some() || l.role == Role::Predicts))
+    {
+        return Err("原记录包含历史预测或决策取舍，请保留原卡并追加修订".into());
+    }
+    if let (Some(project), Some(owner)) = (&db.project, registered_space(root, &db, explicit)?) {
+        let target = format!("{}/{}", project.id, id);
+        if owner
+            .links
+            .iter()
+            .any(|l| l.to == target || l.from == target)
+        {
+            return Err("这张卡片仍有关联的空间记录，请先核对空间中的引用".into());
+        }
     }
     if matches!(kind, Kind::Baseline | Kind::Version | Kind::Solution | Kind::Paper) {
         protect_map_parents(&mut db, |db| match kind {
@@ -1011,7 +1094,40 @@ pub fn cmd_link(
     let store = Store::new(root);
     let (mut db, _) = store.load().map_err(|e| e.to_string())?;
     let role = parse_role(role_str)?;
-    let mut link = Link::new(from, role, to).by(Author::Human);
+    let author = match opt_val(extra, "--author").as_deref() {
+        None | Some("human") => Author::Human,
+        Some("ai" | "codex") => Author::Codex,
+        _ => return Err("请标明来源 human 或 ai".into()),
+    };
+    let mut link = Link::new(from, role, to).by(author);
+    if role == Role::OnSlice {
+        link.target_rev = opt_val(extra, "--slice-version")
+            .map(|s| s.parse::<u32>().map_err(|_| "切片版本应为正整数"))
+            .transpose()?
+            .or_else(|| db.slices.get(to).map(|s| s.version));
+    }
+    if let Some(action) = opt_val(extra, "--action") {
+        use rc_core::evolution::{Choice, RevisionAction as A};
+        let action = match action.as_str() {
+            "continue" => A::Continue,
+            "pause" => A::Pause,
+            "abandon" => A::Abandon,
+            "resume" => A::Resume,
+            _ => return Err("取舍请用 continue、pause、abandon 或 resume".into()),
+        };
+        let title = rc_core::card_library::CardLibrary::build(&db)
+            .nodes
+            .get(to)
+            .ok_or("请先选择已有决策对象")?
+            .title
+            .clone();
+        link.choice = Some(Choice {
+            title,
+            action,
+            reason: opt_val(extra, "--reason").unwrap_or_default(),
+        });
+    }
+    rc_core::research::check_link(&db, &link)?;
     if let Some(rr) = opt_val(extra, "--run-role") {
         link.run_role = Some(match rr.as_str() {
             "control" => RunRole::Control,
@@ -1051,6 +1167,14 @@ pub fn cmd_unlink(
     let store = Store::new(root);
     let (mut db, _) = store.load().map_err(|e| e.to_string())?;
     let role = parse_role(role_str)?;
+    if role == Role::Predicts
+        || db
+            .links
+            .find(from, role, to)
+            .is_some_and(|l| l.choice.is_some())
+    {
+        return Err("历史预言和决策取舍只读，请追加新的记录".into());
+    }
     if role == Role::Uses && db.links.find(from, role, to).is_some() {
         let cites_run = |id: &str| {
             id == to || db.find_eval(id).is_some_and(|(run, _)| run.id == to)
@@ -1645,38 +1769,22 @@ pub fn cmd_add_verdict(
         "indistinct" => VerdictKind::Indistinct,
         _ => return Err("verdict 需要 supports|weakens|indistinct".into()),
     };
-    let evidence: Vec<Id> = evidence_csv
+    let mut evidence = Vec::new();
+    for id in evidence_csv
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect();
+    {
+        rc_core::evidence::include_evidence(&db, &mut evidence, id);
+    }
     if evidence.is_empty() {
-        return Err("至少需要一条证据 ID（eval_id 或 run_id）".into());
+        return Err("请选择评测、运行、比较、观察或图表".into());
+    }
+    if opt_val(extra, "--author").is_some_and(|a| a != "human") {
+        return Err("假设判定请由研究者确认。".into());
     }
     let explicit = opt_val(extra, "--space").map(std::path::PathBuf::from);
-    let project_path = root.canonicalize().map_err(|e| e.to_string())?;
-    let owner = explicit.as_deref().or_else(|| {
-        project_path
-            .ancestors()
-            .skip(1)
-            .find(|p| Store::new(p).layer() == Some(Layer::Space))
-    });
-    let mut shared = None;
-    if let Some(owner) = owner {
-        let (space, _) = Store::new(owner).load().map_err(|e| e.to_string())?;
-        let registered = space.space.as_ref().is_some_and(|s| {
-            s.projects.iter().any(|p| {
-                db.project.as_ref().is_some_and(|proj| proj.id == p.id)
-                    && owner.join(&p.path).canonicalize().ok().as_ref() == Some(&project_path)
-            })
-        });
-        if registered {
-            shared = Some(space);
-        } else if explicit.is_some() {
-            return Err("这个空间没有登记当前项目".into());
-        }
-    }
+    let shared = registered_space(root, &db, explicit.as_deref())?;
     let pins = rc_core::evidence::challenged_cards(&db, shared.as_ref(), hyp_id);
     let vid = new_id(Kind::Verdict);
     let vd = Verdict {
@@ -1714,6 +1822,7 @@ pub fn cmd_add_claim(
         .collect();
     let cid = new_id(Kind::Claim);
     let claim = Claim {
+        figure_ids: vec![],
         id: cid.clone(),
         seq: db.next_seq(Kind::Claim),
         statement: statement.to_owned(),
@@ -1742,6 +1851,7 @@ fn check_verdict(db: &Db, v: &Verdict) -> Result<(), String> {
     Ok(())
 }
 fn check_claim(db: &Db, c: &Claim) -> Result<(), String> {
+    rc_core::evidence::check_figures(db, c)?;
     if c.statement.trim().is_empty()
         || c.verdict_ids.is_empty()
         || c.verdict_ids.iter().any(|v| !db.verdicts.contains_key(v))

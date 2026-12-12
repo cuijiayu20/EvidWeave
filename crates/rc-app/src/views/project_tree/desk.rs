@@ -13,7 +13,7 @@ impl Filter {
             Self::All => "全部实验",
             Self::Compared => "已有比较",
             Self::Measured => "已有评测",
-            Self::NoRuns => "暂无运行",
+            Self::NoRuns => "暂无实测运行",
             Self::NeedsComparison => "已有评测，未比较",
         }
     }
@@ -33,7 +33,7 @@ impl Counts {
     fn for_row(db:&Db, row:&Branch) -> Self {
         let mut c = Self { comparisons:row.result_titles.len(), ..Default::default() };
         if let Some(id) = &row.experiment {
-            for r in db.links.runs_of(id).filter_map(|(rid,_)| db.runs.get(rid)) {
+            for r in rc_core::derive::experiment_measurements(db,id) {
                 c.runs+=1;
                 c.evals+=r.evals.len();
             }

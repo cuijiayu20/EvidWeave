@@ -928,7 +928,11 @@ fn put_entity_json(db: &mut Db, kind: Kind, value: Value) -> Result<(), StoreErr
         Kind::Run => apply_one!(Run),
         Kind::Experiment => apply_one!(Experiment),
         Kind::Question => apply_one!(Question),
-        Kind::Hypothesis => apply_one!(Hypothesis),
+        Kind::Hypothesis => {
+            let h: Hypothesis = serde_json::from_value(value)?;
+            crate::evidence::check_legacy_predictions(db, &h).map_err(invalid)?;
+            db.put(h);
+        }
         Kind::Anomaly => apply_one!(Anomaly),
         Kind::Phenomenon => apply_one!(Phenomenon),
         Kind::Solution => apply_one!(Solution),
@@ -1136,6 +1140,7 @@ fn apply_in_memory(
                     continue;
                 }
                 let checked = link.clone().by(Author::Codex);
+                crate::research::check_link(db, &checked).map_err(invalid)?;
                 if let Some(old) = db.links.find(&checked.from, checked.role, &checked.to) {
                     if (
                         old.run_role,

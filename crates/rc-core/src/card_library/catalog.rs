@@ -45,7 +45,14 @@ fn run_name(db: &Db, r: &crate::Run) -> String {
         .and_then(|s| s.as_str())
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(|| format!("{} · 种子 {}", version_name(db, &r.version_id), r.seed))
+        .unwrap_or_else(|| {
+            let version = version_name(db, &r.version_id);
+            if r.params.get("seed_recorded").and_then(|v| v.as_bool()) == Some(false) {
+                format!("{version} · 种子未记录")
+            } else {
+                format!("{version} · 种子 {}", r.seed)
+            }
+        })
 }
 
 impl CardLibrary {
@@ -71,7 +78,7 @@ impl CardLibrary {
             order: 0,
         });
     }
-    fn in_version(&mut self, a: &Id, b: &Id, label: &str, version: &Id) {
+    pub(super) fn in_version(&mut self, a: &Id, b: &Id, label: &str, version: &Id) {
         self.connect(a, b, label);
         if self.edges.contains_key(&(a.clone(), b.clone())) {
             self.versions
@@ -109,6 +116,30 @@ impl CardLibrary {
         }
     }
 
+    pub(super) fn shared_papers(&mut self, db: &Db, space: &Db) {
+        let Some(project) = &db.project else { return };
+        for p in space.papers.values() {
+            self.add(&p.id, Kind::Paper, "论文", &p.title, &p.idea, &p.authors);
+        }
+        let prefix = format!("{}/", project.id);
+        let local = |id: &str| {
+            id.strip_prefix(&prefix)
+                .or_else(|| id.strip_prefix("space/"))
+                .unwrap_or(id)
+                .to_owned()
+        };
+        for l in space.links.iter().filter(|l| {
+            space.papers.contains_key(&local(&l.from)) || space.papers.contains_key(&local(&l.to))
+        }) {
+            let a = local(&l.from);
+            let b = local(&l.to);
+            if (space.papers.contains_key(&a) || l.from.starts_with(&prefix))
+                && (space.papers.contains_key(&b) || l.to.starts_with(&prefix))
+            {
+                self.connect(&a, &b, l.role.label());
+            }
+        }
+    }
     pub(super) fn catalog(&mut self, db: &Db) {
         for m in db.materials.values() {
             self.add(
@@ -147,6 +178,18 @@ impl CardLibrary {
         }
         for b in db.baselines.values() {
             self.add(&b.id, Kind::Baseline, "模型", &b.name, &b.summary, "");
+            for report in &b.reported_metrics {
+                let key = crate::research::report_id(&b.id, report);
+                self.add(
+                    &key,
+                    Kind::Material,
+                    "论文报告值",
+                    &format!("{} · {}  {}", b.name, report.metric, report.value.value),
+                    &report.slice_label,
+                    "",
+                );
+                self.connect(&b.id, &key, "论文报告值");
+            }
         }
         for v in db.versions.values() {
             self.add(
@@ -462,6 +505,33 @@ impl CardLibrary {
                 "",
             );
             self.connect(&c.run_id, &c.id, "运行条件");
+            let current = crate::comparison::latest_context(db, &c.run_id) == Some(c);
+            for d in &c.conditions.datasets {
+                let role = match d.stage {
+                    crate::research::Stage::Training => "训练数据",
+                    crate::research::Stage::Inference => "推理数据",
+                };
+                let label = format!("{} · {} {}", role, d.version, d.split);
+                self.connect(&d.dataset_id, &c.id, &label);
+                if current {
+                    self.connect(&d.dataset_id, &c.run_id, &label);
+                }
+            }
+            for item in &c.conditions.reports {
+                let key = crate::research::report_id(&item.baseline_id, &item.report);
+                self.add(
+                    &key,
+                    Kind::Material,
+                    "论文报告值",
+                    &format!("{}  {}", item.report.metric, item.report.value.value),
+                    &item.report.slice_label,
+                    "",
+                );
+                self.connect(&key, &c.id, item.agreement.label());
+                if current {
+                    self.connect(&key, &item.eval_id, item.agreement.label());
+                }
+            }
         }
         for t in db.traces.values() {
             self.connect(&t.run_id, &t.id, "动态轨迹");
@@ -492,8 +562,8 @@ impl CardLibrary {
             if let Some(slice) = &a.slice_id {
                 self.connect(slice, &a.id, "样本范围");
             }
-            if let (Some(r), Some(lin)) = (db.runs.get(&a.run_id), a.observed_lineage_id.as_ref()) {
-                self.in_version(lin, &a.id, "观察位置", &r.version_id);
+            if let (Some(vid), Some(lin)) = (a.issue_version(db), a.observed_lineage_id.as_ref()) {
+                self.in_version(lin, &a.id, "观察位置", vid);
             }
         }
         for pat in db.patterns.values() {
@@ -554,6 +624,9 @@ impl CardLibrary {
                 // Joint observations do not identify a single model version.
                 if let Some(v) = o.version_id(db) {
                     self.connect(&v.to_owned(), &f.phenomenon_id, f.relation.label());
+                    for lin in crate::research::locations(db, o) {
+                        self.in_version(&lin, &f.phenomenon_id, "观察到的位置", &v.to_owned());
+                    }
                 }
             }
         }

@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HypothesisStatus {
     Untested,
+    Planned,
     Testing,
     Judged(VerdictKind),
     /// 支持和削弱都出现过，带上最新一条。
@@ -23,6 +24,7 @@ impl HypothesisStatus {
     pub fn label(self) -> &'static str {
         match self {
             HypothesisStatus::Untested => "未检验",
+            HypothesisStatus::Planned => "已计划",
             HypothesisStatus::Testing => "检验中",
             HypothesisStatus::Judged(k) => k.label(),
             HypothesisStatus::Contested(_) => "有争议",
@@ -48,16 +50,26 @@ pub fn hypothesis_status(db: &Db, hypothesis_id: &str) -> HypothesisStatus {
             HypothesisStatus::Judged(last.verdict)
         };
     }
-    if db
-        .links
-        .sources(hypothesis_id, Role::Tests)
-        .next()
-        .is_some()
-    {
-        HypothesisStatus::Testing
+    let mut planned = false;
+    for exp in db.links.sources(hypothesis_id, Role::Tests) {
+        planned = true;
+        if experiment_measurements(db, exp).next().is_some() {
+            return HypothesisStatus::Testing;
+        }
+    }
+    if planned {
+        HypothesisStatus::Planned
     } else {
         HypothesisStatus::Untested
     }
+}
+
+/// Reference-only material is still visible but is not a measurement of this experiment.
+pub fn experiment_measurements<'a>(db: &'a Db, exp: &'a str) -> impl Iterator<Item = &'a Run> {
+    db.links
+        .runs_of(exp)
+        .filter(|(_, role)| *role != crate::RunRole::Reference)
+        .filter_map(|(id, _)| db.runs.get(id))
 }
 
 // ---------- 实验 ----------
@@ -65,6 +77,8 @@ pub fn hypothesis_status(db: &Db, hypothesis_id: &str) -> HypothesisStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExperimentStatus {
     Designing,
+    Planned,
+    Recorded,
     Running,
     AwaitingVerdict,
     Measured,
@@ -74,6 +88,8 @@ pub enum ExperimentStatus {
 impl ExperimentStatus {
     pub fn label(self) -> &'static str {
         match self {
+            ExperimentStatus::Planned => "已计划",
+            ExperimentStatus::Recorded => "已有记录",
             ExperimentStatus::Designing => "设计中",
             ExperimentStatus::Running => "运行中",
             ExperimentStatus::AwaitingVerdict => "待判定",
@@ -86,20 +102,36 @@ impl ExperimentStatus {
 pub fn experiment_status(db: &Db, experiment_id: &str) -> ExperimentStatus {
     let mut tests = db.links.targets(experiment_id, Role::Tests).peekable();
     let has_tests = tests.peek().is_some();
+    let runs: Vec<_> = experiment_measurements(db, experiment_id).collect();
+    if runs.iter().any(|r| !r.finished) {
+        return ExperimentStatus::Running;
+    }
     if has_tests && tests.all(|h| db.verdicts.values()
         .any(|v| v.experiment_id == experiment_id && v.hypothesis_id == *h))
     {
         return ExperimentStatus::Judged;
     }
-    let runs: Vec<&Run> = db
-        .links
-        .runs_of(experiment_id)
-        .filter_map(|(id, _)| db.runs.get(id))
-        .collect();
     if runs.is_empty() {
-        ExperimentStatus::Designing
-    } else if runs.iter().any(|r| !r.finished) {
-        ExperimentStatus::Running
+        if db.experiments.get(experiment_id).is_some_and(|e| {
+            e.result.iter().any(|b| !b.text.trim().is_empty()) || !e.figures.is_empty()
+        }) || !crate::evidence::experiment_observations(db, experiment_id).is_empty()
+        {
+            ExperimentStatus::Recorded
+        } else if has_tests
+            || [
+                Role::Plans,
+                Role::Retests,
+                Role::Replicates,
+                Role::Extends,
+                Role::TriggeredBy,
+            ]
+            .iter()
+            .any(|r| db.links.targets(experiment_id, *r).next().is_some())
+        {
+            ExperimentStatus::Planned
+        } else {
+            ExperimentStatus::Designing
+        }
     } else if !has_tests {
         ExperimentStatus::Measured
     } else {
@@ -115,6 +147,37 @@ pub fn evidence_to_run<'a>(db: &'a Db, evidence_id: &str) -> Option<&'a Run> {
     db.find_eval(evidence_id).map(|(r, _)| r)
 }
 
+/// Traverse explicit measurements only. A shared experiment or an entire hypothesis
+/// is never a proxy for evidence. A comparison contributes the union of both sides.
+pub fn verdict_runs<'a>(db: &'a Db, verdict: &Verdict) -> Vec<&'a Run> {
+    let mut runs = BTreeMap::new();
+    let mut add = |run: &'a Run| {
+        if db
+            .links
+            .find(&verdict.experiment_id, Role::Uses, &run.id)
+            .is_none_or(|l| l.run_role != Some(crate::RunRole::Reference))
+        {
+            runs.insert(&run.id, run);
+        }
+    };
+    for id in &verdict.evidence {
+        if let Some(r) = evidence_to_run(db, id) {
+            add(r);
+        }
+        if let Some(o) = db.observations.get(id) {
+            for r in o.direct_runs(db) {
+                add(r);
+            }
+            for cmp in o.evidence.iter().filter_map(|id| db.comparisons.get(id)) {
+                for (r, _) in cmp.eval_ids().filter_map(|id| db.find_eval(id)) {
+                    add(r);
+                }
+            }
+        }
+    }
+    runs.into_values().collect()
+}
+
 /// 结论直接引用的 Run（支持 `run_...` 与 `eval_...` 反查 Run，同一 Run 只计一次）。
 pub fn claim_evidence_runs<'a>(db: &'a Db, claim: &Claim) -> Vec<&'a Run> {
     let mut runs = BTreeMap::new();
@@ -123,10 +186,8 @@ pub fn claim_evidence_runs<'a>(db: &'a Db, claim: &Claim) -> Vec<&'a Run> {
         .iter()
         .filter_map(|id| db.verdicts.get(id))
     {
-        for id in &verdict.evidence {
-            if let Some(run) = evidence_to_run(db, id) {
-                runs.insert(&run.id, run);
-            }
+        for run in verdict_runs(db, verdict) {
+            runs.insert(&run.id, run);
         }
     }
     runs.into_values().collect()
@@ -739,6 +800,7 @@ pub fn unexcluded_competing_hypotheses<'a>(db: &'a Db, question_id: &str) -> Vec
             }
             match hypothesis_status(db, &h.id) {
                 HypothesisStatus::Untested
+                | HypothesisStatus::Planned
                 | HypothesisStatus::Testing
                 | HypothesisStatus::Judged(VerdictKind::Indistinct) => {
                     out.insert(h.id.clone(), h);
@@ -1648,8 +1710,12 @@ pub fn version_research_chain(db: &Db, version_id: &str) -> VersionResearchChain
 
     for hid in &hyp_ids {
         if let Some(h) = db.hypotheses.get(hid) {
-            let local = verdicts_where(db, |v| v.hypothesis_id == *hid &&
-                v.evidence.iter().any(|id| evidence_to_run(db,id).is_some_and(|r| r.version_id==version_id)));
+            let local = verdicts_where(db, |v| {
+                v.hypothesis_id == *hid
+                    && verdict_runs(db, v)
+                        .iter()
+                        .any(|r| r.version_id == version_id)
+            });
             let st = if let Some(last) = local.last() {
                 if local.iter().any(|v|v.verdict==VerdictKind::Supports) &&
                     local.iter().any(|v|v.verdict==VerdictKind::Weakens) {
@@ -1658,6 +1724,11 @@ pub fn version_research_chain(db: &Db, version_id: &str) -> VersionResearchChain
             } else if exp_map.keys().any(|eid|db.links.find(eid,Role::Tests,hid).is_some() &&
                 db.links.runs_of(eid).any(|(rid,role)|role!=crate::RunRole::Reference && run_set.contains(rid))) {
                 HypothesisStatus::Testing
+            } else if exp_map.keys().any(|eid| {
+                db.links.find(eid, Role::Tests, hid).is_some()
+                    && db.links.find(eid, Role::Plans, version_id).is_some()
+            }) {
+                HypothesisStatus::Planned
             } else { HypothesisStatus::Untested };
             chain
                 .hypotheses
@@ -1669,9 +1740,9 @@ pub fn version_research_chain(db: &Db, version_id: &str) -> VersionResearchChain
     // 5. 关联判定（只列出实际引用了该版本 Run / eval_id 的判定）
     let mut vd_ids: BTreeSet<Id> = BTreeSet::new();
     for v in db.verdicts.values() {
-        let touches_run = v.evidence.iter().any(|ev| {
-            evidence_to_run(db, ev).is_some_and(|r| r.version_id == version_id)
-        });
+        let touches_run = verdict_runs(db, v)
+            .iter()
+            .any(|r| r.version_id == version_id);
         if touches_run {
             vd_ids.insert(v.id.clone());
             chain.verdicts.push((v.id.clone(), v.verdict, v.note.clone()));
@@ -1765,6 +1836,7 @@ mod tests {
 
     fn claim(db: &mut Db, id: &str, verdicts: &[&str]) {
         db.put(Claim {
+            figure_ids: vec![],
             id: id.into(),
             seq: 1,
             statement: "s".into(),
@@ -1807,14 +1879,15 @@ mod tests {
         let mut db = Db::default();
         assert_eq!(hypothesis_status(&db, "h_1"), HypothesisStatus::Untested);
         link(&mut db, "exp_1", Role::Tests, "h_1");
-        assert_eq!(hypothesis_status(&db, "h_1"), HypothesisStatus::Testing);
-        assert_eq!(experiment_status(&db, "exp_1"), ExperimentStatus::Designing);
+        assert_eq!(hypothesis_status(&db, "h_1"), HypothesisStatus::Planned);
+        assert_eq!(experiment_status(&db, "exp_1"), ExperimentStatus::Planned);
 
         ver(&mut db, "mv_a", 1, false);
         run(&mut db, "run_1", "mv_a", 1, Provenance::Rc, false);
         db.links
             .insert(Link::uses("exp_1", "run_1", RunRole::Treatment))
             .unwrap();
+        assert_eq!(hypothesis_status(&db, "h_1"), HypothesisStatus::Testing);
         assert_eq!(experiment_status(&db, "exp_1"), ExperimentStatus::Running);
         db.runs.get_mut("run_1").unwrap().finished = true;
         assert_eq!(

@@ -84,7 +84,7 @@ impl Draft {
         let mut experiments = vec![];
         if self.attached && k != Kind::Prediction {
             let source = graph.nodes.get(a).ok_or("原卡片已不存在。")?;
-            let pair = Pair::between(source.kind, k).ok_or("不能建立这种关系。")?;
+            let pair = Pair::for_new(db, a, source.kind, k).ok_or("不能建立这种关系。")?;
             let (from, to) = pair.ends(a, &id);
             match pair.relation {
                 Relation::Link(role) => links = Some(connect(db, from, to, role)?),
@@ -111,7 +111,11 @@ impl Draft {
                 Hypothesis {
                     id: id.clone(),
                     seq,
-                    kind: HypothesisKind::Cause,
+                    kind: if self.attached && db.solutions.contains_key(a) {
+                        HypothesisKind::Solution
+                    } else {
+                        HypothesisKind::Cause
+                    },
                     origin: HypothesisOrigin::Own,
                     statement: title,
                     predictions: vec![],
@@ -186,7 +190,7 @@ impl Draft {
             if let Some(n) = source {
                 if k == Kind::Prediction {
                     ui.label(format!("对应假设  {}", library::title(n)));
-                } else if let Some(pair) = Pair::between(n.kind, k) {
+                } else if let Some(pair) = Pair::for_new(db, &self.source, n.kind, k) {
                     ui.checkbox(
                         &mut self.attached,
                         format!("连线 · {}", pair.caption(n.label, name(k))),

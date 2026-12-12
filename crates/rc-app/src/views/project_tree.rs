@@ -2,6 +2,7 @@
 //! The same evidence can be reached from several branches, never copied on disk.
 mod version_actions;
 pub(super) mod desk;
+pub(crate) mod progress;
 mod versions;
 mod catalog;
 mod record;
@@ -27,6 +28,7 @@ enum View {
 }
 
 pub(crate) struct TreeLocation {
+    progress: bool,
     filter: desk::Filter,
     recent: bool,
     view: Option<View>,
@@ -37,6 +39,7 @@ pub(crate) struct TreeLocation {
 
 #[derive(Default)]
 pub struct ProjectTree {
+    pub(crate) progress: progress::Dashboard,
     filter: desk::Filter,
     recent: bool,
     show_purpose: bool,
@@ -874,12 +877,14 @@ impl ProjectTree {
 
     pub(crate) fn location(&self) -> TreeLocation {
         TreeLocation {
+            progress:self.progress.open,
             filter: self.filter, recent: self.recent,
             view: self.view, model: self.model.clone(),
             query: self.query.clone(), context: self.context.clone(),
         }
     }
     pub(crate) fn restore(&mut self, location: TreeLocation) {
+        self.progress.open = location.progress;
         self.filter = location.filter;
         self.recent = location.recent;
         self.view = location.view;
@@ -895,6 +900,7 @@ impl ProjectTree {
         self.reveal=Some(id.into());
     }
     pub(crate) fn show_experiments(&mut self) {
+        self.progress.open = false;
         self.filter = desk::Filter::All;
         self.view = Some(View::Experiments);
         self.query.clear();
@@ -908,6 +914,7 @@ impl ProjectTree {
     }
 
     pub(crate) fn show_versions(&mut self) {
+        self.progress.open = false;
         self.view = Some(View::Versions);
         self.query.clear();
         self.model = None;
@@ -1373,6 +1380,7 @@ impl ProjectTree {
         self.catalog.reveal=true;
     }
     pub(crate) fn show_components(&mut self,id:Option<Id>){
+        self.progress.open=false;
         self.view=Some(View::Components);
         self.catalog.version=id;
         self.query.clear();
@@ -1402,8 +1410,10 @@ impl ProjectTree {
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (label, edit) = if view == View::Versions {
+                let (label, edit) = if !self.progress.open && view == View::Versions {
                     ("＋ 新建模型", Edit::Model)
+                } else if self.progress.open {
+                    ("＋ 新建实验", self.progress.new_experiment())
                 } else { ("＋ 新建实验", Edit::Experiment(None)) };
                 if ui.add(egui::Button::new(theme::text(label, 14.).color(egui::Color32::WHITE))
                     .fill(theme::BLUE).min_size(vec2(106., 33.))).clicked() {
@@ -1416,13 +1426,25 @@ impl ProjectTree {
         });
         ui.add_space(9.);
         ui.horizontal_wrapped(|ui| {
+            if ui
+                .selectable_label(self.progress.open, "研究进展")
+                .clicked()
+            {
+                self.progress.open = true;
+                self.context = None;
+            }
             for (mode, label) in [
                 (View::Experiments, "实验树"),
                 (View::Versions, "版本树"),
                 (View::Components, "组件"),
                 (View::Questions, "研究问题"),
             ] {
-                if ui.selectable_value(&mut view, mode, label).clicked() {
+                if ui
+                    .selectable_label(!self.progress.open && view == mode, label)
+                    .clicked()
+                {
+                    view = mode;
+                    self.progress.open = false;
                     self.view = Some(view);
                     self.query.clear();
                     self.model = None;
@@ -1430,6 +1452,9 @@ impl ProjectTree {
                         self.expanded.retain(|key, _| !key.starts_with("Versions/"));
                     }
                 }
+            }
+            if self.progress.open {
+                return;
             }
             ui.add_space(6.);
             if view == View::Versions { self.model_picker(ui, db); }
@@ -1457,6 +1482,7 @@ impl ProjectTree {
             self.add_menu(ui, db, &mut jump, false);
         });
         ui.add_space(6.);
+        if self.progress.open {return jump;}
         if view == View::Components{
             if let Some(target)=self.catalog.show(ui,db,&mut self.query,root){
                 self.context=None;

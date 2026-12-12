@@ -101,6 +101,14 @@ impl SourcePin {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub action: RevisionAction,
+    pub title: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecordPin {
     pub id: Id,
@@ -108,6 +116,10 @@ pub struct RecordPin {
     pub text: String,
     pub scope: String,
     pub subjects: Vec<Id>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub figures: Vec<crate::Figure>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub choices: std::collections::BTreeMap<Id, Choice>,
     pub evidence: Vec<(EvidenceRole, SourcePin)>,
     pub rejected: Vec<String>,
     pub reason: String,
@@ -128,6 +140,13 @@ impl RecordPin {
                 id: c.id.clone(),
                 created_at: c.created_at,
                 text: c.statement.clone(),
+                figures: db
+                    .experiments
+                    .values()
+                    .flat_map(|e| &e.figures)
+                    .filter(|f| c.figure_ids.contains(&f.id))
+                    .cloned()
+                    .collect(),
                 scope: c.scope.clone(),
                 subjects: db.links.targets(id, Role::Answers).cloned().collect(),
                 evidence,
@@ -141,6 +160,12 @@ impl RecordPin {
                 reason: d.reason.clone(),
                 rejected: d.rejected.clone(),
                 subjects: db.links.targets(id, Role::About).cloned().collect(),
+                choices: db
+                    .links
+                    .iter()
+                    .filter(|l| l.from == id && l.role == Role::About)
+                    .filter_map(|l| Some((l.to.clone(), l.choice.clone()?)))
+                    .collect(),
                 ..Self::default()
             })
         } else {
@@ -148,7 +173,7 @@ impl RecordPin {
         }
     }
     pub fn references(&self, id: &str) -> bool {
-        self.id==id || self.subjects.iter().any(|s|s==id) || self.evidence.iter().any(|(_,e)| e.id()==id ||
+        self.id==id || self.figures.iter().any(|f|f.id==id) || self.subjects.iter().any(|s|s==id) || self.evidence.iter().any(|(_,e)| e.id()==id ||
             e.evidence().any(|x|x==id) || matches!(e, SourcePin::Verdict(v) if v.experiment_id==id || v.hypothesis_id==id))
     }
     pub fn verdict_runs(&self, db: &Db) -> BTreeSet<Id> {
@@ -171,6 +196,13 @@ impl RecordPin {
             || (!claim && !db.decisions.contains_key(&self.id))
         {
             return Err(format!("找不到同类型的历史记录 {}", self.id));
+        }
+        if self
+            .choices
+            .iter()
+            .any(|(id, c)| claim || !self.subjects.contains(id) || c.action.is_claim())
+        {
+            return Err("决策对象或取舍不符".into());
         }
         for id in &self.subjects {
             if !db.contains(id) || (claim && !db.questions.contains_key(id)) {

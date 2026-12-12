@@ -20,6 +20,7 @@ mod metric_chart;
 pub mod evolution;
 pub mod observations;
 pub mod run_context;
+mod data_scope;
 pub mod solutions;
 pub mod graph_canvas;
 mod source_code;
