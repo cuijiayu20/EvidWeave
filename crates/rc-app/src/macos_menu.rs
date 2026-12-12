@@ -44,6 +44,7 @@ define_class!(
                 10 => MenuCommand::Undo,
                 11 => MenuCommand::Redo,
                 12 => MenuCommand::Run(Action::Page(Page::Guide)),
+                14 => MenuCommand::Run(Action::Page(Page::Settings)),
                 13 => MenuCommand::Run(Action::Page(Page::Backup)),
                 _ => return
             };
@@ -70,6 +71,7 @@ impl Menu {
                 "文件",
                 &[
                     (5, "打开空间…", "o"),
+                    (14, "设置…", ","),
                     (13, "备份与恢复…", ""),
                     (6, "新建空间…", ""),
                     (7, "新建项目…", "n"),

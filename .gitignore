@@ -10,6 +10,9 @@
 !/crates/
 !/python/
 !/scripts/
+!/skills/
+/skills/*
+!/skills/evidweave-cli/
 
 .DS_Store
 __pycache__/

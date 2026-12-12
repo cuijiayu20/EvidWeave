@@ -139,6 +139,129 @@ pub fn text(value: impl Into<String>, size: f32) -> RichText {
         .line_height(Some(size * LINE_HEIGHT))
 }
 
+// Keep dialog chrome local: canvas controls and native sidebar sizes stay unchanged.
+fn dialog_frame(ctx: &Context) -> egui::Frame {
+    let dark = ctx.global_style().visuals.dark_mode;
+    let palette = Palette::new(dark);
+    egui::Frame::new()
+        .fill(palette.raised)
+        .stroke(Stroke::new(
+            1.0,
+            if dark { palette.dot } else { palette.line },
+        ))
+        .corner_radius(16)
+        .inner_margin(egui::Margin::symmetric(20, 18))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 9],
+            blur: 32,
+            spread: 0,
+            color: Color32::from_black_alpha(if dark { 115 } else { 46 }),
+        })
+}
+
+pub fn modal(ctx: &Context, id: egui::Id) -> egui::Modal {
+    let shade = if ctx.global_style().visuals.dark_mode {
+        Color32::from_black_alpha(125)
+    } else {
+        Color32::from_rgba_unmultiplied(18, 31, 54, 63)
+    };
+    egui::Modal::new(id)
+        .frame(dialog_frame(ctx))
+        .backdrop_color(shade)
+}
+
+fn dialog_width(ctx: &Context) -> f32 {
+    (ctx.content_rect().width() - 76.0).max(165.0)
+}
+
+pub fn dialog_height(ctx: &Context, reserved: f32) -> f32 {
+    (ctx.content_rect().height() - reserved).max(64.0)
+}
+
+/// The board and comparison editors are movable and can stay beside the document.
+pub fn editor_window(ctx: &Context, title: &str, preferred_width: f32) -> egui::Window<'static> {
+    let width = dialog_width(ctx);
+    egui::Window::new(text(title, 17.0).strong())
+        .frame(dialog_frame(ctx))
+        .collapsible(false)
+        .default_width(preferred_width.min(width))
+        // Fit the inner card list and footer before falling back to scrolling on small screens.
+        .default_height(490.0_f32.min(dialog_height(ctx, 112.0)))
+        .min_width(250.0_f32.min(width))
+        .max_width(width)
+        .max_height(dialog_height(ctx, 112.0))
+        .vscroll(true)
+}
+
+pub fn dialog_body(ui: &mut Ui, preferred_width: f32) {
+    ui.set_width(preferred_width.min(dialog_width(ui.ctx())));
+    dialog_fields(ui);
+}
+
+pub fn dialog_fields(ui: &mut Ui) {
+    let p = Palette::from_ui(ui);
+    let style = ui.style_mut();
+    style.spacing.item_spacing = egui::vec2(8., 8.);
+    style.spacing.button_padding = egui::vec2(11., 6.);
+    style.spacing.interact_size.y = 29.;
+    style.visuals.text_edit_bg_color = Some(p.bg);
+    let w = &mut style.visuals.widgets;
+    w.inactive.corner_radius = 8.into();
+    w.hovered.corner_radius = 8.into();
+    w.active.corner_radius = 8.into();
+    w.open.corner_radius = 8.into();
+    w.inactive.bg_stroke = Stroke::new(1., p.line);
+    w.hovered.bg_stroke = Stroke::new(1., p.flow.gamma_multiply(0.6));
+    w.active.bg_stroke = Stroke::new(1.5, p.flow);
+}
+
+pub fn dialog_heading(ui: &mut Ui, title: &str, subtitle: &str) {
+    let p = Palette::from_ui(ui);
+    ui.label(text(title, 19.).strong().color(p.ink));
+    if !subtitle.is_empty() {
+        ui.add_space(-4.);
+        ui.label(text(subtitle, BODY).color(p.muted));
+    }
+    ui.add_space(4.);
+}
+
+/// Keep validation local to each editor and never bind a destructive action to Enter.
+pub fn dialog_actions(ui: &mut Ui, label: &str, enabled: bool, destructive: bool) -> Option<bool> {
+    ui.add_space(2.);
+    ui.separator();
+    ui.add_space(2.);
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let enabled_color = if destructive {
+            Color32::from_rgb(193, 39, 63)
+        } else {
+            BLUE
+        };
+        let main = ui
+            .scope(|ui| {
+                let w = &mut ui.visuals_mut().widgets;
+                w.inactive.weak_bg_fill = enabled_color;
+                w.hovered.weak_bg_fill = enabled_color.lerp_to_gamma(Color32::WHITE, 0.09);
+                w.active.weak_bg_fill = enabled_color.lerp_to_gamma(Color32::BLACK, 0.13);
+                ui.add_enabled(
+                    enabled,
+                    egui::Button::new(text(label, BODY).color(Color32::WHITE).strong())
+                        .min_size(egui::vec2(82., 32.))
+                        .stroke(Stroke::NONE),
+                )
+            })
+            .inner;
+        let cancel = ui.add(egui::Button::new("取消").min_size(egui::vec2(68., 32.)));
+        if main.clicked() {
+            Some(true)
+        } else if cancel.clicked() {
+            Some(false)
+        } else {
+            None
+        }
+    })
+    .inner
+}
+
 /// 段落保存前后使用相同的字号和行高。
 pub fn body_layout(
     ui: &Ui,

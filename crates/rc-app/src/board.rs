@@ -399,25 +399,26 @@ impl BoardState {
             return Ok(());
         };
         let mut open = true;
-        let mut save = false;
-        let mut close = false;
-        egui::Window::new("跨项目问题")
+        let mut choice = None;
+        theme::editor_window(ui.ctx(), "跨项目问题", 460.)
             .id(egui::Id::unique("board-question-editor"))
             .open(&mut open)
-            .collapsible(false)
-            .default_width(410.0)
             .show(ui.ctx(), |ui| {
-                ui.label("问题");
+                theme::dialog_fields(ui);
+                ui.strong("问题");
                 ui.add(
                     egui::TextEdit::multiline(&mut editor.question.title)
+                        .hint_text("写下多个项目都需要回答的问题")
+                        .margin(egui::Margin::symmetric(10, 8))
                         .layouter(&mut crate::theme::body_layout)
                         .desired_rows(2)
                         .desired_width(f32::INFINITY),
                 );
                 ui.separator();
-                ui.strong("关联项目问题");
+                ui.strong(format!("关联项目问题 · 已选 {}", editor.targets.len()));
+                ui.weak("可从不同项目中勾选相关问题，也可以稍后关联。");
                 egui::ScrollArea::vertical()
-                    .max_height(220.0)
+                    .max_height(theme::dialog_height(ui.ctx(), 336.).min(236.))
                     .show(ui, |ui| {
                         let mut any = false;
                         for summary in self.summaries.values().filter(|s| !s.questions.is_empty()) {
@@ -438,21 +439,17 @@ impl BoardState {
                             ui.weak("当前空间的项目中还没有可关联的问题。");
                         }
                     });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    save = ui
-                        .add_enabled(
-                            !editor.question.title.trim().is_empty(),
-                            egui::Button::new("保存"),
-                        )
-                        .clicked();
-                    close = ui.button("取消").clicked();
-                });
+                choice = theme::dialog_actions(
+                    ui,
+                    "保存",
+                    !editor.question.title.trim().is_empty(),
+                    false,
+                );
             });
-        if save {
+        if choice == Some(true) {
             submit(db, editor.command(db)?)?;
         }
-        if !open || save || close {
+        if !open || choice.is_some() {
             self.editor = None;
         }
         Ok(())

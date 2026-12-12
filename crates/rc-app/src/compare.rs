@@ -316,22 +316,29 @@ impl CompareState {
             return Ok(());
         };
         let mut open = true;
-        let mut save = false;
-        let mut cancel = false;
+        let mut choice = None;
         let title = match editor {
             Editor::Paragraph { .. } => "编辑观察段落",
             Editor::Anchors(_) => "关联模型卡片",
         };
-        egui::Window::new(title)
-            .id(egui::Id::unique("observation_editor"))
+        theme::editor_window(ui.ctx(), title, 490.)
+            .id(egui::Id::unique(("observation_editor", title)))
             .open(&mut open)
-            .collapsible(false)
-            .default_width(440.0)
             .show(ui.ctx(), |ui| {
+                theme::dialog_fields(ui);
                 let valid = match editor {
-                    Editor::Paragraph { block, .. } => {
+                    Editor::Paragraph {
+                        block,
+                        anchor_after,
+                    } => {
+                        ui.weak(if *anchor_after {
+                            "保存这段观察后可选择相关卡片。"
+                        } else {
+                            "先记录观察，之后可以再关联卡片。"
+                        });
                         ui.add(
                             egui::TextEdit::multiline(&mut block.text)
+                                .margin(egui::Margin::symmetric(10, 8))
                                 .layouter(&mut crate::theme::body_layout)
                                 .hint_text("描述当前做法、理想目标及两者的差距")
                                 .desired_width(f32::INFINITY)
@@ -340,15 +347,17 @@ impl CompareState {
                         !block.text.trim().is_empty()
                     }
                     Editor::Anchors(gap) => {
-                        ui.label("锚点标题");
+                        ui.strong("锚点标题（选填）");
                         ui.add(
                             egui::TextEdit::singleline(&mut gap.title)
-                                .hint_text("例如：语义边界")
+                                .margin(egui::Margin::symmetric(10, 8))
+                                .hint_text("留空时使用所选卡片名称")
                                 .desired_width(f32::INFINITY),
                         );
                         ui.separator();
+                        ui.weak("至少选择一张相关卡片，可以只选其中一侧。");
                         egui::ScrollArea::vertical()
-                            .max_height(260.0)
+                            .max_height(theme::dialog_height(ui.ctx(), 302.).min(270.))
                             .show(ui, |ui| {
                                 ui.columns(2, |cols| {
                                     for (column, kind, heading, chosen) in [
@@ -356,7 +365,7 @@ impl CompareState {
                                         (1, ModelKind::Ideal, "理想模型", &mut gap.ideal_cards),
                                     ] {
                                         let col = &mut cols[column];
-                                        col.strong(heading);
+                                        col.strong(format!("{heading} · 已选 {}", chosen.len()));
                                         if let Some(model) = db.model_of_kind(kind) {
                                             let mut cards: Vec<_> = db
                                                 .cards
@@ -369,6 +378,9 @@ impl CompareState {
                                             cards.sort_by(|a, b| {
                                                 a.title.cmp(&b.title).then(a.id.cmp(&b.id))
                                             });
+                                            if cards.is_empty() {
+                                                col.weak("暂无可关联的卡片");
+                                            }
                                             for card in cards {
                                                 let mut checked = chosen.contains(&card.id);
                                                 if col
@@ -390,13 +402,9 @@ impl CompareState {
                         !gap.domain_cards.is_empty() || !gap.ideal_cards.is_empty()
                     }
                 };
-                ui.separator();
-                ui.horizontal(|ui| {
-                    save = ui.add_enabled(valid, egui::Button::new("保存")).clicked();
-                    cancel = ui.button("取消").clicked();
-                });
+                choice = theme::dialog_actions(ui, "保存", valid, false);
             });
-        if save {
+        if choice == Some(true) {
             match editor {
                 Editor::Paragraph {
                     block,
@@ -428,7 +436,7 @@ impl CompareState {
                 }
             }
         }
-        if !open || save || cancel {
+        if !open || choice.is_some() {
             self.editor = None;
         }
         Ok(())

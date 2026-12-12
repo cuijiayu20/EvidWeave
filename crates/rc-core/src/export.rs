@@ -581,6 +581,18 @@ pub fn export_paper_table_latex(db: &Db, _space_db: Option<&Db>) -> String {
 }
 
 fn other_evidence(db: &Db, verdict: &Verdict, id: &str) -> String {
+    if let Some(c) = db.comparisons.get(id) {
+        let a = c.analyze(db);
+        let result = match a.delta {
+            Some(delta) => format!("{delta:+.4} {}", a.delta_unit),
+            None => format!("不可直接比较，{}", a.issues.join("、")),
+        };
+        return format!(
+            "- 比较 {id} · {}\n  - 参照组 {} → 比较组 {}\n  - 共同样本范围 {} · {}\n  - 同时变化的条件 {}\n",
+            c.title, c.left.join("、"), c.right.join("、"), c.coverage, result,
+            if a.changes.is_empty() { "未记录".to_owned() } else { a.changes.join("、") }
+        );
+    }
     if let Some(run) = db.runs.get(id) {
         let version = db.versions.get(&run.version_id);
         let baseline =
@@ -669,6 +681,9 @@ pub fn export_evidence_appendix_md(db: &Db, space_db: Option<&Db>) -> String {
                     "- 引用领域卡摘录：`{}` r{}（{}）— {}\n",
                     pin.card_id, pin.rev, pin.title, pin.excerpt
                 ));
+                if let Some(scope) = &pin.failure_conditions {
+                    out.push_str(&format!("  - 研究者判定该假设失效的条件为 {scope}\n"));
+                }
             }
             for ev in &v.evidence {
                 if let Some((run, er)) = db.find_eval(ev) {

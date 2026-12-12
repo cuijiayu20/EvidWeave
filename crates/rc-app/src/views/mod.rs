@@ -1,6 +1,13 @@
 //! M2 原生界面视图（方法与流程、基线实现结构、今日与空间共享、研究推理链、七站地铁图与诊断矩阵）。
 
 pub mod baselines;
+pub mod comparisons;
+pub mod evolution;
+pub mod observations;
+pub mod run_context;
+pub mod solutions;
+pub mod graph_canvas;
+mod source_code;
 pub mod method_maps;
 pub mod metro;
 pub mod outputs;
@@ -12,6 +19,17 @@ pub mod today;
 use crate::theme::{self, Palette};
 use egui::{CornerRadius, Frame, RichText, Stroke, Ui};
 use rc_core::Id;
+
+fn version_label(db: &rc_core::Db, id: &str) -> String {
+    let Some(version) = db.versions.get(id) else { return id.to_owned() };
+    let name = version.label.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(id);
+    if let Some(baseline) = version.baseline_id.as_ref().and_then(|b| db.baselines.get(b)) {
+        if !name.starts_with(&baseline.name) {
+            return format!("{} · {name}", baseline.name);
+        }
+    }
+    name.to_owned()
+}
 
 /// 跨视图直达跳转目标（点击地铁图站点、证据胶囊、映射节点或今日待办均可往返）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +45,11 @@ pub enum JumpTarget {
     },
     CapabilityDiagnostics(Id),
     Phenomenon(Id),
+    Observation(Id),
+    Comparison(Id),
+    Revision(Id),
+    Prediction(Id),
+    RunContext(Id),
     Hypothesis(Id),
     Question(Id),
     Solution(Id),
@@ -137,6 +160,20 @@ mod tests {
                         &space_db,
                     )
                     .unwrap();
+                // 验证多层级下钻（进入 mn_retrieve 子层 + 展开右栏源码面板）
+                method_maps.current_parent = Some("mn_retrieve".into());
+                method_maps.selected_node = Some("mn_ret_enc".into());
+                method_maps.show_right = true;
+                let _ = method_maps
+                    .show(
+                        ui,
+                        &mut |db, c| history.submit(&proj_store, db, c),
+                        &mut proj_db,
+                        &space_db,
+                    )
+                    .unwrap();
+                method_maps.current_parent = None;
+
                 let _ = baselines
                     .show(
                         ui,
@@ -145,6 +182,32 @@ mod tests {
                         &space_db,
                     )
                     .unwrap();
+                // 验证基线三层下钻：子模块画布 + 全画布静态算子图与 Trace
+                baselines.selected_baseline = Some("bl_dense".into());
+                baselines.selected_version = Some("mv_a0".into());
+                baselines.drill = baselines::DrillLevel::SubComponents("lin_a_ret".into());
+                baselines.show_right = true;
+                let _ = baselines
+                    .show(
+                        ui,
+                        &mut |db, c| history.submit(&proj_store, db, c),
+                        &mut proj_db,
+                        &space_db,
+                    )
+                    .unwrap();
+                baselines.drill = baselines::DrillLevel::ComputeGraph {
+                    graph_id: "cg_a_ret".into(),
+                    lineage_id: "lin_a_ret".into(),
+                };
+                let _ = baselines
+                    .show(
+                        ui,
+                        &mut |db, c| history.submit(&proj_store, db, c),
+                        &mut proj_db,
+                        &space_db,
+                    )
+                    .unwrap();
+                baselines.drill = baselines::DrillLevel::Root;
                 let _ = research
                     .show_phenomena(
                         ui,

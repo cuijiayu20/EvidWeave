@@ -4,12 +4,18 @@
 //! rc-cli 和 rc-app 共用这一层。
 
 pub mod derive;
+pub mod comparison;
+pub mod evidence;
+pub mod evolution;
+pub use comparison::Comparison;
+pub use evidence::{Observation, Prediction, RunContext};
+pub use evolution::Revision;
 pub mod export;
 pub mod fingerprint;
 pub mod links;
 pub mod materials;
 pub mod model;
-pub mod prompts;
+mod project_guide;
 pub mod store;
 pub mod submission;
 pub mod validate;
@@ -31,6 +37,30 @@ pub fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// 将毫秒时间戳格式化为人类可读的本地时间（UTC+8，无外部 chrono 依赖）。
+pub fn format_timestamp_ms(ms: i64) -> String {
+    if ms <= 0 {
+        return "未记录时间".into();
+    }
+    let secs = ms / 1000 + 8 * 3600;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    // Civil date from days since 1970-01-01 (Howard Hinnant algorithm)
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    format!("{year:04}-{m:02}-{d:02} {hour:02}:{minute:02}")
 }
 
 /// 生成新 ID：`<前缀>_<10 位 hex>`。时间、进程号和计数器混合后取 blake3，

@@ -6,6 +6,7 @@ pub enum Page {
     Board,
     SpaceDomain,
     Inbox,
+    Settings,
     Backup,
     Guide,
     Domain,
@@ -28,6 +29,7 @@ pub const WORKSPACE_PAGES: &[Page] = &[
     Page::Today,
     Page::SpaceDomain,
     Page::Inbox,
+    Page::Settings,
     Page::Backup,
 ];
 pub struct PageGroup {
@@ -67,6 +69,7 @@ impl Page {
             Self::Today => "待办事项",
             Self::SpaceDomain => "共享知识与文献",
             Self::Inbox => "研究想法收集箱",
+            Self::Settings => "设置",
             Self::Backup => "备份与恢复",
             Self::Guide => "研究导航",
             Self::Domain => "梳理领域知识",
@@ -91,6 +94,7 @@ impl Page {
             Self::Today => "查看当前项目需要补证据、做判定或核对来源的事项。",
             Self::SpaceDomain => "保存多个项目共用的概念、基本假设和文献笔记。",
             Self::Inbox => "先记下想法或待查的问题，选好项目后再整理。",
+            Self::Settings => "外观应用于本机。源码位置按项目分别保存，备份与恢复针对当前空间。",
             Self::Backup => "将当前空间备份到 WebDAV 服务器，或从备份恢复到新的本地文件夹。",
             Self::Guide => {
                 "按手头的研究内容选择页面。可以从一条异常、一个假设、一篇论文或一组实验结果开始。"
@@ -135,7 +139,7 @@ fn related_pages(page: Page) -> &'static [Page] {
         Claims => &[Experiments, Outputs],
         Outputs => &[Claims, Submissions],
         Submissions => &[MethodMaps, Outputs],
-        Today | Board | SpaceDomain | Inbox | Backup | Guide => &[],
+        Today | Board | SpaceDomain | Inbox | Settings | Backup | Guide => &[],
     }
 }
 

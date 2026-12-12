@@ -1,8 +1,8 @@
 use crate::{
-    settings,
+    settings, theme,
     shell::{Action, App, Page},
 };
-use egui::{Context, Key, Modal, RichText, TextEdit};
+use egui::{Context, Key, RichText, TextEdit};
 use rc_core::{workspace, ModelKind, Store};
 use std::path::{Component, Path, PathBuf};
 
@@ -22,6 +22,15 @@ impl DialogKind {
             Self::NewProject => "新建项目",
             Self::Register => "关联已有项目",
             Self::Migrate => "迁移旧工作区",
+        }
+    }
+    fn help(self) -> &'static str {
+        match self {
+            Self::NewSpace => "把相关项目放在同一空间，共享领域知识和文献。",
+            Self::OpenSpace => "选择包含 space.json 的空间文件夹。",
+            Self::NewProject => "在当前空间里记录研究问题、观察和实验，随时可以补充关联。",
+            Self::Register => "选择包含 project.json 的项目文件夹。项目会保留在原位置。",
+            Self::Migrate => "选择旧工作区所在的文件夹，将项目导入默认空间。",
         }
     }
     fn needs_name(self) -> bool {
@@ -114,58 +123,67 @@ impl App {
         };
         let mut submit = false;
         let mut cancel = false;
-        let modal = Modal::new(egui::Id::unique("workspace-edit")).show(ctx, |ui| {
-            ui.set_width(430.0);
-            ui.heading(d.kind.title());
-            if d.kind == DialogKind::NewProject {
-                ui.weak("新项目建好后，可以在研究导航中选择要记录的内容，例如实验、现象或领域知识。");
-            }
-            ui.add_space(8.0);
-            if d.kind.needs_name() {
-                ui.label("名称");
-                let r = ui.add(TextEdit::singleline(&mut d.name).desired_width(f32::INFINITY));
-                if d.first {
-                    r.request_focus();
-                }
-            }
-            ui.label(if d.kind == DialogKind::Migrate {
-                "旧工作区目录（导入到默认空间）"
-            } else {
-                "文件夹"
-            });
-            ui.horizontal(|ui| {
-                let placeholder = if d.kind.needs_name() {
-                    "留空以使用默认目录"
-                } else {
-                    "选择目录或粘贴路径"
-                };
-                let r = ui.add(
-                    TextEdit::singleline(&mut d.path)
-                        .hint_text(placeholder)
-                        .desired_width(333.0),
-                );
-                if d.first && !d.kind.needs_name() {
-                    r.request_focus();
-                }
-                #[cfg(target_os = "macos")]
-                if ui.button("选择…").clicked() {
-                    if let Some(path) = settings::pick_folder() {
-                        d.path = path.display().to_string();
+        let modal = theme::modal(ctx, egui::Id::unique("workspace-edit")).show(ctx, |ui| {
+            theme::dialog_body(ui, 450.);
+            theme::dialog_heading(ui, d.kind.title(), d.kind.help());
+            egui::ScrollArea::vertical()
+                .max_height(theme::dialog_height(ctx, 224.))
+                .show(ui, |ui| {
+                    if d.kind.needs_name() {
+                        let (field, example) = if d.kind == DialogKind::NewSpace {
+                            ("空间名称", "例如，视觉研究")
+                        } else {
+                            ("项目名称", "例如，长文本推理")
+                        };
+                        ui.strong(field);
+                        let r = ui.add(
+                            TextEdit::singleline(&mut d.name)
+                                .hint_text(example)
+                                .margin(egui::Margin::symmetric(10, 8))
+                                .desired_width(f32::INFINITY),
+                        );
+                        if d.first {
+                            r.request_focus();
+                        }
                     }
-                }
-            });
-            if let Some(e) = &d.problem {
-                ui.colored_label(ui.visuals().error_fg_color, e);
+                    ui.strong(match d.kind {
+                        DialogKind::NewSpace | DialogKind::NewProject => "保存位置（选填）",
+                        DialogKind::OpenSpace => "空间文件夹",
+                        DialogKind::Register => "项目文件夹",
+                        DialogKind::Migrate => "旧工作区目录",
+                    });
+                    ui.horizontal(|ui| {
+                        let placeholder = if d.kind.needs_name() {
+                            "留空使用默认位置"
+                        } else {
+                            "选择文件夹或粘贴路径"
+                        };
+                        let reserve = if cfg!(target_os = "macos") { 93. } else { 20. };
+                        let r = ui.add(
+                            TextEdit::singleline(&mut d.path)
+                                .hint_text(placeholder)
+                                .margin(egui::Margin::symmetric(10, 8))
+                                .desired_width((ui.available_width() - reserve).max(55.)),
+                        );
+                        if d.first && !d.kind.needs_name() {
+                            r.request_focus();
+                        }
+                        #[cfg(target_os = "macos")]
+                        if ui.button("选择…").clicked() {
+                            if let Some(path) = settings::pick_folder() {
+                                d.path = path.display().to_string();
+                                d.problem = None;
+                            }
+                        }
+                    });
+                    if let Some(e) = &d.problem {
+                        ui.colored_label(ui.visuals().error_fg_color, e);
+                    }
+                });
+            if let Some(confirm) = theme::dialog_actions(ui, d.kind.title(), true, false) {
+                submit = confirm;
+                cancel = !confirm;
             }
-            ui.add_space(5.0);
-            ui.horizontal(|ui| {
-                if ui.button(d.kind.title()).clicked() {
-                    submit = true;
-                }
-                if ui.button("取消").clicked() {
-                    cancel = true;
-                }
-            });
         });
         d.first = false;
         if submit {
@@ -299,12 +317,14 @@ impl App {
         };
         let all = self.commands();
         let mut action = None;
-        let modal = Modal::new(egui::Id::unique("command-palette")).show(ctx, |ui| {
-            ui.set_width(460.0);
-            ui.heading("命令面板");
+        let modal = theme::modal(ctx, egui::Id::unique("command-palette")).show(ctx, |ui| {
+            theme::dialog_body(ui, 548.);
+            let colors = theme::Palette::from_ui(ui);
+            theme::dialog_heading(ui, "搜索页面或记录", "");
             let input = ui.add(
                 TextEdit::singleline(&mut query)
-                    .hint_text("搜索项目、卡片、差距或命令")
+                    .hint_text("输入项目、卡片、正文或命令的关键词")
+                    .margin(egui::Margin::symmetric(12, 10))
                     .desired_width(f32::INFINITY),
             );
             if self.focus_search {
@@ -320,7 +340,11 @@ impl App {
                 .filter(|(name, _)| tokens.iter().all(|q| name.to_lowercase().contains(q)))
                 .collect();
             if filtered.is_empty() {
-                ui.weak("没有匹配项");
+                ui.add_space(8.);
+                ui.label(
+                    theme::text("没有匹配项，请换个关键词。", theme::BODY).color(colors.muted),
+                );
+                ui.add_space(8.);
                 return;
             }
             self.cursor = self.cursor.min(filtered.len() - 1);
@@ -333,14 +357,27 @@ impl App {
                 self.cursor = (self.cursor + filtered.len() - 1) % filtered.len();
             }
             egui::ScrollArea::vertical()
-                .max_height(340.0)
+                .max_height(theme::dialog_height(ctx, 210.).min(358.))
                 .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.;
                     for (i, (text, cmd)) in filtered.iter().copied().enumerate() {
-                        let r = ui.add(
-                            egui::Button::selectable(i == self.cursor, RichText::new(text))
+                        let r = ui
+                            .add(
+                                egui::Button::selectable(
+                                    i == self.cursor,
+                                    RichText::new(text).color(if i == self.cursor {
+                                        colors.flow
+                                    } else {
+                                        colors.ink
+                                    }),
+                                )
+                                .min_size(egui::vec2(ui.available_width(), 33.))
                                 .truncate(),
-                        );
-                        if (up || down) && i == self.cursor {
+                            )
+                            .on_hover_text(text);
+                        if (input.changed() || up || down || input.gained_focus())
+                            && i == self.cursor
+                        {
                             r.scroll_to_me(None);
                         }
                         if r.clicked() {
@@ -348,6 +385,12 @@ impl App {
                         }
                     }
                 });
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.weak(format!("{} 项", filtered.len()));
+                ui.add_space(6.);
+                ui.weak("↑ ↓ 选择     回车打开     Esc 关闭");
+            });
             if ui.input(|i| i.key_pressed(Key::Enter)) {
                 action = Some(filtered[self.cursor].1.clone());
             }
