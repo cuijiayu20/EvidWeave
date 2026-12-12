@@ -135,28 +135,34 @@ impl Summary {
 
     fn summary(&self, ui: &mut Ui, db: &Db) {
         let p = Palette::from_ui(ui);
-        Frame::new()
-            .fill(p.bg)
-            .corner_radius(10)
-            .inner_margin(12)
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.columns(5, |cols| {
-                    for (col, (value, caption)) in cols.iter_mut().zip([
-                        (self.experiments.len().to_string(), "涉及实验"),
-                        (
-                            format!("{} / {}", self.versions.len(), db.versions.keys().filter(|id| !super::evaluation_tools::is_tool(db, id)).count()),
-                            "模型和版本 · 已选 / 全部",
-                        ),
-                        (self.runs.len().to_string(), "运行次数（去重）"),
-                        (self.compared.to_string(), "可排名项"),
-                        (self.tied.to_string(), "并列第一项"),
-                    ]) {
-                        col.label(theme::text(caption, theme::SMALL).color(p.muted));
-                        col.label(theme::text(value, 21.).strong().color(p.ink));
-                    }
-                });
-            });
+        ui.columns(5, |cols| {
+            for (col, (value, caption)) in cols.iter_mut().zip([
+                (self.experiments.len().to_string(), "涉及实验"),
+                (
+                    format!(
+                        "{} / {}",
+                        self.versions.len(),
+                        db.versions
+                            .keys()
+                            .filter(|id| !super::evaluation_tools::is_tool(db, id))
+                            .count()
+                    ),
+                    "模型和版本 · 已选 / 全部",
+                ),
+                (self.runs.len().to_string(), "运行次数（去重）"),
+                (self.compared.to_string(), "可排名项"),
+                (self.tied.to_string(), "并列第一项"),
+            ]) {
+                theme::sub_card_frame(&p)
+                    .inner_margin(egui::Margin::symmetric(12, 10))
+                    .show(col, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(theme::text(caption, theme::SMALL).color(p.muted));
+                        ui.add_space(2.);
+                        ui.label(theme::text(value, 22.).strong().color(p.ink));
+                    });
+            }
+        });
     }
 }
 
@@ -250,11 +256,7 @@ fn title(g: &Group) -> String {
     format!("{} · {}", metric_label(&g.metric), g.slice)
 }
 fn card(p: &Palette) -> Frame {
-    Frame::new()
-        .fill(p.panel)
-        .stroke(Stroke::new(1., p.line))
-        .corner_radius(11)
-        .inner_margin(12)
+    theme::card_frame(p)
 }
 fn label(ui: &Ui, area: Rect, s: &str, color: Color32, size: f32, center: bool) {
     let mut job = egui::text::LayoutJob::default();
@@ -311,37 +313,46 @@ impl Statistics {
         let mut jump = None;
         let (all, excluded) = ranking::analyze(db);
         let p = Palette::from_ui(ui);
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.path, false, "统计总览");
-            ui.selectable_value(&mut self.path, true, "模型版本线");
-            ui.add_space(12.);
-            if !self.path && !all.is_empty() {
-                let datasets = all.iter().map(|g| g.dataset.as_str()).collect();
-                filter(ui, "全部数据集", &mut self.dataset, &datasets, false);
-                let metrics = all
-                    .iter()
-                    .filter(|g| self.dataset.as_ref().is_none_or(|x| x == &g.dataset))
-                    .map(|g| g.metric.as_str())
-                    .collect();
-                filter(ui, "全部指标", &mut self.metric, &metrics, true);
-            }
-            if !self.path && !excluded.is_empty() {
-                ui.menu_button(format!("未纳入 · {}", excluded.len()), |ui| {
-                    ui.set_max_width(420.);
-                    ScrollArea::vertical().max_height(360.).show(ui, |ui| {
-                        for (id, why) in &excluded {
-                            if let Some(c) = db.comparisons.get(id) {
-                                if ui.link(&c.title).clicked() {
-                                    jump = Some(Jump::Comparison(id.clone()));
-                                    ui.close();
-                                }
-                                ui.weak(why);
-                                ui.separator();
-                            }
-                        }
-                    });
+        theme::toolbar_card(&p).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                theme::segmented_bar(ui, |ui| {
+                    if theme::segment(ui, !self.path, "统计总览").clicked() {
+                        self.path = false;
+                    }
+                    if theme::segment(ui, self.path, "模型版本线").clicked() {
+                        self.path = true;
+                    }
                 });
-            }
+                ui.add_space(8.);
+                if !self.path && !all.is_empty() {
+                    let datasets = all.iter().map(|g| g.dataset.as_str()).collect();
+                    filter(ui, "全部数据集", &mut self.dataset, &datasets, false);
+                    let metrics = all
+                        .iter()
+                        .filter(|g| self.dataset.as_ref().is_none_or(|x| x == &g.dataset))
+                        .map(|g| g.metric.as_str())
+                        .collect();
+                    filter(ui, "全部指标", &mut self.metric, &metrics, true);
+                }
+                if !self.path && !excluded.is_empty() {
+                    ui.menu_button(format!("未纳入 · {}", excluded.len()), |ui| {
+                        ui.set_max_width(420.);
+                        ScrollArea::vertical().max_height(360.).show(ui, |ui| {
+                            for (id, why) in &excluded {
+                                if let Some(c) = db.comparisons.get(id) {
+                                    if ui.link(&c.title).clicked() {
+                                        jump = Some(Jump::Comparison(id.clone()));
+                                        ui.close();
+                                    }
+                                    ui.weak(why);
+                                    ui.separator();
+                                }
+                            }
+                        });
+                    });
+                }
+            });
         });
         let mut groups = all
             .iter()

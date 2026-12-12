@@ -526,71 +526,75 @@ impl MethodMapsState {
 
         // 顶部精简工具栏：侧栏折叠开关 + 新建图
         if !restricted {
-        ui.horizontal_wrapped(|ui| {
-            if let Some(map) = self.selected_map.as_ref().and_then(|id| db.method_maps.get(id)) {
-                if ui.button("整理归属").on_hover_text("修改方法流程名称，补充所属模型、版本或方案").clicked() {
-                    if !restricted {
-                        self.show_left = true;
-                        if narrow {
-                            self.show_right = false;
+        theme::toolbar_card(&palette).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                if let Some(map) = self.selected_map.as_ref().and_then(|id| db.method_maps.get(id)) {
+                    if ui.button("整理归属").on_hover_text("修改方法流程名称，补充所属模型、版本或方案").clicked() {
+                        if !restricted {
+                            self.show_left = true;
+                            if narrow {
+                                self.show_right = false;
+                            }
                         }
+                        self.draft = Some(MapDraft::edit(map));
                     }
-                    self.draft = Some(MapDraft::edit(map));
                 }
-            }
-            let left_btn = if self.show_left {
-                "◂ 收起列表"
-            } else {
-                "▸ 方法流程列表"
-            };
-            if ui
-                .button(left_btn)
-                .on_hover_text("显示或收起方法流程列表")
-                .clicked()
-            {
-                self.show_left = !self.show_left;
-                if self.show_left && narrow {
-                    self.show_right = false;
-                }
-                self.camera.request_fit();
-            }
-            let right_btn = if self.show_right {
-                "收起属性 ▸"
-            } else {
-                "◂ 节点属性"
-            };
-            if ui
-                .button(right_btn)
-                .on_hover_text("查看节点说明与对应实现")
-                .clicked()
-            {
-                self.show_right = !self.show_right;
-                self.camera.request_fit();
-            }
-            if ui
-                .small_button(if !self.show_left && !self.show_right {
-                    "退出专注画布"
+                let left_btn = if self.show_left {
+                    "◂ 收起列表"
                 } else {
-                    "专注大画布"
-                })
-                .on_hover_text("收起两侧边栏，全宽查看方法流程")
-                .clicked()
-            {
-                if !self.show_left && !self.show_right {
-                    self.show_left = true;
-                } else {
-                    self.show_left = false;
-                    self.show_right = false;
+                    "▸ 方法流程列表"
+                };
+                if ui
+                    .button(left_btn)
+                    .on_hover_text("显示或收起方法流程列表")
+                    .clicked()
+                {
+                    self.show_left = !self.show_left;
+                    if self.show_left && narrow {
+                        self.show_right = false;
+                    }
+                    self.camera.request_fit();
                 }
-            }
-            ui.separator();
-            ui.label(theme::text("从输入到输出", theme::TITLE).strong());
-            ui.separator();
-            if ui.button("＋ 新建方法流程").clicked() {
-                self.draft = Some(MapDraft { kind: MethodMapKind::Hybrid, ..Default::default() });
-            }
+                let right_btn = if self.show_right {
+                    "收起属性 ▸"
+                } else {
+                    "◂ 节点属性"
+                };
+                if ui
+                    .button(right_btn)
+                    .on_hover_text("查看节点说明与对应实现")
+                    .clicked()
+                {
+                    self.show_right = !self.show_right;
+                    self.camera.request_fit();
+                }
+                if ui
+                    .button(if !self.show_left && !self.show_right {
+                        "退出专注画布"
+                    } else {
+                        "专注大画布"
+                    })
+                    .on_hover_text("收起两侧边栏，全宽查看方法流程")
+                    .clicked()
+                {
+                    if !self.show_left && !self.show_right {
+                        self.show_left = true;
+                    } else {
+                        self.show_left = false;
+                        self.show_right = false;
+                    }
+                }
+                ui.separator();
+                ui.label(theme::text("从输入到输出", theme::TITLE).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::primary_button(ui, "＋ 新建方法流程").clicked() {
+                        self.draft = Some(MapDraft { kind: MethodMapKind::Hybrid, ..Default::default() });
+                    }
+                });
+            });
         });
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         }
         self.edit_map(ui, db, submit)?;
 
@@ -603,41 +607,46 @@ impl MethodMapsState {
             super::graph_canvas::column_widths(ui, show_left, self.show_right);
 
         ui.horizontal_top(|ui| -> Result<(), String> {
-            // 左栏：图列表（可折叠）
+            // 左栏：图列表（可折叠，独立卡片容器）
             if show_left {
                 ui.vertical(|ui| {
                     ui.set_width(left_w);
-                    egui::ScrollArea::vertical()
-                        .id_salt("mm_left_list")
+                    theme::sub_card_frame(&palette)
+                        .inner_margin(10)
                         .show(ui, |ui| {
-                            ui.strong("方法流程列表");
-                            ui.add_space(4.0);
-                            if db.method_maps.is_empty() {
-                                ui.weak("先选择模型、版本或方案，再创建方法流程。");
-                            }
-                            for (key,group) in rc_core::card_library::frameworks(db,space_db) {
-                                let current=self.selected_map.as_ref().is_some_and(|m|group.maps.contains(m));
-                                let label=format!("{}  ·  {} 张图",group.title,group.maps.len());
-                                egui::CollapsingHeader::new(label).id_salt(key).default_open(current).show(ui,|ui| {
-                                    for id in &group.maps {
-                                        let mm=&db.method_maps[id];
-                                        let mut name=tree_names::map_title(db,mm);
-                                        if !mm.unspecified_loop_exits().is_empty(){name.push_str("  ⚠");}
-                                        if !tree_names::has_parent(db,mm){name.push_str(" · 待归属");}
-                                        let active=self.selected_map.as_ref()==Some(id);
-                                        if ui.selectable_label(active,name).clicked(){
-                                            let editing = self.draft.as_ref().is_some_and(|d| d.editing.is_some());
-                                            self.focus(id,"");
-                                            if editing || !tree_names::has_parent(db,mm) {
-                                                self.draft=Some(MapDraft::edit(mm));
+                            ui.set_width((left_w - 22.0).max(80.0));
+                            egui::ScrollArea::vertical()
+                                .id_salt("mm_left_list")
+                                .show(ui, |ui| {
+                                ui.strong("方法流程列表");
+                                ui.add_space(4.0);
+                                if db.method_maps.is_empty() {
+                                    ui.weak("先选择模型、版本或方案，再创建方法流程。");
+                                }
+                                for (key,group) in rc_core::card_library::frameworks(db,space_db) {
+                                    let current=self.selected_map.as_ref().is_some_and(|m|group.maps.contains(m));
+                                    let label=format!("{}  ·  {} 张图",group.title,group.maps.len());
+                                    egui::CollapsingHeader::new(label).id_salt(key).default_open(current).show(ui,|ui| {
+                                        for id in &group.maps {
+                                            let mm=&db.method_maps[id];
+                                            let mut name=tree_names::map_title(db,mm);
+                                            if !mm.unspecified_loop_exits().is_empty(){name.push_str("  ⚠");}
+                                            if !tree_names::has_parent(db,mm){name.push_str(" · 待归属");}
+                                            let active=self.selected_map.as_ref()==Some(id);
+                                            if ui.selectable_label(active,name).clicked(){
+                                                let editing = self.draft.as_ref().is_some_and(|d| d.editing.is_some());
+                                                self.focus(id,"");
+                                                if editing || !tree_names::has_parent(db,mm) {
+                                                    self.draft=Some(MapDraft::edit(mm));
+                                                }
                                             }
                                         }
-                                    }
-                                });
-                            }
-                        });
+                                    });
+                                }
+                            });
+                    });
                 });
-                ui.separator();
+                ui.add_space(6.0);
             }
 
             let Some(map_id) = self.selected_map.clone() else {
@@ -1162,11 +1171,15 @@ impl MethodMapsState {
                 });
             });
 
-            // 右栏：节点属性、层级操作、源码预览与基线实现映射（可折叠）
+            // 右栏：节点属性、层级操作、源码预览与基线实现映射（可折叠，独立卡片容器）
             if self.show_right && right_w>0.0 {
-                ui.separator();
+                ui.add_space(6.0);
                 ui.vertical(|ui| {
                     ui.set_width(right_w);
+                    theme::sub_card_frame(&palette)
+                        .inner_margin(10)
+                        .show(ui, |ui| {
+                        ui.set_width((right_w - 22.0).max(100.0));
                     ui.horizontal(|ui| {
                         ui.strong("属性");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
@@ -1754,6 +1767,7 @@ impl MethodMapsState {
                                 });
                             }
                         });
+                    });
                 });
             }
 

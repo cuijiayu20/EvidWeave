@@ -161,8 +161,7 @@ pub fn related_work(ui: &mut Ui, page: Page) -> Option<Page> {
     ui.horizontal_wrapped(|ui| {
         ui.weak("相关工作");
         for &destination in pages {
-            if ui
-                .link(destination.name())
+            if crate::theme::chip_button(ui, destination.name())
                 .on_hover_text(destination.help())
                 .clicked()
             {
@@ -175,15 +174,27 @@ pub fn related_work(ui: &mut Ui, page: Page) -> Option<Page> {
 
 fn group_links(ui: &mut Ui, group: &PageGroup) -> Option<Page> {
     let mut open = None;
-    ui.heading(group.name);
-    ui.separator();
-    for &page in group.pages {
-        if ui.link(page.name()).clicked() {
-            open = Some(page);
+    let p = crate::theme::Palette::from_ui(ui);
+    crate::theme::card_frame(&p).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(crate::theme::text(group.name, crate::theme::TITLE).strong());
+        ui.add_space(6.0);
+        for &page in group.pages {
+            egui::Frame::new()
+                .fill(p.bg)
+                .stroke(egui::Stroke::new(1.0, p.line))
+                .corner_radius(8)
+                .inner_margin(egui::Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    if crate::theme::chip_button(ui, page.name()).clicked() {
+                        open = Some(page);
+                    }
+                    ui.small(page.help());
+                });
+            ui.add_space(5.0);
         }
-        ui.small(page.help());
-        ui.add_space(4.0);
-    }
+    });
     open
 }
 

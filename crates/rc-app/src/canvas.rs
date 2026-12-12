@@ -205,7 +205,12 @@ impl CanvasState {
             .ok_or("找不到模型根卡片")?;
         self.selected.retain(|id| db.cards.contains_key(id));
         if !compact {
-            self.toolbar(ui, submit, db, &parent, space_db)?;
+            let p = theme::Palette::from_ui(ui);
+            theme::toolbar_card(&p).show(ui, |ui| -> Result<(), String> {
+                ui.set_min_width(ui.available_width());
+                self.toolbar(ui, submit, db, &parent, space_db)
+            }).inner?;
+            ui.add_space(6.0);
             if !self.selected.is_empty()
                 && self.edit.is_none()
                 && self.edge.is_none()
@@ -510,7 +515,7 @@ impl CanvasState {
         space_db: Option<&Db>,
     ) -> Result<(), String> {
         ui.horizontal_wrapped(|ui| -> Result<(), String> {
-            if ui.button("新建卡片").clicked() {
+            if theme::primary_button(ui, "新建卡片").clicked() {
                 if let Some(model) = db.models.get(&parent.model_id) {
                     self.start_create(db, model.kind);
                 }

@@ -93,10 +93,11 @@ pub enum JumpTarget {
 pub fn badge(ui: &mut Ui, text: &str, fg: egui::Color32, bg: egui::Color32) {
     Frame::new()
         .fill(bg)
+        .stroke(Stroke::new(1.0, fg.gamma_multiply(0.22)))
         .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(6, 2))
+        .inner_margin(egui::Margin::symmetric(7, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(theme::META).color(fg));
+            ui.label(RichText::new(text).size(theme::META).color(fg).strong());
         });
 }
 
@@ -104,9 +105,9 @@ pub fn warn_box(ui: &mut Ui, text: &str) {
     let p = Palette::from_ui(ui);
     Frame::new()
         .fill(p.warn_bg)
-        .stroke(Stroke::new(1.0, p.warn))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(8)
+        .stroke(Stroke::new(1.0, p.warn.gamma_multiply(0.55)))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(11, 8))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("⚠").color(p.warn).strong());
@@ -117,11 +118,26 @@ pub fn warn_box(ui: &mut Ui, text: &str) {
 
 pub fn id_pill(ui: &mut Ui, id: &str) -> egui::Response {
     let p = Palette::from_ui(ui);
-    ui.add(
-        egui::Button::new(RichText::new(id).monospace().size(theme::META).color(p.flow))
-            .fill(p.flow_bg)
-            .corner_radius(CornerRadius::same(5)),
-    )
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = egui::vec2(7.0, 3.0);
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.weak_bg_fill = p.flow_bg;
+        w.inactive.bg_stroke = Stroke::new(1.0, p.flow.gamma_multiply(0.32));
+        w.hovered.weak_bg_fill = p.flow.gamma_multiply(0.18);
+        w.hovered.bg_stroke = Stroke::new(1.0, p.flow);
+        ui.add(
+            egui::Button::new(
+                RichText::new(id)
+                    .monospace()
+                    .size(theme::META)
+                    .color(p.flow)
+                    .strong(),
+            )
+            .corner_radius(CornerRadius::same(6))
+            .min_size(egui::vec2(0.0, 22.0)),
+        )
+    })
+    .inner
 }
 
 #[cfg(test)]

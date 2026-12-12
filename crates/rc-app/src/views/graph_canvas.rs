@@ -155,7 +155,7 @@ impl GraphCamera {
     }
 
     pub fn draw_background(&self, painter: &egui::Painter, rect: Rect, palette: &Palette) {
-        painter.rect_filled(rect, CornerRadius::same(10), palette.bg);
+        painter.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), palette.panel);
         let step = (24.0 * self.zoom).max(12.0);
         let start_x = rect.min.x + self.offset.x.rem_euclid(step);
         let start_y = rect.min.y + self.offset.y.rem_euclid(step);
@@ -163,14 +163,14 @@ impl GraphCamera {
         while y < rect.max.y {
             let mut x = start_x;
             while x < rect.max.x {
-                painter.circle_filled(pos2(x, y), 1.1, palette.dot);
+                painter.circle_filled(pos2(x, y), 1.05, palette.dot);
                 x += step;
             }
             y += step;
         }
         painter.rect_stroke(
             rect,
-            CornerRadius::same(10),
+            CornerRadius::same(theme::CARD_RADIUS),
             Stroke::new(1.0, palette.line),
             egui::StrokeKind::Inside,
         );
@@ -184,16 +184,23 @@ impl GraphCamera {
         nodes: &[(Pos, Vec2)],
         palette: &Palette,
     ) {
+        let dark = ui.visuals().dark_mode;
         let bar_rect = Rect::from_min_size(
-            pos2(canvas_rect.max.x - 224.0, canvas_rect.max.y - 38.0),
-            vec2(216.0, 30.0),
+            pos2(canvas_rect.max.x - 228.0, canvas_rect.max.y - 40.0),
+            vec2(220.0, 32.0),
         );
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar_rect));
         Frame::new()
-            .fill(palette.panel)
-            .stroke(Stroke::new(1.0, palette.line))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(egui::Margin::symmetric(6, 3))
+            .fill(palette.raised)
+            .stroke(Stroke::new(1.0, palette.border_strong))
+            .corner_radius(CornerRadius::same(9))
+            .inner_margin(egui::Margin::symmetric(7, 3))
+            .shadow(egui::epaint::Shadow {
+                offset: [0, 3],
+                blur: 10,
+                spread: 0,
+                color: egui::Color32::from_black_alpha(if dark { 52 } else { 18 }),
+            })
             .show(&mut child, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
