@@ -47,6 +47,10 @@ pub enum Role {
     CompetesWith,
     CoexistsWith,
     MotivatedBy,
+    /// 研究者标注的跨组件关联，不表示计算图的数据流。
+    RelatedComponent,
+    /// 实验关注的组件，不代表已经执行或验证。
+    Investigates,
 }
 
 /// `uses` 的附加角色：Run 在实验里是对照组还是实验组（R2）。
@@ -135,7 +139,7 @@ const ANY: &[Kind] = &[
 ];
 
 impl Role {
-    pub const ALL: [Role; 35] = [
+    pub const ALL: [Role; 37] = [
         Role::SourcedFrom,
         Role::Explains,
         Role::Predicts,
@@ -171,6 +175,8 @@ impl Role {
         Role::CompetesWith,
         Role::CoexistsWith,
         Role::MotivatedBy,
+        Role::RelatedComponent,
+        Role::Investigates,
     ];
 
     pub fn label(self) -> &'static str {
@@ -210,6 +216,8 @@ impl Role {
             Role::CompetesWith => "竞争解释",
             Role::CoexistsWith => "可能共同作用",
             Role::MotivatedBy => "改动动机",
+            Role::RelatedComponent => "关联组件",
+            Role::Investigates => "研究组件",
         }
     }
 
@@ -218,7 +226,8 @@ impl Role {
             Role::SourcedFrom | Role::Refines | Role::Targets => &[Kind::Question],
             Role::Explains | Role::Predicts | Role::CompetesWith | Role::CoexistsWith | Role::Challenges => &[Kind::Hypothesis],
             Role::Addresses => &[Kind::Hypothesis, Kind::Experiment],
-            Role::Retests => &[Kind::Experiment],
+            Role::Retests | Role::Investigates => &[Kind::Experiment],
+            Role::RelatedComponent => &[Kind::Lineage],
             Role::Concerns => &[Kind::Question, Kind::Hypothesis],
             Role::Affects | Role::RefinesPhenomenon => &[Kind::Phenomenon],
             Role::ReliesOn | Role::Under => &[Kind::Card],
@@ -270,6 +279,7 @@ impl Role {
             Role::FromPaper => &[Kind::Paper],
             Role::ImplementedBy => &[Kind::Solution],
             Role::BorrowsFrom => &[Kind::Lineage, Kind::Version],
+            Role::RelatedComponent | Role::Investigates => &[Kind::Lineage],
             Role::Plans => &[Kind::Version],
             Role::CompetesWith | Role::CoexistsWith | Role::Tests | Role::Formalizes => &[Kind::Hypothesis],
             Role::Uses => &[Kind::Run],
@@ -298,7 +308,8 @@ impl Role {
     pub fn codex_may_create(self) -> bool {
         !matches!(
             self,
-            Role::CompetesWith | Role::CoexistsWith | Role::Exhibits | Role::Answers | Role::About | Role::Refines | Role::Similar
+            Role::CompetesWith | Role::CoexistsWith | Role::Exhibits | Role::Answers
+                | Role::About | Role::Refines | Role::Similar | Role::RelatedComponent
         )
     }
 
@@ -308,7 +319,10 @@ impl Role {
     }
 
     pub fn symmetric(self) -> bool {
-        matches!(self, Role::Similar | Role::CompetesWith | Role::CoexistsWith)
+        matches!(
+            self,
+            Role::Similar | Role::CompetesWith | Role::CoexistsWith | Role::RelatedComponent
+        )
     }
 }
 
@@ -688,6 +702,34 @@ impl FromIterator<Link> for LinkSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_tree_component_links_roundtrip_and_keep_their_direction() {
+        use Role::{Investigates, RelatedComponent};
+        let mut set = LinkSet::new();
+        let pair = Link::new("lin_a", RelatedComponent, "lin_b");
+        assert_eq!(pair.clone().by(Author::Codex).check_shape(Layer::Project),
+            Err(LinkError::HumanOnly(RelatedComponent)));
+        assert!(pair.check_shape(Layer::Space).is_err());
+        assert!(Link::new("lin_a", RelatedComponent, "lin_a").check_shape(Layer::Project).is_err());
+        assert_eq!(set.insert_checked(pair, Layer::Project), Ok(true));
+        let reversed = Link::new("lin_b", RelatedComponent, "lin_a");
+        assert_eq!(set.insert_checked(reversed, Layer::Project), Ok(false));
+
+        let study = Link::new("exp_1", Investigates, "lin_b");
+        assert!(study.check_shape(Layer::Space).is_err());
+        assert!(Link::new("lin_b", Investigates, "exp_1").check_shape(Layer::Project).is_err());
+        assert_eq!(set.insert_checked(study, Layer::Project), Ok(true));
+        let (mut restored, errors) = LinkSet::parse_jsonl(&set.to_jsonl());
+        assert!(errors.is_empty());
+        assert_eq!(restored.len(), 2);
+        assert_eq!(restored.targets("lin_b", RelatedComponent).next().unwrap(), "lin_a");
+        assert_eq!(restored.sources("lin_a", RelatedComponent).next().unwrap(), "lin_b");
+        assert_eq!(restored.sources("lin_b", Investigates).next().unwrap(), "exp_1");
+        assert!(restored.find("lin_b", Investigates, "exp_1").is_none());
+        assert!(restored.remove("lin_b", RelatedComponent, "lin_a").is_some());
+        assert!(restored.find("lin_a", RelatedComponent, "lin_b").is_none());
+    }
 
     #[test]
     fn whitelist_kinds() {

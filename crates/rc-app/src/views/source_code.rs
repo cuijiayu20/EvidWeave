@@ -153,15 +153,7 @@ impl Draft {
         }))
     }
 }
-pub(super) fn compact(cr: &CodeRef) -> String {
-    let file = if cr.file.chars().count() > 20 {
-        let tail: String = cr.file.chars().rev().take(17).collect();
-        format!("…{}", tail.chars().rev().collect::<String>())
-    } else {
-        cr.file.clone()
-    };
-    format!("{file}:{}", cr.line)
-}
+
 fn snippet(path: &Path, line: u32) -> Result<String, &'static str> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(|_| "未找到本地文件，请核对根目录与相对路径。")?;
@@ -199,17 +191,20 @@ pub(super) fn show(ui: &mut Ui, root: Option<&Path>, cr: &CodeRef) {
         Err(_) => format!("原记录路径 · {}", cr.file),
     };
     ui.add(egui::Label::new(label).wrap().selectable(true));
-    ui.small(format!(
-        "第 {} 行 · {} · 版本 {}",
-        cr.line,
-        if cr.symbol.is_empty() {
-            "未指定符号"
-        } else {
-            &cr.symbol
-        },
-        if cr.commit.is_empty() { "未指定" } else { &cr.commit }
-    ));
-    root_label(ui, root);
+    let symbol = if cr.symbol.is_empty() {
+        "未指定符号"
+    } else {
+        &cr.symbol
+    };
+    ui.small(format!("第 {} 行 · {symbol}", cr.line));
+    ui.push_id((&cr.file, cr.line, &cr.symbol), |ui| {
+        ui.collapsing("源码根目录与版本", |ui| {
+            root_label(ui, root);
+            if !cr.commit.is_empty() {
+                ui.small(format!("代码版本 · {}", cr.commit));
+            }
+        });
+    });
     match location {
         Ok((_, p)) if p.is_file() => {
             ui.push_id((&cr.file, cr.line), |ui| {
@@ -217,7 +212,10 @@ pub(super) fn show(ui: &mut Ui, root: Option<&Path>, cr: &CodeRef) {
                     ui.small("预览的是本地源码，可能与记录的版本不同。");
                     match snippet(&p, cr.line) {
                         Ok(code) => {
-                            ui.label(RichText::new(code).monospace().size(theme::CAPTION));
+                            egui::ScrollArea::horizontal().show(ui, |ui| {
+                                let content = RichText::new(code).monospace().size(theme::CAPTION);
+                                ui.add(egui::Label::new(content).extend().selectable(true));
+                            });
                         }
                         Err(msg) => {
                             ui.weak(msg);

@@ -114,7 +114,7 @@ impl DeleteRequest {
                     let paper = db.papers.get(id).ok_or("所选文献卡已不存在，请刷新。")?;
                     if db.method_maps.values().any(|m| m.paper_ids.contains(id)) {
                         return Err(format!(
-                            "「{}」仍是方法图的文献出处，请先调整该图引用。",
+                            "「{}」仍是方法流程的文献出处，请先调整该图引用。",
                             paper.title
                         ));
                     }
@@ -223,7 +223,7 @@ impl DeleteRequest {
         }
         if removed_edges + removed_links > 0 {
             summary +=
-                &format!("\n同时移除 {removed_edges} 条画布连线、{removed_links} 条研究关联。");
+                &format!("\n同时移除 {removed_edges} 条画布连线、{removed_links} 条与其他记录的联系。");
         }
         if detached_anchors > 0 {
             summary += &format!("\n{detached_anchors} 段对照记录会解绑此卡，正文和历史摘录保留。");

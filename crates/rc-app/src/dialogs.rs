@@ -4,7 +4,7 @@ use crate::{
 };
 use egui::{Context, Key, RichText, TextEdit};
 use rc_core::{workspace, ModelKind, Store};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum DialogKind {
@@ -26,11 +26,11 @@ impl DialogKind {
     }
     fn help(self) -> &'static str {
         match self {
-            Self::NewSpace => "把相关项目放在同一空间，共享领域知识和文献。",
-            Self::OpenSpace => "选择包含 space.json 的空间文件夹。",
-            Self::NewProject => "在当前空间里记录研究问题、观察和实验，随时可以补充关联。",
-            Self::Register => "选择包含 project.json 的项目文件夹。项目会保留在原位置。",
-            Self::Migrate => "选择旧工作区所在的文件夹，将项目导入默认空间。",
+            Self::NewSpace => "填写名称即可自动保存。也可以选择父文件夹，空间中的项目会一起保存在这里。",
+            Self::OpenSpace => "选择已有的研究空间。",
+            Self::NewProject => "填写名称后，项目会自动保存在当前空间下。",
+            Self::Register => "选择已有项目的文件夹。原有资料会留在原处。",
+            Self::Migrate => "将旧工作区的项目导入当前空间，原文件保留在原位置。",
         }
     }
     fn needs_name(self) -> bool {
@@ -54,40 +54,78 @@ impl Dialog {
             first: true,
         }
     }
-    fn apply(&self, app: &mut App) -> Result<(), String> {
-        let name = self.name.trim();
+    fn selected_path(&self) -> Result<PathBuf, String> {
         let path = self.path.trim();
-        if self.kind.needs_name() && name.is_empty() {
+        if path.is_empty() {
+            return Err("请选择文件夹或填写绝对路径".into());
+        }
+        let p = if let Some(rest) = path.strip_prefix("~/") {
+            PathBuf::from(std::env::var_os("HOME").ok_or("找不到用户目录")?).join(rest)
+        } else {
+            PathBuf::from(path)
+        };
+        if !p.is_absolute() {
+            return Err("请填写绝对路径".into());
+        }
+        Ok(p)
+    }
+
+    // Use one resolver for both the location preview and the actual write.
+    fn destination(&self, space: &Path) -> Result<PathBuf, String> {
+        if !self.kind.needs_name() {
+            return self.selected_path();
+        }
+        let name = self.name.trim();
+        if name.is_empty() {
             return Err("请填写名称".into());
         }
-        let dest = if path.is_empty() {
-            if !self.kind.needs_name() {
-                return Err("请选择目录或填写绝对路径".into());
+        if matches!(name, "." | "..")
+            || name.contains(['/', '\\'])
+            || name.chars().any(char::is_control)
+            || Path::new(name).file_name() != Some(std::ffi::OsStr::new(name))
+        {
+            return Err("名称只能是一个文件夹名，不能包含路径。".into());
+        }
+        if self.kind == DialogKind::NewProject {
+            if !self.path.trim().is_empty() {
+                return Err("新项目保存在当前空间下，请只填写项目名称。".into());
             }
-            let mut c = Path::new(name).components();
-            if !matches!(c.next(), Some(Component::Normal(_))) || c.next().is_some() {
-                return Err("名称包含路径，请另行选择保存目录".into());
-            }
-            if self.kind == DialogKind::NewSpace {
-                settings::data_dir().join("Spaces").join(name)
-            } else {
-                app.space.root().join("projects").join(name)
-            }
+            return Ok(space.join("projects").join(name));
+        }
+        if self.path.trim().is_empty() {
+            return Ok(settings::data_dir().join("Spaces").join(name));
+        }
+        let parent = self.selected_path()?;
+        if parent.file_name() == Some(std::ffi::OsStr::new(name)) && parent.is_dir() {
+            // The user picked an existing folder named after the space.
+            // App::new_space checks that this folder is empty.
+            Ok(parent)
         } else {
-            let p = if let Some(rest) = path.strip_prefix("~/") {
-                PathBuf::from(std::env::var_os("HOME").ok_or("找不到用户目录")?).join(rest)
-            } else {
-                PathBuf::from(path)
-            };
-            if !p.is_absolute() {
-                return Err("请填写绝对路径".into());
-            }
-            p
-        };
+            Ok(parent.join(name))
+        }
+    }
+
+    fn apply(&self, app: &mut App) -> Result<(), String> {
+        let name = self.name.trim();
+        let dest = self.destination(app.space.root())?;
         match self.kind {
             DialogKind::OpenSpace => app.activate_space(Store::new(dest)),
-            DialogKind::NewSpace => app.new_space(&dest, name),
+            DialogKind::NewSpace => {
+                if dest.is_symlink() {
+                    return Err("空间目录不能是符号链接，请更换保存位置。".into());
+                }
+                app.new_space(&dest, name)
+            }
             DialogKind::NewProject => {
+                let parent = app.space.root().join("projects");
+                if parent.is_symlink() {
+                    return Err("项目目录指向了其他位置，无法在此新建项目。".into());
+                }
+                match dest.symlink_metadata() {
+                    Ok(_) => return Err("已有同名文件或文件夹。请更换项目名称，或关联已有项目。".into()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(format!("无法检查项目保存位置。{e}")),
+                }
                 let p = workspace::create_project(&app.space, &dest, name)
                     .map_err(|e| e.to_string())?;
                 app.refresh_space()?;
@@ -101,16 +139,8 @@ impl Dialog {
                 app.run(Action::Project(r.id))
             }
             DialogKind::Migrate => {
-                let default = settings::data_dir().join("Spaces/默认空间");
-                let s = if default.join("space.json").is_file() {
-                    Store::new(&default)
-                } else {
-                    Store::init_space(&default, "默认空间")
-                        .map_err(|e| e.to_string())?
-                        .0
-                };
-                let r = workspace::migrate_workspace(&s, &dest).map_err(|e| e.to_string())?;
-                app.activate_space(s)?;
+                let r = workspace::migrate_workspace(&app.space, &dest).map_err(|e| e.to_string())?;
+                app.refresh_space()?;
                 app.run(Action::Project(r.id))
             }
         }
@@ -145,37 +175,61 @@ impl App {
                         if d.first {
                             r.request_focus();
                         }
-                    }
-                    ui.strong(match d.kind {
-                        DialogKind::NewSpace | DialogKind::NewProject => "保存位置（选填）",
-                        DialogKind::OpenSpace => "空间文件夹",
-                        DialogKind::Register => "项目文件夹",
-                        DialogKind::Migrate => "旧工作区目录",
-                    });
-                    ui.horizontal(|ui| {
-                        let placeholder = if d.kind.needs_name() {
-                            "留空使用默认位置"
-                        } else {
-                            "选择文件夹或粘贴路径"
-                        };
-                        let reserve = if cfg!(target_os = "macos") { 93. } else { 20. };
-                        let r = ui.add(
-                            TextEdit::singleline(&mut d.path)
-                                .hint_text(placeholder)
-                                .margin(egui::Margin::symmetric(10, 8))
-                                .desired_width((ui.available_width() - reserve).max(55.)),
-                        );
-                        if d.first && !d.kind.needs_name() {
-                            r.request_focus();
+                        if r.changed() {
+                            d.problem = None;
                         }
-                        #[cfg(target_os = "macos")]
-                        if ui.button("选择…").clicked() {
-                            if let Some(path) = settings::pick_folder() {
-                                d.path = path.display().to_string();
+                    }
+                    if d.kind != DialogKind::NewProject {
+                        ui.strong(match d.kind {
+                            DialogKind::NewSpace => "保存空间的位置（可选）",
+                            DialogKind::OpenSpace => "空间文件夹",
+                            DialogKind::Register => "项目文件夹",
+                            DialogKind::Migrate => "旧工作区目录",
+                            DialogKind::NewProject => unreachable!(),
+                        });
+                        ui.horizontal(|ui| {
+                            let placeholder = if d.kind == DialogKind::NewSpace {
+                                "留空使用默认位置"
+                            } else {
+                                "选择文件夹或粘贴路径"
+                            };
+                            let reserve = if cfg!(target_os = "macos") { 93. } else { 20. };
+                            let r = ui.add(
+                                TextEdit::singleline(&mut d.path)
+                                    .hint_text(placeholder)
+                                    .margin(egui::Margin::symmetric(10, 8))
+                                    .desired_width((ui.available_width() - reserve).max(55.)),
+                            );
+                            if d.first && !d.kind.needs_name() {
+                                r.request_focus();
+                            }
+                            if r.changed() {
                                 d.problem = None;
                             }
+                            #[cfg(target_os = "macos")]
+                            if ui.button("选择…").clicked() {
+                                if let Some(path) = settings::pick_folder() {
+                                    d.path = path.display().to_string();
+                                    d.problem = None;
+                                }
+                            }
+                        });
+                    }
+                    if d.kind == DialogKind::NewSpace {
+                        if !d.name.trim().is_empty() {
+                            match d.destination(self.space.root()) {
+                                Ok(path) => { ui.collapsing("查看保存位置", |ui| {
+                                    ui.add(egui::Label::new(path.display().to_string()).wrap());
+                                }); }
+                                Err(e) if d.problem.is_none() => { ui.colored_label(ui.visuals().error_fg_color, e); }
+                                Err(_) => {}
+                            }
                         }
-                    });
+                    } else if matches!(d.kind, DialogKind::NewProject | DialogKind::Migrate) {
+                        if let Some(space) = &self.space_db.space {
+                            ui.weak(format!("项目将保存在「{}」中。", space.name));
+                        }
+                    }
                     if let Some(e) = &d.problem {
                         ui.colored_label(ui.visuals().error_fg_color, e);
                     }
@@ -223,6 +277,8 @@ impl App {
             )
         }));
         if let Some((_, db)) = &self.project {
+            items.push((Page::Overview.name().into(), Action::Page(Page::Overview)));
+            items.push((Page::Statistics.name().into(), Action::Page(Page::Statistics)));
             items.push((Page::Guide.name().into(), Action::Page(Page::Guide)));
             for group in crate::navigation::PROJECT_GROUPS {
                 for &page in group.pages {
@@ -231,23 +287,25 @@ impl App {
             }
             items.extend(db.method_maps.values().map(|m| {
                 (
-                    format!("方法与流程  ·  {}  {}", m.title, m.id),
+                    format!("方法流程  ·  {}", crate::views::tree_names::map_title(db, m)),
                     Action::Jump(crate::views::JumpTarget::MethodNode {
                         map_id: m.id.clone(),
                         node_id: m.nodes.first().map(|n| n.id.clone()).unwrap_or_default(),
                     }),
                 )
             }));
-            items.extend(db.baselines.values().map(|b| {
-                (
-                    format!("基线实现  ·  {}  {}", b.name, b.id),
-                    Action::Jump(crate::views::JumpTarget::BaselineComponent {
-                        baseline_id: b.id.clone(),
-                        version_id: b.root_version_id.clone().unwrap_or_default(),
-                        lineage_id: None,
-                    }),
-                )
-            }));
+            items.extend(db.baselines.values()
+                .filter(|b| !crate::views::evaluation_tools::is_tool_model(db, &b.id))
+                .map(|b| (
+                    format!("版本树  ·  {}", crate::views::tree_names::baseline_title(db, &b.id)),
+                    Action::Jump(crate::views::JumpTarget::ModelTree(b.id.clone())),
+                )));
+            items.extend(db.versions.values()
+                .filter(|v| !crate::views::evaluation_tools::is_tool(db, &v.id))
+                .filter_map(|v| Some((
+                    format!("版本  ·  {}", crate::views::tree_names::version_title(db, &v.id)),
+                    Action::Jump(crate::views::project_tree::architecture(db, &v.id)?),
+                ))));
             items.extend(db.phenomena.values().map(|p| {
                 (
                     format!("现象  ·  {}  {}", p.title, p.id),
@@ -400,5 +458,116 @@ impl App {
         } else if !modal.should_close() {
             self.palette = Some(query);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn app_at(space: &Path) -> App {
+        App::new(
+            &Context::default(),
+            crate::Options {
+                space: Some(space.to_owned()),
+                appearance: Some(settings::Appearance::Light),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn space45_space_preview_and_project_creation_use_the_same_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut app = app_at(&root.join("初始空间"));
+        let mut space = Dialog::new(DialogKind::NewSpace);
+        space.name = "视觉研究".into();
+        assert_eq!(
+            space.destination(app.space.root()).unwrap(),
+            settings::data_dir().join("Spaces/视觉研究")
+        );
+        space.path = root.display().to_string();
+        let path = root.join("视觉研究");
+        assert_eq!(space.destination(app.space.root()).unwrap(), path);
+        fs::create_dir(&path).unwrap();
+        space.path = path.display().to_string();
+        space.apply(&mut app).unwrap();
+        assert!(path.join("space.json").is_file());
+        assert!(!path.join("视觉研究").exists());
+
+        let mut project = Dialog::new(DialogKind::NewProject);
+        for name in ["", ".", "..", "../外部", "嵌套/项目", "末尾/", r"..\其他"] {
+            project.name = name.into();
+            assert!(project.destination(&path).is_err(), "{name}");
+        }
+        project.name = "雨天检测".into();
+        project.path = root.display().to_string();
+        assert!(project.apply(&mut app).is_err());
+        project.path.clear();
+        let dest = path.join("projects/雨天检测");
+        assert_eq!(project.destination(&path).unwrap(), dest);
+        project.apply(&mut app).unwrap();
+        let before = fs::read(dest.join("project.json")).unwrap();
+        assert!(project.apply(&mut app).is_err());
+        assert_eq!(fs::read(dest.join("project.json")).unwrap(), before);
+        project.name = "预留目录".into();
+        let occupied = path.join("projects/预留目录");
+        fs::create_dir(&occupied).unwrap();
+        assert!(project.apply(&mut app).is_err());
+        assert!(fs::read_dir(occupied).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn space45_register_keeps_external_location_and_migration_stays_in_current_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let current = root.join("自选空间");
+        let mut app = app_at(&current);
+        let external = root.join("外部项目");
+        Store::init_project(&external, "外部项目").unwrap();
+        let mut register = Dialog::new(DialogKind::Register);
+        register.path = external.display().to_string();
+        register.apply(&mut app).unwrap();
+        assert_eq!(app.project.as_ref().unwrap().0.root(), external.canonicalize().unwrap());
+        assert!(!current.join("projects/外部项目").exists());
+
+        let legacy = root.join("旧工作区");
+        fs::create_dir(&legacy).unwrap();
+        let raw = r#"{"cards":{"p":{"kind":"project","title":"原项目"},"x":{"kind":"component","parentId":"p","title":"编码"}}}"#;
+        fs::write(legacy.join("workspace.json"), raw).unwrap();
+        let mut migrate = Dialog::new(DialogKind::Migrate);
+        migrate.path = legacy.display().to_string();
+        migrate.apply(&mut app).unwrap();
+        assert_eq!(app.space.root(), current);
+        let dest = app.project.as_ref().unwrap().0.root().to_owned();
+        assert!(dest.starts_with(current.canonicalize().unwrap().join("projects")));
+        migrate.apply(&mut app).unwrap();
+        assert_eq!(app.project.as_ref().unwrap().0.root(), dest);
+        assert_eq!(fs::read_to_string(legacy.join("workspace.json")).unwrap(), raw);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn space45_project_rejects_folder_and_dangling_symlinks() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let space = dir.path().join("空间");
+        let mut app = app_at(&space);
+        let mut project = Dialog::new(DialogKind::NewProject);
+        project.name = "检索".into();
+        let outside = dir.path().join("外部");
+        fs::create_dir(&outside).unwrap();
+        let projects = space.join("projects");
+        symlink(&outside, &projects).unwrap();
+        assert!(project.apply(&mut app).is_err());
+        assert!(fs::read_dir(&outside).unwrap().next().is_none());
+        fs::remove_file(&projects).unwrap();
+        fs::create_dir(&projects).unwrap();
+        symlink(outside.join("尚不存在"), projects.join("检索")).unwrap();
+        assert!(project.apply(&mut app).is_err());
+        assert!(projects.join("检索").is_symlink());
     }
 }

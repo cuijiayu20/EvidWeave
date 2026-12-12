@@ -3,6 +3,7 @@
 //! 不依赖界面。实体、links、推导规则、存储、指纹都能在没有窗口时测试，
 //! rc-cli 和 rc-app 共用这一层。
 
+pub mod card_library;
 pub mod derive;
 pub mod comparison;
 pub mod evidence;
@@ -13,6 +14,7 @@ pub use evolution::Revision;
 pub mod export;
 pub mod fingerprint;
 pub mod links;
+pub mod map_rules;
 pub mod materials;
 pub mod model;
 mod project_guide;

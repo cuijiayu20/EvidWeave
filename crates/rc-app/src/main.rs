@@ -30,6 +30,9 @@ enum StartPage {
 struct Options {
     space: Option<PathBuf>,
     demo: bool,
+    focus: Option<String>,
+    comparisons: Vec<String>,
+    compare_experiments: Vec<String>,
     cli_open: bool,
     page: Option<StartPage>,
     tab: usize,
@@ -51,10 +54,26 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
                 result.screenshot =
                     Some(args.next().ok_or("--screenshot 需要 PNG 文件路径")?.into())
             }
+            Some("--compare-experiment") => {
+                result.compare_experiments.push(args.next().and_then(|s|s.into_string().ok()).ok_or("请提供实验 ID")?);
+                result.page.get_or_insert(StartPage::Work(shell::Page::Overview));
+            }
+            Some("--focus" | "--comparison") => {
+                let id = args.next().and_then(|s| s.into_string().ok()).ok_or("请提供记录 ID")?;
+                if arg == "--focus" { result.focus = Some(id); } else { result.comparisons.push(id); }
+                result.page.get_or_insert(StartPage::Work(shell::Page::Overview));
+            }
             Some("--page") => {
                 result.page = Some(match args.next().as_deref().and_then(|s| s.to_str()) {
                     Some("today") => StartPage::Work(shell::Page::Today),
                     Some("board") => StartPage::Work(shell::Page::Board),
+                    Some("version_path") => {result.tab=1; StartPage::Work(shell::Page::Statistics)}
+                    Some("statistics") => StartPage::Work(shell::Page::Statistics),
+                    Some("overview") => StartPage::Work(shell::Page::Overview),
+                    Some("experiment_tree") => {result.tab=2; StartPage::Work(shell::Page::Overview)}
+                    Some("components") => {result.tab=3; StartPage::Work(shell::Page::Overview)}
+                    Some("version_tree") => {result.tab=1; StartPage::Work(shell::Page::Overview)}
+                    Some("organize_maps") => {result.tab=1; StartPage::Work(shell::Page::MethodMaps)}
                     Some("guide") => StartPage::Work(shell::Page::Guide),
                     Some("settings") => StartPage::Work(shell::Page::Settings),
                     Some("backup") => StartPage::Work(shell::Page::Backup),
@@ -63,11 +82,13 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
                     Some("compare") => StartPage::Work(shell::Page::Compare),
                     Some("domain") => StartPage::Work(shell::Page::Domain),
                     Some("ideal") => StartPage::Work(shell::Page::Ideal),
-                    Some("metro") => StartPage::Work(shell::Page::Metro),
+                    Some("metro" | "reasoning") => StartPage::Work(shell::Page::Metro),
+                    Some("methods") => {result.tab=1; StartPage::Work(shell::Page::Metro)}
                     Some("method_maps") => StartPage::Work(shell::Page::MethodMaps),
                     Some("baselines") => StartPage::Work(shell::Page::Baselines),
                     Some("phenomena") => StartPage::Work(shell::Page::Phenomena),
                     Some("observations") => {result.tab=1; StartPage::Work(shell::Page::Phenomena)}
+                    Some("error_images") => {result.tab=3; StartPage::Work(shell::Page::Phenomena)}
                     Some("retests") => {result.tab=2; StartPage::Work(shell::Page::Phenomena)}
                     Some("predictions") => {result.tab=1; StartPage::Work(shell::Page::Research)}
                     Some("solutions") => {result.tab=2; StartPage::Work(shell::Page::Research)}
@@ -84,7 +105,7 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
                     Some("splash") => StartPage::Splash,
                     _ => {
                         return Err(
-                            "--page 需要 guide|settings|backup|today|board|space_domain|inbox|compare|domain|ideal|metro|method_maps|baselines|phenomena|observations|retests|research|predictions|solutions|experiments|comparisons|run_context|claims|evolution|runs_compare|cli|submissions|outputs|splash"
+                            "--page 需要 overview|version_tree|experiment_tree|components|organize_maps|statistics|version_path|guide|settings|backup|today|board|space_domain|inbox|compare|domain|ideal|reasoning|metro|methods|method_maps|baselines|phenomena|observations|error_images|retests|research|predictions|solutions|experiments|comparisons|run_context|claims|evolution|runs_compare|cli|submissions|outputs|splash"
                                 .into(),
                         )
                     }
@@ -99,7 +120,7 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
             }
             Some("--demo") => result.demo = true,
             Some("-h" | "--help") => {
-                println!("rc-app [--space <目录>] [--demo] [--page guide|settings|backup|cli|board|compare|domain|ideal|…] [--appearance light|dark] [--screenshot <PNG>]");
+                println!("rc-app [--space <目录>] [--demo] [--page overview|statistics|guide|settings|backup|cli|board|compare|domain|ideal|…] [--focus <版本、实验、运行、评测或方法流程 ID>] [--comparison <比较 ID>] [--compare-experiment <实验 ID>] [--appearance light|dark] [--screenshot <PNG>]");
                 std::process::exit(0);
             }
             Some(a) if a.starts_with("-psn_") => {}
@@ -113,7 +134,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/app-icon.png"))?;
     let viewport = egui::ViewportBuilder::default()
         .with_icon(icon)
-        .with_title("研脉 · EvidWeave")
+        .with_title("研脉")
         .with_inner_size([1360.0, 850.0])
         .with_min_inner_size([920.0, 610.0]);
     #[cfg(target_os = "macos")]

@@ -1,4 +1,4 @@
 interface:
-  display_name: "研脉 · EvidWeave CLI"
-  short_description: "使用研脉命令行查询、记录与核对科研证据，或从源码构建应用"
-  default_prompt: "用 $evidweave-cli 查看当前研脉项目，说明各项结论引用了哪些实验和评测。"
+  display_name: "研脉 · 科研记录与分析"
+  short_description: "整理口述和实验数据，画图比较结果，追踪异常并回看每次改进的依据"
+  default_prompt: "用 $evidweave-cli 整理我给的材料，画出关键变化，讲清哪些判断有证据、还有什么问题需要核实。"

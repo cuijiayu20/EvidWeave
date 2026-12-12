@@ -902,7 +902,7 @@ pub fn capability_diagnostics(
     };
 
     let measure_ids = measured_runs(db, capability_id);
-    let eval_for_criterion = |crit: &MetricCriterion, runs: &BTreeSet<&str>| -> Vec<EvalMatch> {
+    let eval_for_criterion = |crit: &MetricCriterion, runs: &BTreeSet<&str>, constraint: bool| {
         let mut matches = Vec::new();
         let slice = db.slices.get(&crit.slice_id);
         let records: Vec<_> = db
@@ -943,7 +943,7 @@ pub fn capability_diagnostics(
                 Some("评测口径或样本覆盖未记录")
             } else if run.rerun_scope.is_some() {
                 Some("须核对补跑样本覆盖")
-            } else if protocols.len() != 1 {
+            } else if !constraint && protocols.len() != 1 {
                 Some("同一指标存在不同协议、样本数或脚本版本")
             } else {
                 None
@@ -960,7 +960,16 @@ pub fn capability_diagnostics(
             let delta = reason
                 .is_none()
                 .then(|| control.map_or(ev.value - crit.target, |base| base - ev.value));
-            matches.push(EvalMatch {
+            // Absolute bounds apply to each observation. MaxDrop uses only
+            // the same baseline and exact evaluation scope via control_value.
+            // Label distinct scopes so a passing P50 cannot hide a failing P95.
+            let scope = (constraint && protocols.len() > 1).then(|| {
+                format!(
+                    "{} · {} 个样本 · {}",
+                    ev.protocol, ev.sample_count, ev.eval_script_version
+                )
+            });
+            let matched = EvalMatch {
                 baseline_name: baseline_of_version(db, &run.version_id)
                     .map_or_else(|| run.version_id.clone(), |b| b.name.clone()),
                 version_id: run.version_id.clone(),
@@ -976,9 +985,10 @@ pub fn capability_diagnostics(
                     && crit.direction.satisfied(ev.value, crit.target, control),
                 slice_version_mismatch: ev.slice_version != crit.slice_version,
                 incomparable: reason.map(str::to_owned),
-            });
+            };
+            matches.push((matched, scope));
         }
-        matches.sort_by(|a, b| {
+        matches.sort_by(|(a, _), (b, _)| {
             a.baseline_name
                 .cmp(&b.baseline_name)
                 .then(a.eval_id.cmp(&b.eval_id))
@@ -986,7 +996,10 @@ pub fn capability_diagnostics(
         matches
     };
     if let Some(crit) = &cap.criterion_target {
-        diag.gap_matches = eval_for_criterion(crit, &measure_ids);
+        diag.gap_matches = eval_for_criterion(crit, &measure_ids, false)
+            .into_iter()
+            .map(|(m, _)| m)
+            .collect();
     }
     for cid in db.links.targets(&cap.id, Role::Under) {
         let Some(constraint) = db
@@ -1000,10 +1013,14 @@ pub fn capability_diagnostics(
             continue;
         };
         let runs = measured_runs(db, cid);
-        for m in eval_for_criterion(crit, &runs) {
+        for (m, scope) in eval_for_criterion(crit, &runs, true) {
+            let constraint_title = match scope {
+                Some(scope) => format!("{}（{}，分口径核对）", constraint.title, scope),
+                None => constraint.title.clone(),
+            };
             diag.constraint_checks.push(ConstraintCheck {
                 constraint_id: cid.clone(),
-                constraint_title: constraint.title.clone(),
+                constraint_title,
                 criterion: crit.clone(),
                 violated: m.incomparable.is_none() && !m.satisfied,
                 eval: m,

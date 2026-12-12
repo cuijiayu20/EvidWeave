@@ -569,6 +569,9 @@ impl Checker<'_> {
                     );
                 }
             } else if let Some(cmp)=db.comparisons.get(e) {
+                if cmp.experiment_id.as_ref().is_some_and(|id| id != &v.experiment_id) {
+                    self.err(&v.id, format!("比较 {e} 属于其他实验，请选择当前实验的比较"));
+                }
                 if !cmp.eval_ids().all(|id| v.evidence.contains(id)) {
                     self.err(&v.id, format!("判定引用比较 {e} 时需同时引用其两侧的原始评测"));
                 }

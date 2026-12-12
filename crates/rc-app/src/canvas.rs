@@ -36,6 +36,10 @@ pub struct CanvasState {
 }
 
 impl CanvasState {
+    pub(crate) fn layer_ids(&self, db: &Db) -> Vec<String> {
+        db.children(&self.parent).into_iter().map(|c|c.id.clone()).collect()
+    }
+
     pub fn after_replay(&mut self, db: &Db) {
         self.selected.retain(|id| db.cards.contains_key(id));
         self.edit = None;

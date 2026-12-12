@@ -1,7 +1,21 @@
-//! M2 原生界面视图（方法与流程、基线实现结构、今日与空间共享、研究推理链、七站地铁图与诊断矩阵）。
+//! M2 原生界面视图（方法与流程、基线实现结构、今日与空间共享、研究推理链、推理画布与诊断矩阵）。
 
 pub mod baselines;
 pub mod comparisons;
+pub(crate) mod comparison_windows;
+pub(crate) mod cards;
+pub(crate) mod tree_focus;
+pub(crate) mod tree_names;
+pub(crate) mod cross_analysis;
+pub(crate) mod evaluation_tools;
+pub(crate) mod error_image_io;
+mod image_anomaly;
+pub mod experiment_scope;
+pub mod project_tree;
+pub(crate) mod tree_create;
+pub(crate) mod version_relations;
+pub(crate) mod version_detail;
+mod metric_chart;
 pub mod evolution;
 pub mod observations;
 pub mod run_context;
@@ -9,7 +23,9 @@ pub mod solutions;
 pub mod graph_canvas;
 mod source_code;
 pub mod method_maps;
+pub(crate) mod framework;
 pub mod metro;
+pub(crate) mod reasoning;
 pub mod outputs;
 pub mod research;
 pub mod runs_compare;
@@ -21,19 +37,13 @@ use egui::{CornerRadius, Frame, RichText, Stroke, Ui};
 use rc_core::Id;
 
 fn version_label(db: &rc_core::Db, id: &str) -> String {
-    let Some(version) = db.versions.get(id) else { return id.to_owned() };
-    let name = version.label.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(id);
-    if let Some(baseline) = version.baseline_id.as_ref().and_then(|b| db.baselines.get(b)) {
-        if !name.starts_with(&baseline.name) {
-            return format!("{} · {name}", baseline.name);
-        }
-    }
-    name.to_owned()
+    tree_names::version_title(db, id)
 }
 
 /// 跨视图直达跳转目标（点击地铁图站点、证据胶囊、映射节点或今日待办均可往返）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JumpTarget {
+    MethodFramework { framework:Id, map:Id, query:String },
     MethodNode {
         map_id: Id,
         node_id: Id,
@@ -46,7 +56,19 @@ pub enum JumpTarget {
     CapabilityDiagnostics(Id),
     Phenomenon(Id),
     Observation(Id),
+    ErrorImage(Id),
     Comparison(Id),
+    CompareWindows(Vec<Id>),
+    CompareExperiments(Vec<Id>),
+    VersionMap { version: Id, map: Id },
+    ModelTree(Id),
+    VersionDetails(Id),
+    VersionExperiments(Id),
+    EditTree(project_tree::Edit),
+    NewComparison(Option<Id>),
+    EditExperimentLinks(Id),
+    ExperimentResults(Id),
+    ExperimentMetric { experiment: Id, metric: String },
     Revision(Id),
     Prediction(Id),
     RunContext(Id),
@@ -211,6 +233,7 @@ mod tests {
                 let _ = research
                     .show_phenomena(
                         ui,
+                        &proj_store,
                         &mut |db, c| history.submit(&proj_store, db, c),
                         &mut proj_db,
                         &space_db,
@@ -241,14 +264,16 @@ mod tests {
                         &space_db,
                     )
                     .unwrap();
-                let _ = metro.show_metro(ui, &proj_db, &space_db);
+                let _ = reasoning::Canvas::default().show(
+                    ui, &mut proj_db, &space_db, &mut |db, c| history.submit(&proj_store, db, c)
+                ).unwrap();
                 let _ = metro.show_diagnostics(ui, &proj_db, &space_db);
                 let _ = metro.show_coverage_matrix(ui, &proj_db, &space_db);
                 let mut subs = submissions::SubmissionsState::default();
                 let mut clipboard = crate::clipboard::Clipboard::default();
                 let _ = subs.show(ui, &proj_store, &mut proj_db, &space_db, &mut clipboard).unwrap();
                 let mut rc_cmp = runs_compare::RunsCompareState::default();
-                let _ = rc_cmp.show(ui, &proj_store, &proj_db);
+                let _ = rc_cmp.show(ui, &proj_store, &proj_db, proj_store.root());
                 let mut outs = outputs::OutputsState::default();
                 let _ = outs
                     .show(

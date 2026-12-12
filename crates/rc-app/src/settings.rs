@@ -28,7 +28,8 @@ pub struct Preferences {
     pub launched: bool,
     // Keep machine-specific checkout paths outside shared projects and backups.
     pub source_roots: std::collections::BTreeMap<PathBuf, PathBuf>,
-    pub hide_project_commands: bool,
+    // Local project selection per space; never stored in a shared project.
+    pub recent_projects: std::collections::BTreeMap<PathBuf, String>,
 }
 pub fn data_dir() -> PathBuf {
     std::env::var_os("RC_APP_DATA_DIR")
@@ -93,6 +94,20 @@ impl Preferences {
 }
 
 #[cfg(target_os = "macos")]
+pub fn pick_file(message: &str) -> Option<PathBuf> {
+    let panel = objc2_app_kit::NSOpenPanel::openPanel(objc2::MainThreadMarker::new()?);
+    panel.setMessage(Some(&objc2_foundation::NSString::from_str(message)));
+    panel.setCanChooseDirectories(false);
+    panel.setCanChooseFiles(true);
+    panel.setAllowsMultipleSelection(false);
+    (panel.runModal() == objc2_app_kit::NSModalResponseOK)
+        .then(|| panel.URL()?.to_file_path())
+        .flatten()
+}
+#[cfg(not(target_os = "macos"))]
+pub fn pick_file(_message: &str) -> Option<PathBuf> { None }
+
+#[cfg(target_os = "macos")]
 pub fn pick_folder() -> Option<PathBuf> {
     let panel = objc2_app_kit::NSOpenPanel::openPanel(objc2::MainThreadMarker::new()?);
     panel.setMessage(Some(&objc2_foundation::NSString::from_str("选择文件夹")));
@@ -141,12 +156,10 @@ mod tests {
         .unwrap();
         let mut pref = Preferences::load(dir.path()).unwrap();
         assert_eq!(pref.source_root(&first), first);
-        assert!(!pref.hide_project_commands);
         pref.set_source_root(&first, Some(src.clone())).unwrap();
-        pref.hide_project_commands = true;
         pref.save(dir.path()).unwrap();
         let mut restored = Preferences::load(dir.path()).unwrap();
-        assert!(restored.appearance == Appearance::Dark && restored.hide_project_commands);
+        assert!(restored.appearance == Appearance::Dark);
         assert_eq!(restored.source_root(&first), src.canonicalize().unwrap());
         assert_eq!(restored.source_root(&copy), copy);
         assert!(restored

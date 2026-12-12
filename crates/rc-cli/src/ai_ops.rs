@@ -2,6 +2,7 @@
 
 use rc_core::derive::{version_diff, version_research_chain};
 use rc_core::fingerprint::fingerprint;
+use rc_core::map_rules::{check_map_title, has_parent};
 use rc_core::{
     format_timestamp_ms, new_id, now_ms, Anomaly, Author, Baseline, BaselineComponent, Card, Claim,
     CodeRef, ComputeGraph, Criterion, Dataset, Db, Decision, Edge, ErrorPattern, Experiment,
@@ -42,7 +43,10 @@ pub const AI_GUIDE: &str = r#"# 研脉 EvidWeave CLI (`rc-cli`) — 项目操作
   rc-cli derive-version <项目> <父版本ID> <新版本名> [--note 改动说明] [--change 改动条目]
          [--commit C] [--param k=v] [--add-comp 组件名] [--parent-lin 父lin_] [--code file:line:sym]
          [--method-map mm_id] [--json]
-  rc-cli add-method-map <项目> <标题> [--kind architecture|flowchart|hybrid] [--baseline bl_id] [--version mv_id] [--json]
+  rc-cli add-method-map <项目> <标题> (--version mv_id | --baseline bl_id | --solution sol_id) [--kind architecture|flowchart|hybrid] [--json]
+      至少指定一个已存在的归属。尚无模型时可先创建方案，用 --solution 关联。已有版本主图会保留。
+      图名要说明对象与用途，例如「检索器候选重排流程」。不能只写数字或使用占位名，项目内去除空白后不得重名。
+      用 put method_map 补齐旧图归属时请保留原 ID 和节点，可填写 version_id、baseline_id 或 solution_ids。
   rc-cli add-method-node <项目> <mm_id> <标题> [--parent 父节点ID] [--kind module|step|decision|start|end]
          [--summary 简述] [--code file:line:sym] [--x 40] [--y 80] [--json]
   rc-cli add-method-edge <项目> <mm_id> <from_node> <to_node> [--label 标签] [--condition 条件] [--loop] [--exit 退出条件] [--json]
@@ -65,10 +69,15 @@ pub const AI_GUIDE: &str = r#"# 研脉 EvidWeave CLI (`rc-cli`) — 项目操作
   rc-cli put <项目> comparison '{"title":"调整锚点","left":["eval_0"],"right":["eval_1"],"coverage":"同一批目标","unit":"fraction","paired":true}'
   rc-cli put <项目> run_context '{"run_id":"run_1","training":"训练集 r1","inference":"测试集 r1","weights":"w1","environment":"实验机 A"}'
   以上为格式示例，ID 换成项目内相应对象。评测使用 eval_id，left 为参照，right 为比较对象。
-  get 返回 references，比较另含 analysis。inspect 的 comparison_counts 按评测与运行分别去重。
+  comparison 可用 experiment_id 指定实际使用两组全部运行的实验。未指定时按两组运行共同所属的实验查找。
+  get 返回 references，比较另含 analysis 和 experiment_ids，实验另含 comparison_ids。inspect 的 comparison_counts 按评测与运行分别去重。
   observation 可追加 experiment_ids、prediction_ids、evidence 数组，count / total / unit 记录发生比例。
+  prediction_matches 可按已关联的预测 ID 分别记录 consistent、contrary 或 inconclusive，未判断就留空。
   关联用途 discovery、unexpected、support、counterexample、boundary、retest 在 findings 内逐项标明。
   用 link 建立 addresses（实验回应问题）、retests（实验复测现象）、competes_with（竞争解释）、coexists_with（可能共同作用）、motivated_by（版本改动动机）。
+  项目内可用 link <项目> exp_1 investigates lin_1 标记实验研究的组件，不代表该实验已有实测。
+  研究者可用 link <项目> lin_1 related_component lin_2 标注双向关联。只需保存一次，可从任一端解除。
+  get 组件返回 related_component_ids 和 investigating_experiment_ids，get 实验返回 investigated_component_ids。
   引用已保存的比较作判定时，请同时传入比较 ID 和全部原始评测 ID。修订历史用 list / get revision 回看。
 "#;
 
@@ -524,6 +533,48 @@ pub fn cmd_get(root: &Path, source_root: &Path, id: &str, as_json: bool) -> Resu
     }
     if let Some(c) = db.comparisons.get(id) {
         payload["analysis"] = json!(c.analyze(&db));
+        payload["experiment_ids"] = json!(c.experiment_ids(&db));
+    }
+    if kind == Kind::Experiment {
+        let comparisons: Vec<_> = db.comparisons.values()
+            .filter(|c| c.experiment_ids(&db).iter().any(|exp| exp == id))
+            .map(|c| &c.id)
+            .collect();
+        payload["comparison_ids"] = json!(comparisons);
+        payload["investigated_component_ids"] =
+            json!(db.links.targets(id, Role::Investigates).collect::<Vec<_>>());
+    }
+    if kind == Kind::Lineage {
+        payload["related_component_ids"] =
+            json!(db.links.targets(id, Role::RelatedComponent).collect::<Vec<_>>());
+        payload["investigating_experiment_ids"] =
+            json!(db.links.sources(id, Role::Investigates).collect::<Vec<_>>());
+        // Only explicit mappings count. The same component can change names between
+        // snapshots or appear in another version without a mapping there.
+        let mut mappings = Vec::new();
+        for map in db.method_maps.values() {
+            for m in &map.mappings {
+                let ImplTarget::Component { lineage_id } = &m.target else { continue };
+                if lineage_id != id {
+                    continue;
+                }
+                let node = map.nodes.iter().find(|n| n.id == m.node_id);
+                let version = db.versions.get(&m.version_id);
+                let snapshot = db.snapshot_of_version(&m.version_id);
+                let component = snapshot.and_then(|s| s.components.iter().find(|c| c.lineage_id == id));
+                mappings.push(json!({
+                    "mapping_id": m.id, "method_map_id": map.id, "method_map_title": map.title,
+                    "node_id": m.node_id, "node_title": node.map(|n| &n.title),
+                    "baseline_id": m.baseline_id,
+                    "baseline_name": db.baselines.get(&m.baseline_id).map(|b| &b.name),
+                    "version_id": m.version_id, "version_label": version.and_then(|v| v.label.as_deref()),
+                    "snapshot_id": snapshot.map(|s| &s.id),
+                    "lineage_id": id, "component_title": component.map(|c| &c.title),
+                    "note": m.note,
+                }));
+            }
+        }
+        payload["method_mappings"] = Value::Array(mappings);
     }
     if kind == Kind::Version {
         let chain = version_research_chain(&db, id);
@@ -591,6 +642,23 @@ pub fn cmd_search(root: &Path, query: &str, as_json: bool) -> Result<bool, Strin
     Ok(true)
 }
 
+// Work on the command's in-memory copy before writing any files. Only maps
+// losing their final owner block an edit; unrelated legacy maps are untouched.
+fn protect_map_parents(db: &mut Db, edit: impl FnOnce(&mut Db)) -> Result<(), String> {
+    let bound: Vec<_> = db.method_maps.values()
+        .filter(|m| has_parent(db, m))
+        .map(|m| m.id.clone())
+        .collect();
+    edit(db);
+    for id in bound {
+        let map = &db.method_maps[&id];
+        if !has_parent(db, map) {
+            return Err(format!("请先为「{}」补充其他归属，再解除当前关联。", map.title));
+        }
+    }
+    Ok(())
+}
+
 pub fn cmd_put(
     root: &Path,
     source_root: &Path,
@@ -652,8 +720,50 @@ pub fn cmd_put(
     }
 
     match kind {
+        Kind::Version => {
+            let v: ModelVersion = serde_json::from_value(val.clone()).map_err(|e| e.to_string())?;
+            if let Some(old) = db.versions.get(&v.id) {
+                if db.runs.values().any(|run| run.version_id == v.id) {
+                    // Allow display metadata only. New version fields are protected by default.
+                    let editable = ModelVersion {
+                        label: v.label.clone(),
+                        note: v.note.clone(),
+                        method_map_id: v.method_map_id.clone(),
+                        ..old.clone()
+                    };
+                    if editable != v {
+                        return Err(format!(
+                            "已有运行引用版本 {}。仅可修改名称、备注和默认图。调整代码、结构或参数请用 derive-version 派生新版本。",
+                            v.id
+                        ));
+                    }
+                }
+                if old.method_map_id != v.method_map_id {
+                    if let Some(id) = &v.method_map_id {
+                        if !db.method_maps.contains_key(id) {
+                            return Err(format!("找不到默认图 {id}"));
+                        }
+                    }
+                    protect_map_parents(&mut db, |db| {
+                        db.put(v);
+                    })?;
+                }
+            }
+        }
         Kind::MethodMap => {
+            if db.project.is_none() {
+                return Err("请在项目内保存方法图。".into());
+            }
             let mut mm: MethodMap = serde_json::from_value(val).map_err(|e| e.to_string())?;
+            let old = db.method_maps.get(&mm.id);
+            if old.is_none_or(|m| m.title != mm.title) {
+                mm.title = mm.title.trim().to_owned();
+                check_map_title(&db, &mm.title, old.map(|m| m.id.as_str()))?;
+            }
+            // Older maps can be repaired without forcing a rename or migration.
+            if old.is_none_or(|m| has_parent(&db, m)) && !has_parent(&db, &mm) {
+                return Err("请为图保留一个已有的版本、基线、方案或文献归属。".into());
+            }
             for node in &mut mm.nodes {
                 normalize_code(source_root, &mut node.code_ref)?;
             }
@@ -713,6 +823,10 @@ pub fn cmd_put(
             updated.evidence = row.evidence.clone();
             updated.experiment_ids = row.experiment_ids.clone();
             updated.prediction_ids = row.prediction_ids.clone();
+            if old.prediction_matches.iter().any(|(id, value)| row.prediction_matches.get(id) != Some(value)) {
+                return Err("请保留原来对各条预测的判断，新的观察可另行补充。".into());
+            }
+            updated.prediction_matches = row.prediction_matches.clone();
             if updated != row
                 || !old.findings.iter().all(|f| row.findings.contains(f))
                 || !old.evidence.iter().all(|e| row.evidence.contains(e))
@@ -822,9 +936,21 @@ pub fn cmd_delete(root: &Path, kind_str: &str, id: &str, as_json: bool) -> Resul
     let (mut db, _) = store.load().map_err(|e| e.to_string())?;
     let kind = parse_kind(kind_str)?;
     rc_core::evidence::check_id(id, kind)?;
+    if kind == Kind::Version && db.runs.values().any(|run| run.version_id == id) {
+        return Err("已有运行引用该版本，不能删除。需要调整时请用 derive-version 派生新版本。".into());
+    }
     let refs = rc_core::evidence::references(&db, id);
     if !refs.is_empty() {
         return Err(format!("该记录仍被引用，请先检查 {}", refs.join("、")));
+    }
+    if matches!(kind, Kind::Baseline | Kind::Version | Kind::Solution | Kind::Paper) {
+        protect_map_parents(&mut db, |db| match kind {
+            Kind::Baseline => { db.baselines.remove(id); }
+            Kind::Version => { db.versions.remove(id); }
+            Kind::Solution => { db.solutions.remove(id); }
+            Kind::Paper => { db.papers.remove(id); }
+            _ => unreachable!(),
+        })?;
     }
     store.delete(kind, id).map_err(|e| e.to_string())?;
     let removed_links = db.links.remove_touching(id).len();
@@ -889,6 +1015,18 @@ pub fn cmd_unlink(
     let store = Store::new(root);
     let (mut db, _) = store.load().map_err(|e| e.to_string())?;
     let role = parse_role(role_str)?;
+    if role == Role::Uses && db.links.find(from, role, to).is_some() {
+        let cites_run = |id: &str| {
+            id == to || db.find_eval(id).is_some_and(|(run, _)| run.id == to)
+        };
+        if db.comparisons.values().any(|c| {
+            c.experiment_id.as_deref() == Some(from) && c.eval_ids().any(|id| cites_run(id))
+        }) || db.verdicts.values().any(|v| {
+            v.experiment_id == from && v.evidence.iter().any(|id| cites_run(id))
+        }) {
+            return Err("该实验的比较或判定正在引用这次运行，不能解除关联".into());
+        }
+    }
     let removed = db.links.remove(from, role, to);
     store.save_links(&db.links).map_err(|e| e.to_string())?;
     print_val(&json!({"ok": true, "removed": removed}), as_json);
@@ -1178,7 +1316,11 @@ pub fn cmd_add_method_map(
     as_json: bool,
 ) -> Result<bool, String> {
     let store = Store::new(root);
-    let (mut db, _) = store.load().map_err(|e| e.to_string())?;
+    let (db, _) = store.load().map_err(|e| e.to_string())?;
+    if db.project.is_none() {
+        return Err("请在项目内创建方法图。".into());
+    }
+    check_map_title(&db, title, None)?;
     let kind = match opt_val(extra, "--kind").as_deref() {
         Some("architecture") => MethodMapKind::Architecture,
         Some("flowchart") => MethodMapKind::Flowchart,
@@ -1186,28 +1328,48 @@ pub fn cmd_add_method_map(
     };
     let baseline_id = opt_val(extra, "--baseline");
     let version_id = opt_val(extra, "--version");
+    let solution_ids = opt_vals(extra, "--solution");
+    if let Some(id) = &baseline_id {
+        if !db.baselines.contains_key(id) {
+            return Err(format!("找不到基线 {id}"));
+        }
+    }
+    if let Some(id) = &version_id {
+        let version = db.versions.get(id).ok_or_else(|| format!("找不到版本 {id}"))?;
+        if baseline_id.is_some() && version.baseline_id != baseline_id {
+            return Err("指定版本不属于该基线。".into());
+        }
+    }
+    for id in &solution_ids {
+        if !db.solutions.contains_key(id) {
+            return Err(format!("找不到方案 {id}"));
+        }
+    }
     let now = now_ms();
     let mm_id = new_id(Kind::MethodMap);
     let mm = MethodMap {
         id: mm_id.clone(),
-        title: title.to_owned(),
+        title: title.trim().to_owned(),
         kind,
-        baseline_id: baseline_id.clone(),
+        baseline_id,
         version_id: version_id.clone(),
         paper_ids: vec![],
-        solution_ids: vec![],
+        solution_ids,
         nodes: vec![],
         edges: vec![],
         mappings: vec![],
         created_at: now,
         updated_at: now,
     };
+    if !has_parent(&db, &mm) {
+        return Err("请用 --version、--baseline 或 --solution 指定图的归属。".into());
+    }
     store.save(&mm).map_err(|e| e.to_string())?;
-    db.put(mm);
-    if let Some(vid) = &version_id {
-        if let Some(mut v) = db.versions.get(vid).cloned() {
-            v.method_map_id = Some(mm_id.clone());
-            store.save(&v).map_err(|e| e.to_string())?;
+    if let Some(v) = version_id.as_ref().and_then(|id| db.versions.get(id)) {
+        if v.method_map_id.is_none() {
+            let mut updated = v.clone();
+            updated.method_map_id = Some(mm_id.clone());
+            store.save(&updated).map_err(|e| e.to_string())?;
         }
     }
     print_val(&json!({"ok": true, "method_map_id": mm_id}), as_json);

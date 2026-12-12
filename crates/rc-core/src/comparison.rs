@@ -1,6 +1,6 @@
 //! Group comparisons keep the exact evaluation references. Values and run counts
 //! are derived on demand, never copied from the last evaluation of a version.
-use crate::{Db, EvalRecord, Id, Run, RunContext};
+use crate::{Db, EvalRecord, Id, Role, Run, RunContext};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,6 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 #[serde(default)]
 pub struct Comparison {
     pub id: Id,
+    /// Explicit experiment scope. Older and project-wide comparisons omit this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub experiment_id: Option<Id>,
     /// What is being compared and why.
     pub title: String,
     /// Reference and treatment are local to this comparison, not Run attributes.
@@ -82,6 +85,44 @@ impl Comparison {
         self.left.iter().chain(&self.right)
     }
 
+    /// An experiment must use *all* the evaluated runs. A plan or a common
+    /// version alone does not make an experiment an owner of these results.
+    pub fn experiment_ids(&self, db: &Db) -> Vec<Id> {
+        if self.left.is_empty() || self.right.is_empty() {
+            return Vec::new();
+        }
+        let mut owners: BTreeSet<&Id> = BTreeSet::new();
+        for (index, id) in self.eval_ids().enumerate() {
+            let Some((run, _)) = db.find_eval(id) else {
+                return Vec::new();
+            };
+            if index == 0 {
+                owners.extend(db.links.sources(&run.id, Role::Uses).filter(|exp| {
+                    db.experiments.contains_key(*exp)
+                        && self.experiment_id.as_ref().is_none_or(|id| id == *exp)
+                }));
+            } else {
+                owners.retain(|exp| db.links.find(exp, Role::Uses, &run.id).is_some());
+            }
+            if owners.is_empty() {
+                break;
+            }
+        }
+        owners.into_iter().cloned().collect()
+    }
+
+    fn check_experiment(&self, db: &Db) -> Result<(), String> {
+        if let Some(id) = &self.experiment_id {
+            if !db.experiments.contains_key(id) {
+                return Err("比较所属的实验不存在".into());
+            }
+            if self.experiment_ids(db).is_empty() {
+                return Err("所属实验须实际关联两组评测的全部运行".into());
+            }
+        }
+        Ok(())
+    }
+
     /// Incomparable groups can still be recorded. Invalid references and corrupt
     /// selection metadata, on the other hand, must not be saved.
     pub fn validate(&self, db: &Db) -> Result<(), String> {
@@ -115,7 +156,7 @@ impl Comparison {
                 return Err(format!("交集数量超过了 {id} 的样本数"));
             }
         }
-        Ok(())
+        self.check_experiment(db)
     }
 
     pub fn analyze(&self, db: &Db) -> ComparisonAnalysis {
@@ -133,6 +174,9 @@ impl Comparison {
         let mut reference = None;
         let mut means = [None, None];
 
+        if let Err(message) = self.check_experiment(db) {
+            issues.insert(message);
+        }
         if self.coverage.trim().is_empty() {
             issues.insert("尚未确认样本范围，样本数量相同也可能对应不同样本".to_owned());
         }
@@ -281,7 +325,10 @@ fn changed_factors(db: &Db, a: &Run, b: &Run, changed: &mut BTreeSet<String>) {
         }
         (None, None) => {}
     }
-    if a.seed != b.seed {
+    let known = |r: &Run| r.params.get("seed_recorded").and_then(|v| v.as_bool()) != Some(false);
+    if known(a) != known(b) {
+        changed.insert("随机种子 · 一侧未记录".into());
+    } else if known(a) && a.seed != b.seed {
         changed.insert("随机种子".into());
     }
     if a.artifacts != b.artifacts {
@@ -298,6 +345,9 @@ fn changed_factors(db: &Db, a: &Run, b: &Run, changed: &mut BTreeSet<String>) {
     ) {
         if let (Some(a), Some(b)) = (a.as_object(), b.as_object()) {
             for key in a.keys().chain(b.keys()) {
+                if label == "运行参数" && matches!(key.as_str(), "record_title" | "seed_recorded") {
+                    continue;
+                }
                 if a.get(key) != b.get(key) {
                     changed.insert(format!("{label} · {key}"));
                 }
@@ -363,6 +413,62 @@ mod tests {
             direction: "higher".to_owned(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn experiment50_import_labels_do_not_describe_changed_training_parameters() {
+        let mut db = rain_runs();
+        let r = db.runs.get_mut("run_0").unwrap();
+        r.params = serde_json::json!({"record_title":"测试", "seed_recorded":false});
+        r.seed = 0;
+        let result = pair(0,1).analyze(&db);
+        assert!(result.changes.iter().any(|s| s == "随机种子 · 一侧未记录"));
+        assert!(!result.changes.iter().any(|s| s.contains("record_title") || s.contains("seed_recorded")));
+        db.runs.get_mut("run_0").unwrap().params["seed_recorded"] = serde_json::json!(true);
+        assert!(pair(0,1).analyze(&db).changes.iter().any(|s| s == "随机种子"));
+    }
+
+    #[test]
+    fn project_tree_resolves_shared_runs_and_preserves_explicit_experiment() {
+        use crate::{Experiment, Link, RunRole};
+
+        let mut db = rain_runs();
+        for (seq, exp) in ["exp_b", "exp_a", "exp_partial"].iter().copied().enumerate() {
+            let experiment: Experiment = serde_json::from_value(serde_json::json!({
+                "id":exp, "seq":seq+1, "kind":"comparison", "title":exp, "updated_at":1
+            })).unwrap();
+            db.put(experiment);
+            db.links.insert(Link::uses(exp, "run_0", RunRole::Control)).unwrap();
+            if exp != "exp_partial" {
+                db.links.insert(Link::uses(exp, "run_1", RunRole::Treatment)).unwrap();
+            }
+        }
+        let legacy = serde_json::to_value(pair(0, 1)).unwrap();
+        assert!(legacy.get("experiment_id").is_none());
+        let mut c: Comparison = serde_json::from_value(legacy).unwrap();
+        assert_eq!(c.experiment_ids(&db), ["exp_a", "exp_b"]);
+        c.right.push("eval_2".into());
+        assert!(c.experiment_ids(&db).is_empty());
+        c.right = vec!["eval_missing".into()];
+        assert!(c.experiment_ids(&db).is_empty());
+        c.right.clear();
+        assert!(c.experiment_ids(&db).is_empty());
+        c.right.push("eval_1".into());
+        for invalid in ["exp_missing", "exp_partial"] {
+            c.experiment_id = Some(invalid.into());
+            assert!(c.experiment_ids(&db).is_empty());
+            assert!(c.validate(&db).is_err());
+            assert!(c.analyze(&db).delta.is_none());
+        }
+        c.experiment_id = Some("exp_a".into());
+        c.validate(&db).unwrap();
+        assert_eq!(c.experiment_ids(&db), ["exp_a"]);
+        db.put(c.clone());
+        assert_eq!(crate::evidence::references(&db, "exp_a"), [c.id.as_str()]);
+        assert!(crate::evidence::references(&db, "exp_b").is_empty());
+        db.links.remove("exp_a", Role::Uses, "run_1");
+        assert!(c.experiment_ids(&db).is_empty(), "不能自动改归其他实验");
+        assert!(c.validate(&db).is_err());
     }
 
     #[test]

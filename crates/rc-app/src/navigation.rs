@@ -8,6 +8,9 @@ pub enum Page {
     Inbox,
     Settings,
     Backup,
+    Overview,
+    VersionDetails,
+    Statistics,
     Guide,
     Domain,
     Ideal,
@@ -65,7 +68,10 @@ pub const PROJECT_GROUPS: &[PageGroup] = &[
 impl Page {
     pub fn name(self) -> &'static str {
         match self {
-            Self::Board => "项目总览",
+            Self::Board => "空间总览",
+            Self::Overview => "项目总览",
+            Self::VersionDetails => "版本详情",
+            Self::Statistics => "跨实验统计",
             Self::Today => "待办事项",
             Self::SpaceDomain => "共享知识与文献",
             Self::Inbox => "研究想法收集箱",
@@ -80,10 +86,10 @@ impl Page {
             Self::Experiments => "做实验与判定",
             Self::Claims => "整理结论与判据",
             Self::Outputs => "导出研究成果",
-            Self::Metro => "查看研究线索",
-            Self::MethodMaps => "绘制方法流程",
-            Self::Baselines => "管理基线版本",
-            Self::RunsCompare => "比较实验结果",
+            Self::Metro => "推理画布",
+            Self::MethodMaps => "方法流程",
+            Self::Baselines => "实现架构",
+            Self::RunsCompare => "实验结果",
             Self::Submissions => "导入材料与审阅",
         }
     }
@@ -95,7 +101,10 @@ impl Page {
             Self::SpaceDomain => "保存多个项目共用的概念、基本假设和文献笔记。",
             Self::Inbox => "先记下想法或待查的问题，选好项目后再整理。",
             Self::Settings => "外观应用于本机。源码位置按项目分别保存，备份与恢复针对当前空间。",
-            Self::Backup => "将当前空间备份到 WebDAV 服务器，或从备份恢复到新的本地文件夹。",
+            Self::Backup => "本地导出与恢复、CSV 评测表和 WebDAV 备份。",
+            Self::Statistics => "汇总全项目的实验比较。每项单独排名，点击数值查看明细。",
+            Self::Overview => "点实验展开记录，点版本查看方法流程或实现架构。",
+            Self::VersionDetails => "查看这一版从哪里来、改了什么、做过哪些实验。",
             Self::Guide => {
                 "按手头的研究内容选择页面。可以从一条异常、一个假设、一篇论文或一组实验结果开始。"
             }
@@ -111,10 +120,10 @@ impl Page {
             }
             Self::Claims => "从已有判定写出结论、适用范围和判据，需要时沿证据回查。",
             Self::Outputs => "记录研究决策，导出周报、论文结果表和证据附录。",
-            Self::Metro => "沿能力差距、现象、假设、实验和结论，点回产生证据的位置。",
+            Self::Metro => "从左侧卡片库点选或拖入。单击看属性，双击打开详情。",
             Self::MethodMaps => "把论文方法画成步骤、分支和回路，再把步骤对应到具体实现。",
             Self::Baselines => "登记用于对照的模型，查看不同版本改了哪些组件，代码在哪里。",
-            Self::RunsCompare => "选择要比较的运行，核对指标、参数、曲线和样本的计算记录。",
+            Self::RunsCompare => "选择实验，核对参与版本和指标差值。点比较标题可查看原始评测。",
             Self::Submissions => "导入文献或代码材料，查看助手提议的改动，确认后合入项目。",
         }
     }
@@ -132,14 +141,14 @@ fn related_pages(page: Page) -> &'static [Page] {
         Metro => &[Phenomena, Claims],
         MethodMaps => &[Baselines, Domain],
         Baselines => &[MethodMaps, RunsCompare],
-        RunsCompare => &[Experiments, Phenomena],
+        RunsCompare => &[Statistics, Experiments, Phenomena],
         Phenomena => &[Compare, Research, RunsCompare],
         Research => &[Phenomena, Experiments],
         Experiments => &[Research, RunsCompare, Claims],
         Claims => &[Experiments, Outputs],
         Outputs => &[Claims, Submissions],
         Submissions => &[MethodMaps, Outputs],
-        Today | Board | SpaceDomain | Inbox | Settings | Backup | Guide => &[],
+        Today | Board | SpaceDomain | Inbox | Settings | Backup | Guide | Overview | VersionDetails | Statistics => &[],
     }
 }
 
@@ -229,7 +238,7 @@ mod tests {
             .eq(expected.iter().copied()));
         let all: Vec<_> = WORKSPACE_PAGES
             .iter()
-            .chain([&Guide])
+            .chain([&Overview, &Statistics, &Guide])
             .chain(PROJECT_GROUPS.iter().flat_map(|g| g.pages))
             .collect();
         for (i, page) in all.iter().enumerate() {

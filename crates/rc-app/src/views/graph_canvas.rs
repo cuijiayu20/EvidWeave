@@ -3,7 +3,7 @@
 
 use crate::theme::{self, Palette};
 use egui::{
-    pos2, vec2, CornerRadius, Frame, Pos2, Rect, Response, RichText, Stroke, Ui, Vec2,
+    pos2, vec2, CornerRadius, FontId, Frame, Pos2, Rect, Response, RichText, Stroke, Ui, Vec2,
 };
 use rc_core::Pos;
 
@@ -11,7 +11,9 @@ use rc_core::Pos;
 pub struct GraphCamera {
     pub offset: Vec2,
     pub zoom: f32,
-    pub needs_fit: bool,
+    pending_inspector: Option<f64>,
+    needs_fit: bool,
+    last_width: f32,
 }
 
 impl Default for GraphCamera {
@@ -19,14 +21,44 @@ impl Default for GraphCamera {
         Self {
             offset: vec2(32.0, 32.0),
             zoom: 1.0,
+            pending_inspector: None,
             needs_fit: true,
+            last_width: 0.,
         }
     }
 }
 
 impl GraphCamera {
     pub fn request_fit(&mut self) {
+        self.pending_inspector = None;
         self.needs_fit = true;
+    }
+
+    // 首次点击不挤动画布，否则第二次点击会落在已经移开的模块旁边。
+    pub fn inspect(&mut self, ui: &Ui, can_enter: bool, visible: &mut bool) {
+        if can_enter && !*visible {
+            let delay = ui.ctx().options(|o| o.input_options.max_double_click_delay);
+            self.pending_inspector = Some(ui.input(|i| i.time) + delay);
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(delay));
+        } else {
+            self.pending_inspector = None;
+            *visible = true;
+        }
+    }
+
+    pub fn update_inspector(&mut self, ui: &Ui, visible: &mut bool) {
+        if self
+            .pending_inspector
+            .is_some_and(|at| ui.input(|i| i.time >= at))
+        {
+            self.pending_inspector = None;
+            *visible = true;
+        }
+    }
+
+    pub fn needs_fit(&self, rect: Rect) -> bool {
+        self.needs_fit || (self.last_width - rect.width()).abs() > 2.0
     }
 
     pub fn world_to_screen(&self, canvas_rect: Rect, p: Pos) -> Pos2 {
@@ -40,10 +72,14 @@ impl GraphCamera {
     }
 
     pub fn node_rect(&self, canvas_rect: Rect, pos: Pos, world_size: Vec2) -> Rect {
-        Rect::from_min_size(self.world_to_screen(canvas_rect, pos), world_size * self.zoom)
+        Rect::from_min_size(
+            self.world_to_screen(canvas_rect, pos),
+            world_size * self.zoom,
+        )
     }
 
     pub fn fit_nodes(&mut self, canvas_rect: Rect, nodes: &[(Pos, Vec2)]) {
+        self.last_width = canvas_rect.width();
         self.needs_fit = false;
         if canvas_rect.width() < 40.0 || canvas_rect.height() < 40.0 {
             return;
@@ -65,10 +101,12 @@ impl GraphCamera {
         }
         let content_w = (max_x - min_x).max(120.0);
         let content_h = (max_y - min_y).max(80.0);
-        let pad = 48.0;
+        let pad = 32.0;
         let avail_w = (canvas_rect.width() - pad * 2.0).max(120.0);
         let avail_h = (canvas_rect.height() - pad * 2.0).max(80.0);
-        let z = (avail_w / content_w).min(avail_h / content_h).clamp(0.55, 1.15);
+        let z = (avail_w / content_w)
+            .min(avail_h / content_h)
+            .clamp(0.4, 1.15);
         self.zoom = z;
         let cx = (min_x + max_x) * 0.5;
         let cy = (min_y + max_y) * 0.5;
@@ -159,11 +197,7 @@ impl GraphCamera {
             .show(&mut child, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    if ui
-                        .small_button("−")
-                        .on_hover_text("缩小画布")
-                        .clicked()
-                    {
+                    if ui.small_button("−").on_hover_text("缩小画布").clicked() {
                         self.zoom_around_center(canvas_rect, 0.85);
                     }
                     ui.label(
@@ -172,11 +206,7 @@ impl GraphCamera {
                             .size(theme::CAPTION)
                             .color(palette.muted),
                     );
-                    if ui
-                        .small_button("＋")
-                        .on_hover_text("放大画布")
-                        .clicked()
-                    {
+                    if ui.small_button("＋").on_hover_text("放大画布").clicked() {
                         self.zoom_around_center(canvas_rect, 1.18);
                     }
                     ui.separator();
@@ -219,5 +249,98 @@ pub fn paint_interactive_card(
     } else {
         0.0
     };
-    theme::card_elevated(painter, rect, zoom, selected, lift, dragging, reduce, palette)
+    theme::card_elevated(
+        painter, rect, zoom, selected, lift, dragging, reduce, palette,
+    )
+}
+
+pub(super) fn column_widths(ui: &Ui, left: bool, right: bool) -> (f32, f32, f32) {
+    let total = ui.available_width();
+    let list = if left { 194.0 } else { 0.0 };
+    let details = if right {
+        (total * 0.46).min(320.0)
+    } else {
+        0.0
+    };
+    let gap = ui.spacing().item_spacing.x * 2.0 + 8.0;
+    let gaps = gap * (usize::from(left) + usize::from(right)) as f32;
+    (list, (total - list - details - gaps).max(145.0), details)
+}
+
+pub(super) fn footer_clicked(hit:&Response,r:Rect)->bool{
+    hit.clicked() && hit.interact_pointer_pos().is_some_and(|pos|pos.y>=r.bottom()-r.height()*0.36)
+}
+
+/// 只绘制名称与操作提示。两行名称和单行说明使用独立的裁切范围。
+pub(super) fn paint_node_text(
+    painter: &egui::Painter,
+    r: Rect,
+    z: f32,
+    title: &str,
+    hint: &str,
+    ink: egui::Color32,
+    accent: egui::Color32,
+) {
+    let content = r.shrink2(vec2(12.0, 6.0) * z);
+    let split = content.bottom() - 21.0 * z;
+    let mut name = content;
+    name.max.y = split;
+    let mut footer = content;
+    footer.min.y = split;
+    for (area, text, font_size, max_rows, color) in
+        [(name, title, 15.0, 2, ink), (footer, hint, 12.0, 1, accent)]
+    {
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = area.width();
+        job.wrap.max_rows = max_rows;
+        job.wrap.break_anywhere = true;
+        job.append(
+            &text.replace(['\r', '\n'], " "),
+            0.0,
+            egui::TextFormat {
+                font_id: FontId::proportional(font_size * z),
+                color,
+                ..Default::default()
+            },
+        );
+        let galley = painter.layout_job(job);
+        let pos = pos2(area.left(), area.center().y - galley.size().y * 0.5);
+        painter.with_clip_rect(area).galley(pos, galley, color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn card_text_scales_and_stays_inside_its_lane() {
+        for z in [0.4, 1.0, 2.2] {
+            let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(174., 74.) * z);
+            let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+                paint_node_text(
+                    ui.painter(),
+                    rect,
+                    z,
+                    &"long_name_中文模块".repeat(12),
+                    &"a".repeat(128),
+                    egui::Color32::WHITE,
+                    egui::Color32::GRAY,
+                );
+            });
+            output.textures_delta.clear();
+            let mut count = 0;
+            for shape in output.shapes {
+                if let egui::Shape::Text(t) = shape.shape {
+                    let size = if count == 0 { 15.0 } else { 12.0 };
+                    assert!(rect.contains_rect(shape.clip_rect));
+                    assert_eq!(t.galley.job.sections[0].format.font_id.size, size * z);
+                    assert!(t.galley.elided);
+                    assert!(t.galley.rows.len() <= 2 - count);
+                    count += 1;
+                }
+            }
+            assert_eq!(count, 2);
+        }
+    }
 }
