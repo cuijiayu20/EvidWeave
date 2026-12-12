@@ -1699,6 +1699,7 @@ pub fn create_demo(space: &Store) -> Result<(Store, Db), StoreError> {
             .unwrap();
 
         db.put(Claim {
+            figure_ids: vec![],
             id: "clm_1".into(),
             seq: 1,
             statement: "语义边界分段配合跨段证据重排可在跨界切片将 recall@5 提升至 0.86–0.88（较固定分块提升 +0.35 以上），其中重排器独立贡献 +0.17。".into(),

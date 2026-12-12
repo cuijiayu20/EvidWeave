@@ -292,6 +292,9 @@ fn draft(ui: &mut Ui, db: &Db, d: &mut Draft) {
     }
 }
 impl EvidenceState {
+    pub(crate) fn clear_matrix_filter(&mut self) {
+        self.matrix_filter.clear();
+    }
     pub fn focus(&mut self, id: &str) {
         self.selected = id.into();
         self.filter.clear();
@@ -534,12 +537,20 @@ impl EvidenceState {
                             .values()
                             .filter(|o| o.references(&p.id))
                             .collect();
-                        let mut conditions: BTreeSet<&str> =
-                            records.iter().map(|o| o.conditions.as_str()).collect();
+                        let mut conditions: BTreeSet<_> = records
+                            .iter()
+                            .filter(|o| o.version_id(db).is_some())
+                            .map(|o| rc_core::research::Scope::of(db, &o.id, &o.conditions))
+                            .collect();
                         if conditions.is_empty() {
-                            conditions.insert(p.conditions.as_str());
+                            conditions.insert(rc_core::research::Scope::of(
+                                db,
+                                &p.id,
+                                &p.conditions,
+                            ));
                         }
-                        for condition in conditions {
+                        for scope in conditions {
+                            let condition = scope.label(db);
                             ui.vertical(|ui| {
                                 ui.set_width(first);
                                 if ui.link(&p.title).clicked() {
@@ -554,16 +565,18 @@ impl EvidenceState {
                                     ui.set_width(cell);
                                     let mut found = false;
                                     for o in &records {
-                                        if o.conditions == condition
+                                        if rc_core::research::Scope::of(db, &o.id, &o.conditions)
+                                            == scope
                                             && o.version_id(db) == Some(&v.id)
                                         {
                                             found = true;
                                             if ui
                                                 .link(o.summary())
                                                 .on_hover_text(format!(
-                                                    "{} · {}\n{}",
+                                                    "{} · {}\n{}\n{}",
                                                     stamp(o.created_at),
                                                     o.text,
+                                                    o.conditions,
                                                     o.judgment
                                                 ))
                                                 .clicked()
@@ -889,7 +902,7 @@ impl EvidenceState {
                                         if !o.conditions.is_empty() { ui.small(&o.conditions); }
                                         if let Some(m) = o.prediction_matches.get(&p.id) {
                                             ui.strong(m.label());
-                                        } else if o.prediction_ids.len() > 1 {
+                                        } else {
                                             ui.weak("尚未单独判断这条预测");
                                         }
                                         if !o.judgment.is_empty() {

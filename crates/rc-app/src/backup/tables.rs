@@ -35,7 +35,8 @@ pub(super) fn export(
     space: &Path,
     parent: &Path,
 ) -> Result<(PathBuf, usize, usize), Box<dyn std::error::Error + Send + Sync>> {
-    let root = checked_db(space)?.space.ok_or("请先打开空间")?;
+    let space_db = checked_db(space)?;
+    let root = space_db.space.as_ref().ok_or("请先打开空间")?;
     let dir = tempfile::Builder::new()
         .prefix("研脉实验表-")
         .tempdir_in(parent)?;
@@ -92,13 +93,32 @@ pub(super) fn export(
     )?;
     let mut total = 0;
     let mut results = 0;
-    for project in root.projects {
+    let mut evidence = table(
+        dir.path().join("卡片联系.csv"),
+        &["项目", "类型", "卡片", "联系", "目标类型", "目标卡片"],
+    )?;
+    for project in &root.projects {
         let db = checked_db(&space.join(&project.path))?;
         let info = db
             .project
             .as_ref()
             .filter(|p| p.id == project.id)
             .ok_or("登记项目与目录不符")?;
+        let graph = rc_core::card_library::CardLibrary::build_in(&db, &space_db);
+        for ((a, b), labels) in &graph.edges {
+            let (a, b) = (&graph.nodes[a], &graph.nodes[b]);
+            row(
+                &mut evidence,
+                &[
+                    &info.name,
+                    a.label,
+                    &a.title,
+                    &labels.join("、"),
+                    b.label,
+                    &b.title,
+                ],
+            )?;
+        }
         // One row per source record even if several experiments share a historical run.
         for a in db.anomalies.values() {
             let i = a.issue.as_ref();
@@ -166,6 +186,9 @@ pub(super) fn export(
                     .entry(run)
                     .or_default()
                     .push(format!("{}（{label}）", e.title));
+                if role == RunRole::Reference {
+                    continue;
+                }
                 runs += 1;
                 count += db.runs[run].evals.len();
             }
@@ -238,7 +261,7 @@ pub(super) fn export(
             }
         }
     }
-    for file in [&mut data, &mut overview, &mut errors] {
+    for file in [&mut data, &mut overview, &mut errors, &mut evidence] {
         file.flush()?;
         file.get_ref().sync_all()?;
     }

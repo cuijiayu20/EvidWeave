@@ -269,6 +269,40 @@ impl App {
             if let Some(target) = self.tree.home(ui, db,Some(self.prefs.source_root(store.root()))) {
                 self.jump_from_tree(target);
                 ui.ctx().request_repaint();
+                return;
+            }
+        }
+        if self.tree.progress.open {
+            use crate::views::project_tree::progress::Next;
+            let Some((store, db)) = &mut self.project else {
+                return;
+            };
+            match self.tree.progress.show(
+                ui,
+                store,
+                db,
+                &self.space,
+                &mut self.space_db,
+                &mut self.history,
+            ) {
+                Some(Next::Open(target)) => self.jump_from_tree(target),
+                Some(Next::Matrix) => {
+                    self.remember_location();
+                    self.research.phen_tab = 2;
+                    self.research.evidence.clear_matrix_filter();
+                    self.page = Page::Phenomena;
+                }
+                Some(Next::Trend) => {
+                    self.remember_location();
+                    self.statistics.path = true;
+                    self.page = Page::Statistics;
+                }
+                Some(Next::Conditions) => {
+                    self.remember_location();
+                    self.research.exp_tab = 2;
+                    self.page = Page::Experiments;
+                }
+                None => {}
             }
         }
     }

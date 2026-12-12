@@ -266,6 +266,9 @@ fn eval_label(db: &Db, ev: &EvalRecord) -> String {
 }
 
 fn evidence_label(db: &Db, id: &str) -> String {
+    if let Some(o) = db.observations.get(id) {
+        return format!("观察 · {}", o.text);
+    }
     if let Some(cmp) = db.comparisons.get(id) {
         return cmp.title.clone();
     }
@@ -561,7 +564,7 @@ impl ResearchState {
                                 if let Some(r)=&p.source_ref { ui.small(format!("{} {}",r.path,r.locator.as_deref().unwrap_or(""))); }
                                 super::observations::motivations(ui,db,&p.id,&mut jump);
                                 for e in db.links.sources(&p.id, Role::Retests).filter_map(|id|db.experiments.get(id)){
-                                    if ui.link(format!("复测实验 · {}",e.title)).clicked(){jump=Some(JumpTarget::Experiment(e.id.clone()));}
+                                    if ui.link(format!("计划复测 · {}",e.title)).clicked(){jump=Some(JumpTarget::Experiment(e.id.clone()));}
                                 }
                                 if ui.link("查看观察、反例和复测出处").clicked() {
                                     self.evidence.filter=p.id.clone();
@@ -1157,11 +1160,106 @@ impl ResearchState {
                                 if ui
                                     .selectable_label(
                                         sel,
-                                        RichText::new(format!("方案 {} {}", s.seq, s.title)).strong(),
+                                        RichText::new(&s.title).strong(),
                                     )
                                     .clicked()
                                 {
                                     self.selected_solution = Some(s.id.clone());
+                                }
+                                for h in db
+                                    .links
+                                    .targets(&s.id, Role::BasedOn)
+                                    .filter_map(|id| db.hypotheses.get(id))
+                                {
+                                    if ui.link(format!("依据 · {}", h.statement)).clicked() {
+                                        jump = Some(JumpTarget::Hypothesis(h.id.clone()));
+                                    }
+                                }
+                                for h in db
+                                    .links
+                                    .sources(&s.id, Role::Concerns)
+                                    .filter_map(|id| db.hypotheses.get(id))
+                                    .filter(|h| h.kind == rc_core::HypothesisKind::Solution)
+                                {
+                                    if ui.link(format!("待验证的效果 · {}", h.statement)).clicked()
+                                    {
+                                        jump = Some(JumpTarget::Hypothesis(h.id.clone()));
+                                    }
+                                }
+                                if sel {
+                                    let mut links = db.links.clone();
+                                    let mut changed = false;
+                                    ui.push_id(&s.id, |ui| {
+                                        ui.menu_button(
+                                            "选择依据与预期效果 ▾",
+                                            |ui| -> Result<(), String> {
+                                                ui.set_max_width(380.);
+                                                if db.hypotheses.is_empty() {
+                                                    ui.weak("可以先保存方案，之后再选假设。");
+                                                }
+                                                for kind in [
+                                                    rc_core::HypothesisKind::Cause,
+                                                    rc_core::HypothesisKind::Solution,
+                                                ] {
+                                                    ui.strong(
+                                                        if kind == rc_core::HypothesisKind::Cause {
+                                                            "为什么提出这个方案"
+                                                        } else {
+                                                            "用哪个假设验证效果"
+                                                        },
+                                                    );
+                                                    for h in db
+                                                        .hypotheses
+                                                        .values()
+                                                        .filter(|h| h.kind == kind)
+                                                    {
+                                                        let (a, role, b) = if kind
+                                                            == rc_core::HypothesisKind::Cause
+                                                        {
+                                                            (&s.id, Role::BasedOn, &h.id)
+                                                        } else {
+                                                            (&h.id, Role::Concerns, &s.id)
+                                                        };
+                                                        let mut on =
+                                                            links.find(a, role, b).is_some();
+                                                        if ui
+                                                            .checkbox(&mut on, &h.statement)
+                                                            .changed()
+                                                        {
+                                                            if on {
+                                                                links
+                                                                    .insert_checked(
+                                                                        Link::new(a, role, b),
+                                                                        rc_core::Layer::Project,
+                                                                    )
+                                                                    .map_err(|e| e.to_string())?;
+                                                            } else {
+                                                                links.remove(a, role, b);
+                                                            }
+                                                            changed = true;
+                                                        }
+                                                    }
+                                                }
+                                                Ok(())
+                                            },
+                                        )
+                                        .inner
+                                        .transpose()
+                                    })
+                                    .inner?;
+                                    if changed {
+                                        submit(
+                                            db,
+                                            Command::new(
+                                                db,
+                                                "更新方案依据与预期效果",
+                                                vec![Change::Links {
+                                                    before: db.links.clone(),
+                                                    after: links,
+                                                }],
+                                            ),
+                                        )?;
+                                    }
                                 }
                                 if !s.mechanism.is_empty() {
                                     ui.small(&s.mechanism);
@@ -1519,7 +1617,7 @@ impl ResearchState {
                     if let Some(eid) = self.selected_experiment.clone() {
                         ui.separator();
                         ui.strong("实验结果");
-                        ui.small("勾选比较或单条评测，作为右侧人工判定的证据。");
+                        ui.small("勾选观察、比较或单条评测，作为右侧人工判定的证据。");
                         if self.draft_experiment.as_deref() != Some(&eid) {
                             if let Some(old) = self.draft_experiment.replace(eid.clone()) {
                                 self.pending_verdicts.insert(old, VerdictDraft {
@@ -1540,6 +1638,18 @@ impl ResearchState {
                             self.verdict_selected_ev=draft.evidence;
                         }
                         super::observations::experiment(ui, db, &eid, &mut jump);
+                        let obs:Vec<_>=rc_core::evidence::experiment_observations(db,&eid);
+                        if !obs.is_empty(){
+                            ui.collapsing("引用本实验的观察",|ui|{
+                                for o in obs {
+                                    let mut sel=self.verdict_selected_ev.contains(&o.id);
+                                    if ui.checkbox(&mut sel,&o.text).changed() {
+                                        if sel { self.verdict_selected_ev.push(o.id.clone()); }
+                                        else { self.verdict_selected_ev.retain(|i|i!=&o.id); }
+                                    }
+                                }
+                            });
+                        }
                         for cmp in db.comparisons.values() {
                             let associated = owners(db, cmp);
                             if !associated.contains(&eid) {
@@ -1549,10 +1659,7 @@ impl ResearchState {
                                 let mut sel = self.verdict_selected_ev.contains(&cmp.id);
                                 if ui.checkbox(&mut sel, "").on_hover_text("同时引用比较和两组原始评测").changed() {
                                     if sel {
-                                        self.verdict_selected_ev.push(cmp.id.clone());
-                                        for id in cmp.eval_ids() {
-                                            if !self.verdict_selected_ev.contains(id){self.verdict_selected_ev.push(id.clone());}
-                                        }
+                                        rc_core::evidence::include_evidence(db,&mut self.verdict_selected_ev,&cmp.id);
                                     } else {
                                         self.verdict_selected_ev.retain(|id|id!=&cmp.id);
                                     }
@@ -1810,7 +1917,9 @@ impl ResearchState {
                             ui.small("证据：");
                             for ev in &v.evidence {
                                 if ui.link(evidence_label(db, ev)).on_hover_text(ev).clicked() {
-                                    if db.comparisons.contains_key(ev){
+                                    if db.observations.contains_key(ev){
+                                        jump=Some(JumpTarget::Observation(ev.clone()));
+                                    } else if db.comparisons.contains_key(ev){
                                         jump=Some(JumpTarget::Comparison(ev.clone()));
                                     } else if let Some(run) = evidence_to_run(db, ev) {
                                         self.selected_run = Some(run.id.clone());
@@ -2083,6 +2192,8 @@ impl ResearchState {
                                             for ev in &v.evidence {
                                                 if let Some(cmp) = db.comparisons.get(ev) {
                                                     if id_pill(ui,&cmp.title).clicked(){jump=Some(JumpTarget::Comparison(ev.clone()));}
+                                                } else if let Some(o)=db.observations.get(ev) {
+                                                    if ui.link(&o.text).clicked(){jump=Some(JumpTarget::Observation(ev.clone()));}
                                                 } else if let Some((run, er)) = db.find_eval(ev) {
                                                     let lbl = format!(
                                                         "{} ({}: {:.2} · {})",

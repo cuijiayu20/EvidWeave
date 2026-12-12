@@ -33,6 +33,7 @@ pub struct Comparison {
 #[derive(Debug, Default, Serialize)]
 pub struct ComparisonAnalysis {
     pub run_ids: Vec<Id>,
+    pub repeats: [Option<crate::research::RepeatSummary>; 2],
     pub issues: Vec<String>,
     pub changes: Vec<String>,
     /// Equal-weight mean of the evaluations on each side, in their original units.
@@ -240,6 +241,10 @@ impl Comparison {
             if let [Some(left), Some(right)] = means {
                 let difference = (right - left) * if self.unit == "fraction" { 100.0 } else { 1.0 };
                 if difference.is_finite() {
+                    result.repeats = [
+                        crate::research::repeats(db, &self.left),
+                        crate::research::repeats(db, &self.right),
+                    ];
                     result.left_mean = Some(left);
                     result.right_mean = Some(right);
                     result.delta = Some(difference);
@@ -293,7 +298,7 @@ pub fn latest_context<'a>(db: &'a Db, run_id: &str) -> Option<&'a RunContext> {
     db.run_contexts
         .values()
         .filter(|c| c.run_id == run_id)
-        .max_by_key(|c| c.created_at)
+        .max_by_key(|c| (c.created_at, &c.id))
 }
 
 pub fn context_fields(context: &RunContext) -> [(&'static str, &str); 5] {
@@ -309,6 +314,9 @@ pub fn context_fields(context: &RunContext) -> [(&'static str, &str); 5] {
 fn changed_factors(db: &Db, a: &Run, b: &Run, changed: &mut BTreeSet<String>) {
     match (latest_context(db, &a.id), latest_context(db, &b.id)) {
         (Some(left), Some(right)) => {
+            if left.conditions.datasets != right.conditions.datasets {
+                changed.insert("训练或推理所用数据、版本或划分不同".into());
+            }
             for ((label, x), (_, y)) in context_fields(left).into_iter().zip(context_fields(right))
             {
                 if x != y {

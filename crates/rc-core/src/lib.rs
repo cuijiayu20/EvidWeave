@@ -14,6 +14,7 @@ pub use evolution::Revision;
 pub mod export;
 pub mod fingerprint;
 pub mod issues;
+pub mod research;
 pub mod links;
 pub mod map_rules;
 pub mod materials;

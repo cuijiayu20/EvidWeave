@@ -760,6 +760,7 @@ fn comparison_bars(ui: &mut Ui, left: f64, right: f64, unit: &str) {
 fn show_result(ui: &mut Ui, db: &Db, c: &Comparison, jump: &mut Option<JumpTarget>, experiment: Option<&str>) {
     let p = Palette::from_ui(ui);
     let result = c.analyze(db);
+    super::data_scope::spread(ui, c, &result);
     let mut associated = owners(db, c);
     associated.retain(|id| experiment.is_none_or(|eid| id == eid));
     ui.horizontal_wrapped(|ui| {

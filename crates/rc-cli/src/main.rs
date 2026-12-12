@@ -11,11 +11,11 @@ use std::{
 const USAGE: &str = "rc-cli guide                                    # 查看项目操作示例和命令说明
 rc-cli inspect <项目或空间目录> [--json]         # 导出项目概览、版本研究链与差异摘要
 rc-cli list <项目或空间目录> <kind> [--json]     # 列出指定类型全部实体或 link
-rc-cli get <项目或空间目录> <id> [--json]        # 读取实体、入出关系（版本附带研究链与父版本 diff）
+rc-cli get <项目或空间目录> <id> [--space 空间目录] [--json]  # 读取实体、入出关系（版本附带研究链与父版本 diff）
 rc-cli search <项目或空间目录> <关键词> [--json] # 全局搜索实体
 rc-cli put <项目或空间目录> <kind> '<json>'|@file.json [--json]
-rc-cli delete <项目或空间目录> <kind> <id> [--json]
-rc-cli link <项目或空间目录> <from> <role> <to> [--run-role control|treatment|reference] [--impl-role full|ablation] [--json]
+rc-cli delete <项目或空间目录> <kind> <id> [--space 空间目录] [--json]
+rc-cli link <项目或空间目录> <from> <role> <to> [--run-role control|treatment|reference] [--impl-role full|ablation] [--slice-version N] [--action continue|pause|abandon|resume] [--author human|ai] [--json]
 rc-cli unlink <项目或空间目录> <from> <role> <to> [--json]
 rc-cli add-baseline <项目> <名称> [--summary 简述] [--paper-only] [--commit C] [--code file:line:symbol] [--json]
 rc-cli derive-version <项目> <父版本ID> <新版本名> [--change-type tuning|framework] [--note 改动说明] [--change 改动条目] [--commit C] [--param k=v] [--add-comp 组件名] [--parent-lin 父lin_] [--code file:line:sym] [--method-map mm_id] [--json]
@@ -137,6 +137,17 @@ fn run(args: &[String]) -> Result<bool, String> {
             }
         }
     }
+    let mut context = None;
+    if matches!(clean.first().map(String::as_str), Some("get" | "delete")) {
+        if let Some(index) = clean.iter().position(|arg| arg == "--space") {
+            let dir = clean
+                .get(index + 1)
+                .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                .ok_or("--space 需要空间目录")?;
+            context = Some(PathBuf::from(dir));
+            clean.drain(index..index + 2);
+        }
+    }
     let source = |project: &str| source_root.clone().unwrap_or_else(|| PathBuf::from(project));
     let open_space = |path: &str, name: &str| {
         let store = Store::new(path);
@@ -156,13 +167,21 @@ fn run(args: &[String]) -> Result<bool, String> {
         }
         [cmd, root] if cmd == "inspect" => ai_ops::cmd_inspect(Path::new(root), &source(root), as_json),
         [cmd, root, kind] if cmd == "list" => ai_ops::cmd_list(Path::new(root), kind, as_json),
-        [cmd, root, id] if cmd == "get" => ai_ops::cmd_get(Path::new(root), &source(root), id, as_json),
-        [cmd, root, query] if cmd == "search" => ai_ops::cmd_search(Path::new(root), query, as_json),
+        [cmd, root, id] if cmd == "get" => ai_ops::cmd_get(
+            Path::new(root),
+            &source(root),
+            id,
+            context.as_deref(),
+            as_json,
+        ),
+        [cmd, root, query] if cmd == "search" => {
+            ai_ops::cmd_search(Path::new(root), query, as_json)
+        }
         [cmd, root, kind, raw] if cmd == "put" => {
             ai_ops::cmd_put(Path::new(root), &source(root), kind, raw, as_json)
         }
         [cmd, root, kind, id] if cmd == "delete" => {
-            ai_ops::cmd_delete(Path::new(root), kind, id, as_json)
+            ai_ops::cmd_delete(Path::new(root), kind, id, context.as_deref(), as_json)
         }
         [cmd, root, from, role, to, extra @ ..] if cmd == "link" => {
             ai_ops::cmd_link(Path::new(root), from, role, to, extra, as_json)

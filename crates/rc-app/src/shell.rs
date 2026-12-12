@@ -400,6 +400,9 @@ impl App {
         self.project = Some((Store::new(root), db));
         self.page = Page::Overview;
         self.tree = ProjectTree::default();
+        self.tree.progress.open = self.project.as_ref().is_some_and(|(_, db)| {
+            !db.experiments.is_empty() || !db.questions.is_empty() || !db.hypotheses.is_empty()
+        });
         self.statistics = Statistics::default();
         self.focus = None;
         self.comparisons = ComparisonWindows::default();

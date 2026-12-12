@@ -451,6 +451,19 @@ pub fn export_paper_table_md(db: &Db, _space_db: Option<&Db>) -> String {
             }
         }
     }
+    for c in db.claims.values().filter(|c| !c.figure_ids.is_empty()) {
+        out.push_str(&format!("\n### 结论附图 · {}\n\n", md_cell(&c.statement)));
+        for e in db.experiments.values() {
+            for f in e.figures.iter().filter(|f| c.figure_ids.contains(&f.id)) {
+                out.push_str(&format!(
+                    "- {} · {} · {}\n",
+                    md_cell(&e.title),
+                    md_cell(&f.title),
+                    md_cell(&f.path)
+                ));
+            }
+        }
+    }
     let mut last_card = None;
     for (card, block) in card_formula_blocks(db) {
         if last_card != Some(&card.id) {
@@ -677,6 +690,16 @@ pub fn export_paper_table_latex(db: &Db, _space_db: Option<&Db>) -> String {
 }
 
 fn other_evidence(db: &Db, verdict: &Verdict, id: &str) -> String {
+    if let Some(o) = db.observations.get(id) {
+        return format!(
+            "- 观察 {} · {} · {}\n  - 适用条件 {} · 来源 {}\n",
+            id,
+            o.text,
+            o.summary(),
+            o.conditions,
+            o.evidence.join("、")
+        );
+    }
     if let Some(c) = db.comparisons.get(id) {
         let a = c.analyze(db);
         let result = match a.delta {

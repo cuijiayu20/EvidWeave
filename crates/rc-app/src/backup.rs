@@ -370,6 +370,48 @@ mod tests {
     }
 
     #[test]
+    fn progress19_restore_relationships_and_conditions() {
+        use rc_core::{research::Conditions, Kind, Layer, Link, Role, RunContext};
+        let tmp = tempfile::tempdir().unwrap();
+        let (space, _) = Store::init_space(tmp.path().join("origin"), "研究进展").unwrap();
+        let (project, mut db) = workspace::create_demo(&space).unwrap();
+        for link in [
+            Link::new("sol_1", Role::BasedOn, "h_cause_boundary"),
+            Link::new("obs_cross_0", Role::OnSlice, "sl_cross_boundary").with_target_rev(1),
+        ] {
+            db.links.insert_checked(link, Layer::Project).unwrap();
+        }
+        project.save_links(&db.links).unwrap();
+        let ctx = RunContext {
+            id: rc_core::new_id(Kind::RunContext),
+            run_id: "run_a0".into(),
+            conditions: Conditions {
+                repeats: "同配置完整重跑".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        project.save(&ctx).unwrap();
+        let (csv, _, _) = tables::export(space.root(), tmp.path()).unwrap();
+        let rels = fs::read_to_string(csv.join("卡片联系.csv")).unwrap();
+        assert!(rels.contains("方案依据") && rels.contains("适用切片"));
+        let packed = archive::export_local(space.root(), tmp.path()).unwrap();
+        let restored = archive::restore(&packed, tmp.path(), "恢复").unwrap();
+        let member = Store::new(&restored)
+            .load()
+            .unwrap()
+            .0
+            .space
+            .unwrap()
+            .projects
+            .remove(0);
+        let recovered = Store::new(restored.join(member.path)).load().unwrap().0;
+        assert_eq!(recovered.run_contexts[&ctx.id], ctx);
+        assert_eq!(recovered.links.to_jsonl(), db.links.to_jsonl());
+        assert_eq!(recovered.predictions, db.predictions);
+    }
+
+    #[test]
     fn complete_demo_retains_project_entities_and_evidence_after_restore() {
         let test = tempfile::tempdir().unwrap();
         let (space, _) = Store::init_space(test.path().join("full-demo"), "完整演示").unwrap();

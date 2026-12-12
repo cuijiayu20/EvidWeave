@@ -16,6 +16,13 @@
 
 例如「新版本在雨天多纠正 1 个，也多错 1 个，总数持平」。把这句话用作观察正文，样本范围和计分环节放在条件，出处写简短材料名和页码、相对文件或行号。原始列名、样本编号清单和脚本不要塞进这几项，必要时在可展开的复核材料保留。明细可以用源文件和行号原位回查，无需另建重复记录。
 
+## 0.4.19 的记录联系
+
+- 用 `get` 的 `related_ids` 读取直接邻居，`references` 核对字段反查。外部项目用 `--space "$S"` 指定登记空间。AI 直接写入有出处的事实联系时给 `link` 加 `--author ai`，仅供研究者确认的联系先留作建议。
+- 新预测用 `prediction`，可用 `anticipates` 指向现象。复测计划用 `retests`，实际复测来自观察。成因假设作为方案依据用 `based_on`，方案假设的检验对象用 `concerns`。实验来由可用 `triggered_by`、`replicates`、`extends`。决策 `about` 可按对象带 `--action continue|pause|abandon|resume` 和 `--reason`。
+- `on_slice` 可加 `--slice-version N`。观察的实际组件用 `observed_at`。论文联系在空间层使用 `cites`、`compares_with`、`improves_on`、`introduces`、`inspires`。项目端点使用登记的项目编号限定。
+- 补录 `run_context.conditions` 沿用完整上一版内容。按实际使用记录 `datasets` 的阶段、数据版本和划分。显式分组用 `repeats`，报告值核对用 `reports`。只有同一 `namespace` 下提供 `train_keys` 和 `eval_keys` 才能报告这两份清单的交集。
+
 ## 模块对应的代码
 
 按研究者阅读的粒度建图。顶层用简短中文说明功能，例如「生成候选框」，下层才展开选择、解码和筛选等实现，并写清实际的数据依赖。流程按真实条件分支和循环，不能为整齐强排成一条线。父节点也可绑定入口代码，源码放在专用位置，避免贴进标题、说明或边标签。版本、参数只在区分对象或解释变化时出现。
@@ -42,7 +49,7 @@ rc-cli map-node "$P" "$MAP_ID" "$NODE_ID" "$BASELINE_ID" "$VERSION_ID" 'code:src
 - 用户要求记录时，先查询是否已有同一来源。`put` 接受完整 JSON 或 `@文件路径`。读取 `entity` 后根据原值补充，保留 ID 和已知字段。新建后读取返回的 ID，再用 `get` 对照。不能把缺失评测补成零值。
 - 论文摘录可先单独记为 `observation`。有了评测后补充 `evidence`、`experiment_ids`、`prediction_ids` 或 `findings`。新测量单独记录。解释之间可以标记 `competes_with` 或 `coexists_with`。事后预测要注明 `retrospective`。
 - `comparison` 中 `left` 是参照组，`right` 是比较组，成员是具体评测 ID。确认样本身份后填写 `coverage`，写明取样和匹配依据。范围未知时留空，不能填「待确认」等占位文字，程序可能将非空文本当作确认。比例原值为 0–1 用 `fraction`，百分值为 0–100 用 `percent`。只有证据表明配对时才填 `paired: true`。记录共同变化的条件，避免把差值直接当作机制证据。
-- 实验计划版本与实际使用运行分开。`uses` 的角色为 `control`、`treatment` 或 `reference`。记录人工判定时限定到该实验检验的假设和实际引用的评测，引用比较时同时列出两侧原始评测。若项目注册在外部空间，给 `add-verdict` 传 `--space "$S"` 以读取共享领域卡。结论只引用研究者指定的判定。
+- 实验计划版本与实际使用运行分开。`uses` 的角色为 `control`、`treatment` 或 `reference`。记录人工判定时限定到该实验检验的假设和实际引用的评测，`add-verdict` 引用比较时自动附上两侧原始评测，直接写入需列全。观察证据必须关联本实验且不能循环引用。若项目注册在外部空间，给 `add-verdict` 传 `--space "$S"` 以读取共享领域卡。结论仅引用研究者指定的判定和附图。
 
 ### 安全追加和核实
 

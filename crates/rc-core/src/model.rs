@@ -1254,7 +1254,7 @@ pub struct Verdict {
     pub experiment_id: Id,
     pub hypothesis_id: Id,
     pub verdict: VerdictKind,
-    /// `eval_...`、`run_...` 或 `fig_...` 的 ID，至少一个。
+    /// 至少一项运行、评测、图表、比较（含两侧评测）或本实验观察。
     pub evidence: Vec<Id>,
     #[serde(default)]
     pub conditions: String,
@@ -1275,6 +1275,8 @@ pub struct Claim {
     #[serde(default)]
     pub scope: String,
     pub verdict_ids: Vec<Id>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub figure_ids: Vec<Id>,
     pub created_at: i64,
 }
 

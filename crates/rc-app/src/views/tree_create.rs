@@ -18,10 +18,24 @@ pub(crate) struct Form {
     paper_only: bool,
     tuning: bool,
     planned: std::collections::BTreeSet<Id>,
+    sources: Vec<(Role, Id, bool)>,
     purpose: ExperimentPurpose,
     query: String,
     focused: bool,
     error: String,
+}
+
+impl Form {
+    pub(super) fn from_sources(sources: &[(Role, Id)]) -> Self {
+        let mut form = Self::default();
+        for (role, id) in sources {
+            if *role == Role::Replicates {
+                form.purpose = ExperimentPurpose::Reproduce;
+            }
+            form.sources.push((*role, id.clone(), true));
+        }
+        form
+    }
 }
 
 fn build(db: &Db, kind: &Create, form: &Form) -> Result<Command, String> {
@@ -72,8 +86,21 @@ fn build(db: &Db, kind: &Create, form: &Form) -> Result<Command, String> {
             };
             let eid = exp.id.clone();
             let mut changes = vec![Change::put(db, exp)];
-            if !planned.is_empty() {
+            if !planned.is_empty() || form.sources.iter().any(|(_, _, active)| *active) {
                 let mut links = db.links.clone();
+                for (role, target, active) in &form.sources {
+                    if !active {
+                        continue;
+                    }
+                    if !db.contains(target) {
+                        return Err("来源已移除，请取消这项关联。".into());
+                    }
+                    let link = Link::new(&eid, *role, target);
+                    rc_core::research::check_link(db, &link)?;
+                    links
+                        .insert_checked(link, rc_core::Layer::Project)
+                        .map_err(|e| e.to_string())?;
+                }
                 for id in &planned {
                     if !db.versions.contains_key(id) || super::evaluation_tools::is_tool(db,id) {return Err("计划版本不可用，请重新选择。".into());}
                     links.insert(Link::new(&eid, Role::Plans, id)).map_err(|e|e.to_string())?;
@@ -119,6 +146,16 @@ pub(crate) fn edit(ui: &mut egui::Ui, db: &Db, kind: &Create, state: &mut Form) 
                 }
             });
         });
+        if !state.sources.is_empty() {
+            let graph = rc_core::card_library::CardLibrary::build(db);
+            for (role, id, active) in &mut state.sources {
+                let name = graph
+                    .nodes
+                    .get(id)
+                    .map_or("原卡片已移除", |n| n.title.as_str());
+                ui.checkbox(active, format!("{} · {name}", role.label()));
+            }
+        }
         if let Some(id)=fixed{state.planned.insert(id.clone());}
         if !db.versions.is_empty(){
             let caption=if state.planned.is_empty(){"选择模型或版本（可选）".into()}else{format!("已选 {} 项，点击调整",state.planned.len())};
@@ -173,6 +210,43 @@ pub(crate) fn edit(ui: &mut egui::Ui, db: &Db, kind: &Create, state: &mut Form) 
 mod tests {
     use super::*;
     use crate::history::History;
+    #[test]
+    fn progress19_followup_keeps_confirmed_sources_without_copying_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let (space, _) = rc_core::Store::init_space(dir.path(), "复现").unwrap();
+        let (store, mut db) = rc_core::workspace::create_demo(&space).unwrap();
+        let mut form = Form::from_sources(&[
+            (Role::Addresses, "q_sci_1".into()),
+            (Role::Replicates, "exp_verify".into()),
+            (Role::TriggeredBy, "obs_budget".into()),
+        ]);
+        form.name = "再次独立检验".into();
+        form.sources[2].2 = false;
+        let cmd = build(&db, &Create::Experiment(None), &form).unwrap();
+        let mut history = History::default();
+        let original = db.links.to_jsonl();
+        history.submit(&store, &mut db, cmd).unwrap();
+        let saved = store.load().unwrap().0;
+        let e = saved
+            .experiments
+            .values()
+            .find(|e| e.title == form.name)
+            .unwrap();
+        assert!(saved
+            .links
+            .find(&e.id, Role::Replicates, "exp_verify")
+            .is_some());
+        assert!(saved
+            .links
+            .find(&e.id, Role::TriggeredBy, "obs_budget")
+            .is_none());
+        assert!(rc_core::research::Topic::build(&saved, Some("q_sci_1"))
+            .experiments
+            .contains(&e.id));
+        assert!(e.result.is_empty() && saved.links.runs_of(&e.id).next().is_none());
+        history.step(false, &store, &mut db).unwrap();
+        assert_eq!(original, db.links.to_jsonl());
+    }
     #[test]
     fn multi_version_plan_roundtrips_without_claiming_measurements() {
         let dir=tempfile::tempdir().unwrap();

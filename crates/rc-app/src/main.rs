@@ -69,7 +69,7 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
                     Some("board") => StartPage::Work(shell::Page::Board),
                     Some("version_path") => {result.tab=1; StartPage::Work(shell::Page::Statistics)}
                     Some("statistics") => StartPage::Work(shell::Page::Statistics),
-                    Some("overview") => StartPage::Work(shell::Page::Overview),
+                    Some("overview" | "progress") => StartPage::Work(shell::Page::Overview),
                     Some("experiment_tree") => {result.tab=2; StartPage::Work(shell::Page::Overview)}
                     Some("components") => {result.tab=3; StartPage::Work(shell::Page::Overview)}
                     Some("version_tree") => {result.tab=1; StartPage::Work(shell::Page::Overview)}
