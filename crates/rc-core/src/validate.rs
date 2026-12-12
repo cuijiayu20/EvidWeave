@@ -613,8 +613,22 @@ impl Checker<'_> {
     fn anomalies(&mut self) {
         let db = self.db;
         for a in db.anomalies.values() {
-            self.need(&a.id, "run_id", &a.run_id, Kind::Run);
-            if a.sample_key.trim().is_empty() {
+            if let Some(issue) = &a.issue {
+                self.need(&a.id, "experiment_id", &issue.experiment_id, Kind::Experiment);
+                if !issue.version_id.is_empty() {
+                    self.need(&a.id, "version_id", &issue.version_id, Kind::Version);
+                    if db.runs.get(&a.run_id).is_some_and(|r| r.version_id != issue.version_id) {
+                        self.err(&a.id, "错误记录与来源版本不符");
+                    }
+                }
+                if let Err(msg) = issue.check() {
+                    self.err(&a.id, msg);
+                }
+            }
+            if a.issue.is_none() || !a.run_id.is_empty() {
+                self.need(&a.id, "run_id", &a.run_id, Kind::Run);
+            }
+            if a.is_sample() && a.sample_key.trim().is_empty() {
                 self.err(&a.id, "sample_key 为空，跨版本无法认出同一个样本");
             }
             if let Some(lin) = &a.observed_lineage_id {

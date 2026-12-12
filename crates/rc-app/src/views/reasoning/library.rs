@@ -157,7 +157,7 @@ fn entry(
     );
     job.wrap.max_rows = 3;
     let text = ui.painter().layout_job(job);
-    let context = n.kind == Kind::Run && n.label == "评测结果";
+    let context = (n.kind == Kind::Run && n.label == "评测结果") || (n.kind == Kind::Anomaly && n.label == "实验错误");
     let (r, hit) = ui.allocate_exact_size(
         vec2(w, text.size().y + if context { 91. } else { 52. }),
         Sense::click_and_drag(),

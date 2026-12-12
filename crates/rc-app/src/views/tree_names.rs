@@ -1,7 +1,8 @@
 //! Readable labels for both project trees. Never rename a stored record while reading it.
 pub(crate) use rc_core::map_rules::{check_map_title, has_parent};
-use rc_core::{Db, MethodMap, ModelVersion};
-use std::collections::{BTreeMap, BTreeSet};
+use rc_core::{Db, MethodMap};
+pub(crate) use rc_core::version_numbers::{change_label,is_model_root,next_change,next_version,numbers};
+use rc_core::version_numbers::{format_label,initial,label_body,split_number};
 
 fn clean(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -85,37 +86,6 @@ pub(crate) fn baseline_title(db: &Db, id: &str) -> String {
     format!("{base} · {index:02}")
 }
 
-fn label_body<'a>(model: &str, label: &'a str) -> &'a str {
-    let label = label.trim();
-    if label == model { return ""; }
-    if let Some(rest) = label.strip_prefix(model).filter(|rest| rest.starts_with(' ')) {
-        return rest.trim_start_matches([' ', '·', '+']);
-    }
-    if let Some((part, rest)) = label.split_once(" · ") {
-        if model.split_whitespace().last() == Some(part) { return rest.trim(); }
-    }
-    label
-}
-
-fn split_number(label: &str) -> Option<(u64, &str)> {
-    let body = label.strip_prefix(['v', 'V'])?;
-    let digits = body.bytes().take_while(u8::is_ascii_digit).count();
-    let (head, rest) = body.split_at(digits);
-    let n = head.parse::<u32>().ok()?;
-    Some((u64::from(n), rest.trim_start_matches([' ', '·', '-', '：', ':'])))
-}
-
-fn initial(db: &Db, version: &ModelVersion) -> bool {
-    let Some(model) = version.baseline_id.as_ref().and_then(|id| db.baselines.get(id)) else {
-        return false;
-    };
-    model.root_version_id.as_ref().map_or(version.parent_id.is_none(), |id| *id == version.id)
-}
-
-pub(crate) fn is_model_root(db: &Db, id: &str) -> bool {
-    db.versions.get(id).is_some_and(|v| initial(db, v))
-}
-
 fn description(label: &str) -> &str {
     let detail = split_number(label).map_or(label, |(_, rest)| rest);
     match detail {
@@ -144,59 +114,18 @@ pub(crate) fn model_note(db: &Db, id: &str) -> String {
     if detail.chars().all(char::is_numeric) { String::new() } else { clean(detail) }
 }
 
-// The stored root is the model. Keep explicit numbers on derived versions,
-// including gaps, and assign missing labels in parent-first creation order.
-pub(super) fn numbers<'a>(db: &'a Db, model: &str) -> BTreeMap<&'a str, u64> {
-    let name = db.baselines.get(model).map_or("", |b| b.name.as_str());
-    let mut versions: Vec<_> = db.versions.values()
-        .filter(|v| v.baseline_id.as_deref() == Some(model) && !initial(db, v))
-        .collect();
-    versions.sort_by_key(|v| (v.created_at, &v.id));
-    let mut reserved = BTreeSet::new();
-    let mut explicit = BTreeMap::new();
-    for v in &versions {
-        let body = label_body(name, v.label.as_deref().unwrap_or_default());
-        if let Some((n, _)) = split_number(body) {
-            if n > 0 && reserved.insert(n) {
-                explicit.insert(v.id.as_str(), n);
-            }
-        }
+pub(super) fn change_picker(ui: &mut egui::Ui, db: &Db, model: &str, parent: &str, tuning: &mut bool) {
+    if is_model_root(db, parent) {
+        *tuning = false;
+        ui.weak(format!("新建框架版本 {}，后续微调沿用它的主版本号。", next_version(db, model)));
+        return;
     }
-    let mut pending = BTreeSet::new();
-    let mut children = BTreeMap::<&str, Vec<usize>>::new();
-    for (i, v) in versions.iter().enumerate() {
-        if let Some(p) = v.parent_id.as_deref().and_then(|id| db.versions.get(id))
-            .filter(|p| p.baseline_id == v.baseline_id && !initial(db, p)) {
-            children.entry(&p.id).or_default().push(i);
-        } else {
-            pending.insert(i);
-        }
-    }
-    let mut assigned = BTreeMap::new();
-    let mut next = 1;
-    // Fall back to the oldest unseen entry if a legacy parent chain cycles.
-    let mut remaining = 0..versions.len();
-    while let Some(i) = pending.pop_first().or_else(|| {
-        remaining.find(|&i| !assigned.contains_key(versions[i].id.as_str()))
-    }) {
-        let id = versions[i].id.as_str();
-        if assigned.contains_key(id) { continue; }
-        let n = explicit.get(id).copied().unwrap_or_else(|| {
-            while reserved.contains(&next) { next += 1; }
-            next
-        });
-        assigned.insert(id, n);
-        next = next.max(n + 1);
-        if let Some(branch) = children.remove(id) {
-            pending.extend(branch);
-        }
-    }
-    assigned
-}
-
-pub(super) fn next_version(db: &Db, model: &str) -> String {
-    let n = numbers(db, model).values().max().copied().unwrap_or_default() + 1;
-    format!("v{n}")
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(tuning, true, format!("微调 · {}", next_change(db, model, parent, true)))
+            .on_hover_text("同一框架下调整学习率、训练策略或权重");
+        ui.selectable_value(tuning, false, format!("框架改动 · {}", next_version(db, model)))
+            .on_hover_text("改变整体结构或主要模块");
+    });
 }
 
 pub(super) fn version_label_for_save(
@@ -212,14 +141,7 @@ pub(super) fn version_label_for_save(
         Some(id) => format!("v{}", numbers(db, model).get(id).ok_or("请选择当前模型的版本。")?),
         None => next_version(db, model),
     };
-    let name = db.baselines.get(model).map_or("", |b| b.name.as_str());
-    let body = label_body(name, input.trim());
-    let detail = match split_number(body) {
-        Some((n, rest)) if format!("v{n}") == number => rest,
-        Some(_) => return Err("版本号由系统自动分配，请只填写改动名称。"),
-        None => body,
-    };
-    Ok(if detail.is_empty() { number } else { format!("{number} · {detail}") })
+    format_label(db, model, number, input)
 }
 
 pub(crate) fn version_caption(db: &Db, id: &str) -> String {
@@ -257,6 +179,30 @@ pub(crate) fn version_title(db: &Db, id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn versions18_minor_numbers_are_per_framework_and_stable_on_rename() {
+        let root = tempfile::tempdir().unwrap();
+        let (space, _) = rc_core::Store::init_space(root.path(), "版本分级").unwrap();
+        let (_, mut db) = rc_core::workspace::create_demo(&space).unwrap();
+        let model = "bl_dense";
+        let original = next_version(&db, model);
+        let mut parent = "mv_a1".to_owned();
+        for i in 1..=10 {
+            let mut v = db.versions[&parent].clone();
+            v.id = format!("mv_fine_{i}");
+            v.parent_id = Some(parent.clone());
+            v.label = Some(change_label(&db,model,&parent,true,"调低学习率").unwrap());
+            parent = v.id.clone();
+            db.put(v);
+            assert_eq!(version_caption(&db, &parent), format!("v1.{i} · 调低学习率"));
+        }
+        assert_eq!(next_version(&db, model), original);
+        assert_eq!(next_change(&db,model,"mv_a1",true), "v1.11");
+        assert_eq!(next_change(&db,model,"mv_a2",true), "v2.1");
+        assert_eq!(version_label_for_save(&db,model,Some(&parent),"解冻").unwrap(), "v1.10 · 解冻");
+        assert!(version_label_for_save(&db,model,Some(&parent),"v1.1").is_err());
+    }
+
     #[test]
     fn home45_legacy_labels_are_distinct_and_do_not_rewrite_data() {
         let root = tempfile::tempdir().unwrap();

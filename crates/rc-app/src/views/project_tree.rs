@@ -193,7 +193,7 @@ fn version(db: &Db, id: &str, kind: &'static str) -> Branch {
     row
 }
 
-fn run(db: &Db, r: &rc_core::Run, ordinal: usize) -> Branch {
+fn run(db: &Db, r: &rc_core::Run, ordinal: usize, experiment: Option<&str>) -> Branch {
     // The parent already identifies the model or version.
     let title = super::experiment_scope::record_title(r).map(str::to_owned).unwrap_or_else(|| {
         let when = if r.started_at > 0 {
@@ -227,7 +227,8 @@ fn run(db: &Db, r: &rc_core::Run, ordinal: usize) -> Branch {
     }
     row.action("运行条件", Jump::RunContext(r.id.clone()));
     for sample in db.anomalies.values().filter(|a| {
-        a.run_id == r.id && super::error_image_io::attachment_paths(&a.sample_ref).is_some()
+        a.run_id == r.id && a.issue.as_ref().is_none_or(|i|experiment.is_none_or(|e|i.experiment_id==e))
+            && super::error_image_io::attachment_paths(&a.sample_ref).is_some()
     }) {
         row.children.push(Branch::new(
             "错误图像",
@@ -340,6 +341,7 @@ fn exp_link(db: &Db, id: &str) -> Branch {
     );
     row.experiment = Some(id.into());
     row.action("比较实验",Jump::CompareExperiments(vec![id.into()]));
+    row.action("实验错误", Jump::ExperimentErrors(id.into()));
     row.action("实验详情", Jump::Experiment(id.into()));
     row.action("修改关系", Jump::EditExperimentLinks(id.into()));
     row
@@ -371,7 +373,7 @@ fn participants(db: &Db, id: &str) -> Vec<Branch> {
         };
         runs.sort_by_key(|(_, r)| (r.started_at, &r.id));
         for (i, (used_as, r)) in runs.into_iter().enumerate() {
-            let mut entry = run(db, r, i + 1);
+            let mut entry = run(db, r, i + 1, Some(id));
             if roles.len() > 1 {
                 entry.title = format!("{} · {}", role_name(used_as), entry.title);
             }
@@ -571,7 +573,7 @@ fn run_rows(db: &Db, mut rs: Vec<&rc_core::Run>) -> Vec<Branch> {
     rs.sort_by_key(|r| (r.started_at, &r.id));
     rs.into_iter()
         .enumerate()
-        .map(|(i, r)| run(db, r, i + 1))
+        .map(|(i, r)| run(db, r, i + 1, None))
         .collect()
 }
 
@@ -1895,9 +1897,9 @@ mod tests {
         let r = db.runs.get_mut("run_a0").unwrap();
         r.started_at = 0;
         r.params = serde_json::json!({"record_title": "  雨天远距离检测  ", "seed_recorded": false});
-        assert_eq!(run(&db, &db.runs["run_a0"], 1).title, "雨天远距离检测");
+        assert_eq!(run(&db, &db.runs["run_a0"], 1, None).title, "雨天远距离检测");
         db.runs.get_mut("run_a0").unwrap().params["record_title"] = serde_json::json!("  ");
-        assert_eq!(run(&db, &db.runs["run_a0"], 1).title, "第 1 次 · 时间未登记");
+        assert_eq!(run(&db, &db.runs["run_a0"], 1, None).title, "第 1 次 · 时间未登记");
         let mut exp = db.experiments["exp_verify"].clone();
         db.experiments.clear();
         for n in 1..=5 {

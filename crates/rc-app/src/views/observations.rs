@@ -120,7 +120,7 @@ fn evidence_choices(db: &Db) -> Vec<(Id, String)> {
     for a in db.anomalies.values() {
         items.push((
             a.id.clone(),
-            format!("样本 {} · {}", a.sample_key, a.description),
+            format!("{} · {}", a.issue_kind().label(), a.headline()),
         ))
     }
     for r in db.runs.values() {
@@ -451,11 +451,8 @@ impl EvidenceState {
                                 } else if db.verdicts.contains_key(ev) {
                                     Some(JumpTarget::Verdict(ev.clone()))
                                 } else if let Some(a) = db.anomalies.get(ev) {
-                                    ui.small(format!(
-                                        "样本定位 · {} {}",
-                                        a.sample_key, a.sample_ref
-                                    ));
-                                    Some(JumpTarget::RunContext(a.run_id.clone()))
+                                    super::tree_focus::destination(db, &a.id)
+                                        .or_else(|| db.runs.get(&a.run_id).map(|r| JumpTarget::RunContext(r.id.clone())))
                                 } else {
                                     rc_core::derive::evidence_to_run(db, ev).map(|r| {
                                         JumpTarget::RunEval {
@@ -653,11 +650,12 @@ impl EvidenceState {
                         .filter_map(|id| db.anomalies.get(id))
                     {
                         if ui
-                            .link(format!("解释样本 · {}", a.sample_key))
+                            .link(format!("解释{} · {}", a.issue_kind().label(), a.headline()))
                             .on_hover_text(&a.description)
                             .clicked()
                         {
-                            jump = Some(JumpTarget::RunContext(a.run_id.clone()));
+                            jump = super::tree_focus::destination(db, &a.id)
+                                .or_else(|| db.runs.get(&a.run_id).map(|r| JumpTarget::RunContext(r.id.clone())));
                         }
                     }
                     for id in db.links.targets(&self.hyp, Role::Concerns) {
@@ -697,7 +695,7 @@ impl EvidenceState {
                         select(
                             Role::Explains,
                             &a.id,
-                            format!("解释样本 · {} · {}", a.sample_key, a.description),
+                            format!("解释{} · {}", a.issue_kind().label(), a.headline()),
                         );
                     }
                     let mut seen = BTreeSet::new();

@@ -53,6 +53,8 @@ pub struct Entry {
 
 #[derive(Default)]
 pub struct CardLibrary {
+    pub issue_cards: BTreeMap<Id, Id>,
+    issue_details: std::collections::BTreeSet<Id>,
     pub frameworks: BTreeMap<Id, Framework>,
     pub locations: BTreeMap<Id, Location>,
     /// Keep the scope of an implementation edge even when its endpoints are reused.
@@ -96,7 +98,7 @@ pub fn category(kind: Kind) -> &'static str {
         Kind::Dataset => "数据集",
         Kind::Slice => "数据切片",
         Kind::Trace => "运行轨迹",
-        Kind::Anomaly => "异常样本",
+        Kind::Anomaly => "实验错误",
         Kind::ErrorPattern => "错误模式",
         Kind::Material => "来源材料",
         Kind::Paper => "论文",
@@ -339,6 +341,7 @@ impl CardLibrary {
 
         g.catalog(db);
         g.index_frameworks(db, space);
+        g.index_issues(db);
         // Arrange the reasoning path left to right. Labels describe the actual saved relation.
         for l in db.links.iter() {
             let (a, b) = (&l.from, &l.to);

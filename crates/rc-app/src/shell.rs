@@ -91,6 +91,7 @@ pub struct App {
     inbox: InboxState,
     space_domain: SpaceDomainState,
     method_maps: MethodMapsState,
+    errors: Option<crate::views::errors::Browser>,
     baselines: BaselinesState,
     research: ResearchState,
     trail: Vec<Location>,
@@ -223,6 +224,7 @@ impl App {
             inbox: InboxState::default(),
             space_domain: SpaceDomainState::default(),
             method_maps: MethodMapsState::default(),
+            errors: None,
             baselines: BaselinesState::default(),
             research: ResearchState::default(),
             trail: Vec::new(),
@@ -406,6 +408,7 @@ impl App {
         self.compare_tab = CompareTab::ThreePane;
         self.canvas = CanvasState::default();
         self.method_maps = MethodMapsState::default();
+        self.errors = None;
         self.baselines = BaselinesState::default();
         self.research = ResearchState::default();
         self.reasoning = Default::default();
@@ -582,6 +585,10 @@ impl App {
     }
     fn follow(&mut self,target:JumpTarget,from_tree:bool){
         match &target {
+            JumpTarget::ExperimentErrors(eid) => {
+                self.errors = Some(crate::views::errors::Browser::new(eid));
+                return;
+            }
             JumpTarget::EditTree(edit) => {
                 self.tree.start_edit(edit.clone());
                 return;
@@ -690,7 +697,7 @@ impl App {
             if let Some(id)=origin { self.research.selected_experiment=Some(id); }
         }
         match target {
-            JumpTarget::CompareWindows(_) | JumpTarget::CompareExperiments(_) | JumpTarget::ExperimentMetric{..}
+            JumpTarget::ExperimentErrors(_) | JumpTarget::CompareWindows(_) | JumpTarget::CompareExperiments(_) | JumpTarget::ExperimentMetric{..}
             | JumpTarget::EditTree(_) | JumpTarget::ModelTree(_) | JumpTarget::VersionMap { .. } | JumpTarget::VersionExperiments(_) => unreachable!(),
             JumpTarget::VersionDetails(id) => {
                 self.focus = Some(Focus::Version { id, lineage: None });
@@ -1013,6 +1020,15 @@ impl App {
     }
 
     fn content(&mut self, ui: &mut Ui) {
+        self.page_content(ui);
+        if let (Some(view), Some((store, db))) = (&mut self.errors, &mut self.project) {
+            let (closed, action) = view.show(ui.ctx(), store, db, &mut |db, cmd| self.history.submit(store, db, cmd));
+            if closed || action.is_some() { self.errors = None; }
+            if let Some(target) = action { self.apply_jump(target); }
+        }
+    }
+
+    fn page_content(&mut self, ui: &mut Ui) {
         if self.on_tree_home() {
             self.tree_home(ui);
             return;
@@ -1373,6 +1389,7 @@ impl App {
         if let Err(e) = result {
             self.error = Some(e);
         }
+
     }
 }
 // AppKit 可能先取走快捷键；同帧的两条输入路径合并为一次。

@@ -16,6 +16,7 @@ pub(crate) struct Form {
     name: String,
     note: String,
     paper_only: bool,
+    tuning: bool,
     planned: std::collections::BTreeSet<Id>,
     purpose: ExperimentPurpose,
     query: String,
@@ -40,7 +41,7 @@ fn build(db: &Db, kind: &Create, form: &Form) -> Result<Command, String> {
             let old = db.versions.get(parent).ok_or("原版本已移除，请重新选择。")?;
             let model = old.baseline_id.as_deref().filter(|m| db.baselines.contains_key(*m))
                 .ok_or("请先将原版本归入模型。")?;
-            let label = tree_names::version_label_for_save(db, model, None, name)?;
+            let label = tree_names::change_label(db, model, parent, form.tuning, name)?;
             // Identical source, parameters and snapshot mean the fingerprint remains valid.
             // Experiments and runs are attached to version IDs, never copied here.
             let mut next = old.clone();
@@ -50,6 +51,7 @@ fn build(db: &Db, kind: &Create, form: &Form) -> Result<Command, String> {
             next.created_at = now_ms();
             next.note = form.note.trim().to_owned();
             next.changes_summary.clear();
+            if !name.is_empty() { next.changes_summary.push(name.to_owned()); }
             next.planned_changes.clear();
             next.borrows_from.clear();
             Ok(Command::new(db, "新建改进版本", vec![Change::put(db, next)]))
@@ -93,10 +95,9 @@ pub(crate) fn edit(ui: &mut egui::Ui, db: &Db, kind: &Create, state: &mut Form) 
         }
         Create::Version(id) => {
             ui.label(format!("基于「{}」", tree_names::version_title(db, id)));
-            let number = db.versions.get(id).and_then(|v| v.baseline_id.as_deref())
-                .map(|model| tree_names::next_version(db, model))?;
-            ui.weak(format!("自动编号为 {number}，可补充名称。沿用原版的结构和参数，实验结果单独记录。"));
-            ("改进名称，例如加强远处目标识别".into(), "创建版本")
+            let model = db.versions.get(id)?.baseline_id.as_deref()?;
+            tree_names::change_picker(ui, db, model, id, &mut state.tuning);
+            ("改了什么，例如学习率从 0.001 降到 0.0001".into(), "创建版本")
         }
         Create::Map(id) => {
             ui.label(format!("所属模型或版本 · {}", tree_names::version_title(db, id)));

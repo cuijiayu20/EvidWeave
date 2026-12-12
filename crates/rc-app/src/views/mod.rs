@@ -10,6 +10,7 @@ pub(crate) mod cross_analysis;
 pub(crate) mod evaluation_tools;
 pub(crate) mod error_image_io;
 mod image_anomaly;
+pub(crate) mod errors;
 pub mod experiment_scope;
 pub mod project_tree;
 pub(crate) mod tree_create;
@@ -57,6 +58,7 @@ pub enum JumpTarget {
     Phenomenon(Id),
     Observation(Id),
     ErrorImage(Id),
+    ExperimentErrors(Id),
     Comparison(Id),
     CompareWindows(Vec<Id>),
     CompareExperiments(Vec<Id>),

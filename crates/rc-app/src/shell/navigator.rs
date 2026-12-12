@@ -184,6 +184,10 @@ impl App {
                 ui.close();
             }
             ui.separator();
+            if self.project.is_some() && ui.button("实验错误").clicked() {
+                self.errors = Some(crate::views::errors::Browser::new(""));
+                ui.close();
+            }
             if ui.button("错误图像").clicked() {
                 self.research.phen_tab = 3;
                 self.research.selected_phenomenon = None;

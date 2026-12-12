@@ -1,4 +1,4 @@
 interface:
   display_name: "研脉 · 科研记录与分析"
-  short_description: "整理口述和实验数据，画图比较结果，追踪异常并回看每次改进的依据"
-  default_prompt: "用 $evidweave-cli 整理我给的材料，画出关键变化，讲清哪些判断有证据、还有什么问题需要核实。"
+  short_description: "按研究习惯组织科研卡片，比较实验结果，追踪版本改动和错误来源"
+  default_prompt: "用 $evidweave-cli 按项目已有习惯把材料整理成卡片，复用已有记录，标清版本改动、实验结果和错误来源。"
