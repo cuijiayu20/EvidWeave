@@ -156,6 +156,13 @@ impl RunsCompareState {
         };
     }
 
+    pub(crate) fn restrict_participation(&mut self, db:&Db, version:&str, experiment:&str) {
+        let runs=rc_core::card_library::relations::runs(db,experiment,Some(version)).iter().map(|r|r.id.clone()).collect::<Vec<_>>();
+        let comparisons=super::cards::metrics(db,experiment,Some(version)).iter()
+            .map(|c|c.id.clone()).collect::<Vec<_>>();
+        self.restrict_related(&[experiment.to_owned()],&runs,&comparisons,None);
+    }
+
     pub(crate) fn restrict_version(&mut self, version: &str) {
         if self.locked && matches!(&self.scope, Scope::Version(id) if id == version) {
             return;

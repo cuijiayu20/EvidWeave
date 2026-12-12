@@ -15,7 +15,9 @@ use super::{
 };
 use crate::theme::{self, Palette};
 use egui::{pos2, vec2, Frame, Rect, Stroke, Ui};
-use rc_core::{Db, Id, Role, RunRole};
+use rc_core::{Db, Id, Role, card_library::tree};
+#[cfg(test)]
+use rc_core::RunRole;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
@@ -353,19 +355,8 @@ fn exp_link(db: &Db, id: &str) -> Branch {
 /// Every version has one row in an experiment. Roles belong to runs and
 /// can differ between replications of the very same version.
 fn participants(db: &Db, id: &str) -> Vec<Branch> {
-    let mut by_version = BTreeMap::<&str, Vec<(RunRole, &rc_core::Run)>>::new();
-    for (rid, role) in db.links.runs_of(id) {
-        if let Some(run) = db.runs.get(rid) {
-            by_version.entry(&run.version_id).or_default().push((role, run));
-        }
-    }
-    for id in db.links.targets(id, Role::Plans) {
-        by_version.entry(id).or_default();
-    }
-    let mut entries = by_version.into_iter().collect::<Vec<_>>();
-    entries.sort_by_key(|(id, rs)| (rs.is_empty(), rs.iter().map(|(r, _)| *r).min(), *id));
-    entries.into_iter().map(|(vid, mut runs)| {
-        let roles = runs.iter().map(|(role, _)| *role).collect::<BTreeSet<_>>();
+    tree::participants(db, id).into_iter().map(|participant| {
+        let tree::Participant { version: vid, runs, roles } = participant;
         let role = if roles.is_empty() { "计划使用".to_string() } else {
             roles.iter().copied().map(role_name).collect::<Vec<_>>().join("、")
         };
@@ -374,7 +365,6 @@ fn participants(db: &Db, id: &str) -> Vec<Branch> {
             format!("{} 次运行 · {} 项评测", runs.len(),
                 runs.iter().map(|(_, r)| r.evals.len()).sum::<usize>())
         };
-        runs.sort_by_key(|(_, r)| (r.started_at, &r.id));
         for (i, (used_as, r)) in runs.into_iter().enumerate() {
             let mut entry = run(db, r, i + 1, Some(id));
             if roles.len() > 1 {
@@ -395,7 +385,7 @@ fn experiment(db: &Db, id: &str, result_titles: Vec<String>) -> Branch {
     let mut row = exp_link(db, id);
     row.open = false;
     row.children = participants(db, id);
-    let runs = db.links.runs_of(id).filter(|(r, _)| db.runs.contains_key(*r)).count();
+    let runs = rc_core::card_library::relations::runs(db, id, None).len();
     let models = row.children.iter().filter(|c| c.label() == "模型").count();
     let versions = row.children.len() - models;
     let participants = match (models, versions) {
@@ -427,53 +417,41 @@ fn experiment(db: &Db, id: &str, result_titles: Vec<String>) -> Branch {
         row.children.push(entry);
     }
     row.result_titles = result_titles;
-    let lin_ids = db
-        .links
-        .targets(id, Role::Investigates)
-        .collect::<BTreeSet<_>>();
-    if !lin_ids.is_empty() {
-        for (lin, name, target) in super::experiment_scope::components(db, id) {
-            if lin_ids.contains(&lin) {
-                row.children
-                    .push(Branch::new("研究组件", &lin, name, Some(target)));
+    for c in tree::components(db, id) {
+        let mut name = c.title.to_owned();
+        let target = c.owners.first().map(|v| {
+            name.push_str(&format!(" · {}", super::experiment_scope::version_name(db, &v.id)));
+            if c.owners.len() > 1 {
+                name.push_str(&format!(" 等 {} 个版本", c.owners.len()));
             }
-        }
+            Jump::BaselineComponent {
+                baseline_id: v.baseline_id.clone().unwrap_or_default(),
+                version_id: v.id.clone(),
+                lineage_id: Some(c.lineage.clone()),
+            }
+        });
+        row.children.push(Branch::new("研究组件", c.lineage, name, target));
     }
-    let mut linked = BTreeSet::new();
-    for role in [Role::Addresses, Role::Tests, Role::Retests, Role::Measures] {
-        for target in db.links.targets(id, role) {
-            if linked.insert(target) {
-                if let Some(mut n) = related(db, target) {
-                    if role == Role::Addresses {
-                        for component in db.links.targets(target, Role::Concerns) {
-                            // A later version may reuse the same component. Within an
-                            // experiment keep the actual measured version as the target.
-                            let used = db.links.runs_of(id).filter_map(|(rid, _)| db.runs.get(rid))
-                                .map(|r| &r.version_id)
-                                .filter(|vid| db.snapshot_of_version(vid).is_some_and(|s|
-                                    s.components.iter().any(|c| &c.lineage_id == component)))
-                                .collect::<BTreeSet<_>>();
-                            if used.is_empty() {
-                                if let Some(child) = component_link(db, component, None) {
-                                    n.children.push(child.note("问题涉及，未在本实验运行"));
-                                }
-                            } else {
-                                for vid in used {
-                                    if let Some(child) = component_link(db, component, Some(vid)) {
-                                        n.children.push(child.note("问题涉及"));
-                                    }
-                                }
-                            }
-                        }
-                        if !n.children.is_empty() {
-                            n.note = format!("涉及 {} 个组件", n.children.len());
-                            n.open = false;
-                        }
+    for link in tree::targets(db, id) {
+        let Some(mut n) = related(db, link.id) else { continue };
+        for (component, used) in link.components {
+            if used.is_empty() {
+                if let Some(child) = component_link(db, component, None) {
+                    n.children.push(child.note("问题涉及，未在本实验运行"));
+                }
+            } else {
+                for vid in used {
+                    if let Some(child) = component_link(db, component, Some(vid)) {
+                        n.children.push(child.note("问题涉及"));
                     }
-                    row.children.push(n);
                 }
             }
         }
+        if !n.children.is_empty() {
+            n.note = format!("涉及 {} 个组件", n.children.len());
+            n.open = false;
+        }
+        row.children.push(n);
     }
     let obs = rc_core::evidence::experiment_observations(db, id)
         .into_iter()
@@ -616,17 +594,7 @@ fn version_branch(db: &Db, vid: &str, visited: &mut BTreeSet<Id>, depth: usize) 
 }
 
 fn component_link(db: &Db, lin: &str, preferred: Option<&str>) -> Option<Branch> {
-    let (v, c) = db
-        .versions
-        .values()
-        .filter_map(|v| {
-            db.snapshot_of_version(&v.id)?
-                .components
-                .iter()
-                .find(|c| c.lineage_id == lin)
-                .map(|c| (v, c))
-        })
-        .max_by_key(|(v, _)| (Some(v.id.as_str()) == preferred, v.created_at))?;
+    let (v, c) = tree::component(db, lin, preferred)?;
     let target = Jump::BaselineComponent {
         baseline_id: v.baseline_id.clone().unwrap_or_default(),
         version_id: v.id.clone(),
@@ -728,31 +696,14 @@ fn question_tree(db: &Db) -> Vec<Branch> {
     for q in db.questions.values() {
         let mut row = item(&q.id).unwrap();
         row.open = true;
-        for id in db.links.sources(&q.id, Role::Addresses) {
+        for (id, label) in tree::question_links(db, &q.id) {
             if db.experiments.contains_key(id) {
                 let mut exp = exp_link(db, id);
                 exp.children = participants(db, id);
                 row.children.push(exp);
-            } else if let Some(n) = item(id) {
+            } else if let Some(n) = item(id).or_else(|| component_link(db, id, None)) {
                 covered.insert(id);
-                row.children.push(n);
-            }
-        }
-        for role in [Role::SourcedFrom, Role::Targets, Role::Concerns] {
-            for id in db.links.targets(&q.id, role) {
-                let node = item(id).or_else(|| component_link(db, id, None));
-                if let Some(n) = node {
-                    covered.insert(id);
-                    row.children.push(n.note(role.label()));
-                }
-            }
-        }
-        for role in [Role::Solves, Role::Answers] {
-            for id in db.links.sources(&q.id, role) {
-                if let Some(n) = item(id) {
-                    covered.insert(id);
-                    row.children.push(n);
-                }
+                row.children.push(if let Some(role) = label { n.note(role.label()) } else { n });
             }
         }
         if row.children.is_empty() {

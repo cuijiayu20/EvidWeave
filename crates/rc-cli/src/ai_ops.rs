@@ -1,6 +1,11 @@
 //! AI 友好全量直读写与查询子命令（设计响应：任何外部 AI/脚本均可直接用 rc-cli 操控所有实体与关系）。
 
-use rc_core::derive::{version_diff, version_research_chain};
+use rc_core::derive::version_diff;
+use rc_core::card_library::{
+    edit::{create_card, delete_card, link_command},
+    relations::version_chain,
+};
+use rc_core::history::History;
 use rc_core::fingerprint::fingerprint;
 use rc_core::map_rules::{check_map_title, has_parent};
 use rc_core::{
@@ -344,7 +349,7 @@ pub fn cmd_inspect(root: &Path, source_root: &Path, as_json: bool) -> Result<boo
         .versions
         .values()
         .map(|v| {
-            let chain = version_research_chain(&db, &v.id);
+            let chain = version_chain(&db, &v.id);
             let diff = version_diff(&db, &v.id, None);
             json!({
                 "id": v.id,
@@ -644,7 +649,7 @@ pub fn cmd_get(
         payload["method_mappings"] = Value::Array(mappings);
     }
     if kind == Kind::Version {
-        let chain = version_research_chain(&db, id);
+        let chain = version_chain(&db, id);
         let diff = version_diff(&db, id, None);
         payload["research_chain"] = json!({
             "method_map_ids": chain.method_map_ids,
@@ -1037,45 +1042,9 @@ pub fn cmd_delete(
     let store = Store::new(root);
     let (mut db, _) = store.load().map_err(|e| e.to_string())?;
     let kind = parse_kind(kind_str)?;
-    rc_core::evidence::check_id(id, kind)?;
-    if kind == Kind::Version && db.runs.values().any(|run| run.version_id == id) {
-        return Err("已有运行引用该版本，不能删除。需要调整时请用 derive-version 派生新版本。".into());
-    }
-    let refs = rc_core::evidence::references(&db, id);
-    if !refs.is_empty() {
-        return Err(format!("该记录仍被引用，请先检查 {}", refs.join("、")));
-    }
-    if db
-        .links
-        .iter()
-        .any(|l| (l.to == id || l.from == id) && (l.choice.is_some() || l.role == Role::Predicts))
-    {
-        return Err("原记录包含历史预测或决策取舍，请保留原卡并追加修订".into());
-    }
-    if let (Some(project), Some(owner)) = (&db.project, registered_space(root, &db, explicit)?) {
-        let target = format!("{}/{}", project.id, id);
-        if owner
-            .links
-            .iter()
-            .any(|l| l.to == target || l.from == target)
-        {
-            return Err("这张卡片仍有关联的空间记录，请先核对空间中的引用".into());
-        }
-    }
-    if matches!(kind, Kind::Baseline | Kind::Version | Kind::Solution | Kind::Paper) {
-        protect_map_parents(&mut db, |db| match kind {
-            Kind::Baseline => { db.baselines.remove(id); }
-            Kind::Version => { db.versions.remove(id); }
-            Kind::Solution => { db.solutions.remove(id); }
-            Kind::Paper => { db.papers.remove(id); }
-            _ => unreachable!(),
-        })?;
-    }
-    store.delete(kind, id).map_err(|e| e.to_string())?;
-    let removed_links = db.links.remove_touching(id).len();
-    if removed_links > 0 {
-        store.save_links(&db.links).map_err(|e| e.to_string())?;
-    }
+    let space = registered_space(root, &db, explicit)?;
+    let (command, removed_links) = delete_card(&db, space.as_ref(), kind, id)?;
+    History::default().submit(&store, &mut db, command)?;
     print_val(
         &json!({"ok": true, "deleted": id, "removed_links": removed_links}),
         as_json,
@@ -1127,7 +1096,6 @@ pub fn cmd_link(
             reason: opt_val(extra, "--reason").unwrap_or_default(),
         });
     }
-    rc_core::research::check_link(&db, &link)?;
     if let Some(rr) = opt_val(extra, "--run-role") {
         link.run_role = Some(match rr.as_str() {
             "control" => RunRole::Control,
@@ -1143,16 +1111,9 @@ pub fn cmd_link(
             _ => return Err("--impl-role 需要 full 或 ablation".into()),
         });
     }
-    let layer = store.layer().unwrap_or(Layer::Project);
-    for id in [from, to] {
-        if !rc_core::is_qualified(id) && !db.contains(id) {
-            return Err(format!("无法关联不存在的记录 {id}"));
-        }
+    if let Some(command) = link_command(&db, link.clone(), true)? {
+        History::default().submit(&store, &mut db, command)?;
     }
-    db.links
-        .insert_checked(link.clone(), layer)
-        .map_err(|e| e.to_string())?;
-    store.save_links(&db.links).map_err(|e| e.to_string())?;
     print_val(&json!({"ok": true, "link": link}), as_json);
     Ok(true)
 }
@@ -1167,28 +1128,10 @@ pub fn cmd_unlink(
     let store = Store::new(root);
     let (mut db, _) = store.load().map_err(|e| e.to_string())?;
     let role = parse_role(role_str)?;
-    if role == Role::Predicts
-        || db
-            .links
-            .find(from, role, to)
-            .is_some_and(|l| l.choice.is_some())
-    {
-        return Err("历史预言和决策取舍只读，请追加新的记录".into());
+    let removed=db.links.find(from,role,to).cloned();
+    if let Some(command)=link_command(&db,Link::new(from,role,to),false)? {
+        History::default().submit(&store, &mut db, command)?;
     }
-    if role == Role::Uses && db.links.find(from, role, to).is_some() {
-        let cites_run = |id: &str| {
-            id == to || db.find_eval(id).is_some_and(|(run, _)| run.id == to)
-        };
-        if db.comparisons.values().any(|c| {
-            c.experiment_id.as_deref() == Some(from) && c.eval_ids().any(|id| cites_run(id))
-        }) || db.verdicts.values().any(|v| {
-            v.experiment_id == from && v.evidence.iter().any(|id| cites_run(id))
-        }) {
-            return Err("该实验的比较或判定正在引用这次运行，不能解除关联".into());
-        }
-    }
-    let removed = db.links.remove(from, role, to);
-    store.save_links(&db.links).map_err(|e| e.to_string())?;
     print_val(&json!({"ok": true, "removed": removed}), as_json);
     Ok(true)
 }
@@ -1727,24 +1670,12 @@ pub fn cmd_add_experiment(
         figures: vec![],
         updated_at: now_ms(),
     };
-    store.save(&exp).map_err(|e| e.to_string())?;
-    db.put(exp);
-    let mut linked = 0;
-    for hid in opt_vals(extra, "--tests") {
-        db.links
-            .insert_checked(Link::new(&eid, Role::Tests, hid), Layer::Project)
-            .map_err(|e| e.to_string())?;
-        linked += 1;
-    }
-    for vid in opt_vals(extra, "--plans") {
-        db.links
-            .insert_checked(Link::new(&eid, Role::Plans, vid), Layer::Project)
-            .map_err(|e| e.to_string())?;
-        linked += 1;
-    }
-    if linked > 0 {
-        store.save_links(&db.links).map_err(|e| e.to_string())?;
-    }
+    let links = opt_vals(extra, "--tests")
+        .into_iter()
+        .map(|id| Link::new(&eid, Role::Tests, id))
+        .chain(opt_vals(extra, "--plans").into_iter().map(|id| Link::new(&eid, Role::Plans, id)));
+    let (command, linked) = create_card(&db, exp, links)?;
+    History::default().submit(&store, &mut db, command)?;
     print_val(
         &json!({"ok": true, "experiment_id": eid, "links_added": linked}),
         as_json,
@@ -1831,14 +1762,11 @@ pub fn cmd_add_claim(
         created_at: now_ms(),
     };
     check_claim(&db, &claim)?;
-    store.save(&claim).map_err(|e| e.to_string())?;
-    db.put(claim);
-    for qid in opt_vals(extra, "--answers") {
-        db.links
-            .insert_checked(Link::new(&cid, Role::Answers, qid), Layer::Project)
-            .map_err(|e| e.to_string())?;
-        store.save_links(&db.links).map_err(|e| e.to_string())?;
-    }
+    let links = opt_vals(extra, "--answers")
+        .into_iter()
+        .map(|id| Link::new(&cid, Role::Answers, id));
+    let (command, _) = create_card(&db, claim, links)?;
+    History::default().submit(&store, &mut db, command)?;
     print_val(&json!({"ok": true, "claim_id": cid}), as_json);
     Ok(true)
 }

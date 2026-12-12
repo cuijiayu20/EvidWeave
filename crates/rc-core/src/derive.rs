@@ -1663,34 +1663,7 @@ pub fn version_research_chain(db: &Db, version_id: &str) -> VersionResearchChain
     chain.run_ids = run_set.iter().cloned().collect();
 
     // 4. 关联实验（通过 Run 的 Uses + 版本本身的 Plans）
-    let mut exp_map: BTreeMap<Id, (String, Vec<String>)> = BTreeMap::new();
-    for l in db.links.iter() {
-        if l.role == Role::Uses && run_set.contains(&l.to) {
-            if let Some(exp) = db.experiments.get(&l.from) {
-                let role_lbl = match l.run_role {
-                    Some(crate::RunRole::Control) => "对照",
-                    Some(crate::RunRole::Treatment) => "实验组",
-                    Some(crate::RunRole::Reference) => "仅供参考",
-                    None => "实测",
-                };
-                let entry = exp_map
-                    .entry(exp.id.clone())
-                    .or_insert_with(|| (format!("E{} {}", exp.seq, exp.title), vec![]));
-                if !entry.1.iter().any(|s| s == role_lbl) {
-                    entry.1.push(role_lbl.into());
-                }
-            }
-        } else if l.role == Role::Plans && l.to == version_id {
-            if let Some(exp) = db.experiments.get(&l.from) {
-                let entry = exp_map
-                    .entry(exp.id.clone())
-                    .or_insert_with(|| (format!("E{} {}", exp.seq, exp.title), vec![]));
-                if !entry.1.iter().any(|s| s == "计划纳入") {
-                    entry.1.push("计划纳入".into());
-                }
-            }
-        }
-    }
+    let experiment_ids = crate::card_library::relations::experiments(db, version_id);
 
     let mut hyp_ids: BTreeSet<Id> = BTreeSet::new();
     // 直接 concerns 该版本或该版本组件的假设
@@ -1699,8 +1672,11 @@ pub fn version_research_chain(db: &Db, version_id: &str) -> VersionResearchChain
             hyp_ids.insert(hid.clone());
         }
     }
-    for (eid, (etitle, roles)) in &exp_map {
-        chain.experiments.push((eid.clone(), etitle.clone(), roles.join("/")));
+    for eid in &experiment_ids {
+        let experiment = &db.experiments[eid];
+        if let Some(roles) = crate::card_library::relations::participation(db, version_id, eid) {
+            chain.experiments.push((eid.clone(), experiment.title.clone(), roles));
+        }
         for hid in db.links.targets(eid, Role::Tests) {
             if db.hypotheses.contains_key(hid) {
                 hyp_ids.insert(hid.clone());
@@ -1721,10 +1697,10 @@ pub fn version_research_chain(db: &Db, version_id: &str) -> VersionResearchChain
                     local.iter().any(|v|v.verdict==VerdictKind::Weakens) {
                     HypothesisStatus::Contested(last.verdict)
                 } else { HypothesisStatus::Judged(last.verdict) }
-            } else if exp_map.keys().any(|eid|db.links.find(eid,Role::Tests,hid).is_some() &&
+            } else if experiment_ids.iter().any(|eid|db.links.find(eid,Role::Tests,hid).is_some() &&
                 db.links.runs_of(eid).any(|(rid,role)|role!=crate::RunRole::Reference && run_set.contains(rid))) {
                 HypothesisStatus::Testing
-            } else if exp_map.keys().any(|eid| {
+            } else if experiment_ids.iter().any(|eid| {
                 db.links.find(eid, Role::Tests, hid).is_some()
                     && db.links.find(eid, Role::Plans, version_id).is_some()
             }) {

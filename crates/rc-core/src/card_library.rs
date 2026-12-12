@@ -5,7 +5,14 @@ use crate::{Block, CardRole, Db, Id, Kind, ModelKind, Role};
 use std::collections::BTreeMap;
 
 mod catalog;
+#[cfg(test)]
+mod checks;
 mod frameworks;
+pub mod relations;
+pub mod edit;
+pub mod draft;
+pub mod tools;
+pub mod tree;
 pub use catalog::{version_name, Location};
 pub use frameworks::{frameworks, Framework};
 
@@ -144,12 +151,7 @@ impl CardLibrary {
         &self,
         anchors: &std::collections::BTreeSet<Id>,
     ) -> std::collections::BTreeSet<Id> {
-        anchors
-            .iter()
-            .filter_map(|id| self.neighbours.get(id))
-            .flatten()
-            .cloned()
-            .collect()
+        relations::neighbours(self,anchors,None)
     }
 
     pub fn build(db: &Db) -> Self {

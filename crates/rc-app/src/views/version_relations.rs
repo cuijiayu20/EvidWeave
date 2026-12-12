@@ -3,27 +3,11 @@ use super::{
     experiment_scope::experiment_name,
     tree_names::{map_title, version_short, version_title},
 };
-use crate::history::{Change, Command};
+use crate::history::Command;
 use egui::{ComboBox, Ui};
-use rc_core::{Db, Id, Link, ModelVersion, Role};
-use std::collections::BTreeSet;
-
-#[derive(Default, Clone, PartialEq)]
-struct Relations {
-    parent: Option<Id>,
-    diagram: Option<Id>,
-    planned: BTreeSet<Id>,
-}
-
-impl Relations {
-    fn read(db: &Db, version: &ModelVersion) -> Self {
-        Self {
-            parent: version.parent_id.clone(),
-            diagram: version.method_map_id.clone(),
-            planned: db.links.sources(&version.id, Role::Plans).cloned().collect(),
-        }
-    }
-}
+use rc_core::{Db,Id,ModelVersion};
+use rc_core::card_library::edit::{VersionRelations as Relations,edit_version,parent_lock,valid_parent,has_run};
+#[cfg(test)] use rc_core::Role;
 
 #[derive(Default)]
 pub(crate) struct Editor {
@@ -33,41 +17,6 @@ pub(crate) struct Editor {
     error: Option<String>,
 }
 
-fn parent_lock(db: &Db, v: &ModelVersion) -> Option<&'static str> {
-    let Some(model) = v.baseline_id.as_ref().and_then(|b| db.baselines.get(b)) else {
-        return Some("此版本缺少所属模型，暂时无法调整来源。");
-    };
-    if model.root_version_id.as_ref() == Some(&v.id) || (model.root_version_id.is_none() && v.parent_id.is_none()) {
-        return Some("这是模型本身。");
-    }
-    if db.runs.values().any(|r| r.version_id == v.id) {
-        return Some("已有运行引用此版本，保留当时的派生关系。要尝试其他起点，请从对应版本新建改进版。");
-    }
-    None
-}
-
-fn valid_parent(db: &Db, child: &ModelVersion, parent: &str) -> bool {
-    let Some(owner) = child.baseline_id.as_ref().and_then(|id| db.baselines.get(id)) else {
-        return false;
-    };
-    let mut next = parent;
-    let mut seen = BTreeSet::new();
-    while let Some(v) = db.versions.get(next) {
-        if v.id == child.id || v.baseline_id != child.baseline_id || !seen.insert(&v.id) {
-            return false;
-        }
-        match v.parent_id.as_deref() {
-            Some(id) => next = id,
-            None => return owner.root_version_id.as_ref().is_none_or(|root| root == &v.id),
-        }
-    }
-    false
-}
-
-fn has_run(db: &Db, experiment: &str, version: &str) -> bool {
-    db.links.runs_of(experiment).any(|(r, _)| db.runs.get(r).is_some_and(|r| r.version_id == version))
-}
-
 impl Editor {
     fn start(db: &Db, v: &ModelVersion) -> Self {
         let original = Relations::read(db, v);
@@ -75,55 +24,7 @@ impl Editor {
     }
 
     fn command(&self, db: &Db) -> Result<Command, &'static str> {
-        let v = db.versions.get(&self.id).ok_or("版本已移除，请重新选择。")?;
-        if Relations::read(db, v) != self.original {
-            return Err("编辑期间关系已改变，请重新打开后核对。");
-        }
-        let mut changes = vec![];
-        let mut updated = v.clone();
-        if self.draft.parent != self.original.parent {
-            if let Some(reason) = parent_lock(db, v) {
-                return Err(reason);
-            }
-            if !self.draft.parent.as_deref().is_some_and(|id| valid_parent(db, v, id)) {
-                return Err("请从同一模型选择有效的上一版，不能指向自己或自己的后续版本。");
-            }
-            updated.parent_id = self.draft.parent.clone();
-        }
-        if self.draft.diagram != self.original.diagram {
-            if self.draft.diagram.as_ref().is_some_and(|id| !db.method_maps.contains_key(id)) {
-                return Err("所选方法流程已移除，请重新选择。");
-            }
-            updated.method_map_id = self.draft.diagram.clone();
-            if let Some(old) = self.original.diagram.as_ref().and_then(|id| db.method_maps.get(id)) {
-                let mut preview = db.clone();
-                preview.put(updated.clone());
-                if !rc_core::map_rules::has_parent(&preview, old) {
-                    return Err("这是原图唯一的归属。请先让另一版本关联原图，再更换默认图。");
-                }
-            }
-        }
-        if updated != *v {
-            changes.push(Change::put(db, updated));
-        }
-        if self.draft.planned != self.original.planned {
-            let mut after = db.links.clone();
-            for id in self.original.planned.difference(&self.draft.planned) {
-                after.remove(id, Role::Plans, &v.id);
-            }
-            for id in self.draft.planned.difference(&self.original.planned) {
-                if !db.experiments.contains_key(id) || has_run(db, id, &v.id) {
-                    return Err("实验已移除或已有这版的运行，请重新打开后核对。");
-                }
-                after.insert_checked(Link::new(id.clone(), Role::Plans, v.id.clone()), db.layer())
-                    .map_err(|_| "无法保存该实验的计划，请核对所属项目。")?;
-            }
-            changes.push(Change::Links { before: db.links.clone(), after });
-        }
-        if changes.is_empty() {
-            return Err("请先调整关系。");
-        }
-        Ok(Command::new(db, "修改版本关系", changes))
+        edit_version(db,&self.id,&self.original,&self.draft)
     }
 }
 

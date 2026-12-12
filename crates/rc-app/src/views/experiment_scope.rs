@@ -24,13 +24,7 @@ pub fn experiment_name(db: &Db, id: &str) -> String {
     }
 }
 
-pub(super) fn role_name(role: rc_core::RunRole) -> &'static str {
-    match role {
-        rc_core::RunRole::Control => "用作对照",
-        rc_core::RunRole::Treatment => "本次测试",
-        rc_core::RunRole::Reference => "仅供参考",
-    }
-}
+pub(super) use rc_core::card_library::relations::role_name;
 
 pub fn version_name(db: &Db, id: &str) -> String {
     super::tree_names::version_title(db, id)
@@ -67,62 +61,28 @@ pub(super) fn run_summary(db: &Db, run: &Run) -> String {
 }
 
 use super::JumpTarget;
-use rc_core::Role;
-use std::collections::{BTreeMap, BTreeSet};
 
-/// A lineage is one component even if several versions share the same snapshot.
-/// Prefer an actual version in this experiment, then its plans, then recent versions.
+/// Picker choices. Existing links are queried separately by the project tree.
 pub fn components(db: &Db, eid: &str) -> Vec<(Id, String, JumpTarget)> {
-    let actual = db
-        .links
-        .runs_of(eid)
-        .filter_map(|(rid, _)| db.runs.get(rid))
-        .map(|r| &r.version_id)
-        .collect::<BTreeSet<_>>();
-    let planned = db.links.targets(eid, Role::Plans).collect::<BTreeSet<_>>();
-    let mut versions = db.versions.values().collect::<Vec<_>>();
-    let rank = |id: &Id| {
-        if actual.contains(id) {
-            0
-        } else if planned.contains(id) {
-            1
-        } else {
-            2
-        }
-    };
-    versions.sort_by_key(|v| (rank(&v.id), std::cmp::Reverse(v.created_at), &v.id));
-    let mut occurrences = BTreeMap::new();
-    let mut rows = vec![];
-    for v in versions {
-        let Some(bid) = &v.baseline_id else { continue };
-        let Some(snapshot) = db.snapshot_of_version(&v.id) else {
-            continue;
-        };
-        let name = version_name(db, &v.id);
-        for c in &snapshot.components {
-            let id = &c.lineage_id;
-            let count = occurrences.entry(id).or_insert(0);
-            *count += 1;
-            if *count > 1 {
-                continue;
+    rc_core::card_library::tree::component_choices(db, eid)
+        .into_iter()
+        .filter_map(|c| {
+            let v = c.owners.first()?;
+            let mut name = format!("{} · {}", c.title, version_name(db, &v.id));
+            if c.owners.len() > 1 {
+                name.push_str(&format!(" 等 {} 个版本", c.owners.len()));
             }
-            rows.push((
-                id.clone(),
-                format!("{} · {name}", c.title),
+            Some((
+                c.lineage.clone(),
+                name,
                 JumpTarget::BaselineComponent {
-                    baseline_id: bid.clone(),
+                    baseline_id: v.baseline_id.clone()?,
                     version_id: v.id.clone(),
-                    lineage_id: Some(id.clone()),
+                    lineage_id: Some(c.lineage.clone()),
                 },
-            ));
-        }
-    }
-    for (id, name, _) in &mut rows {
-        if let Some(n) = occurrences.get(id).filter(|n| **n > 1) {
-            name.push_str(&format!(" 等 {n} 个版本"));
-        }
-    }
-    rows
+            ))
+        })
+        .collect()
 }
 
 /// The canvas itself is the experiment picker. Opening it never changes the source page.

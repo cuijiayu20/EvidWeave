@@ -61,7 +61,6 @@ pub(super) fn card(ui: &Ui, db: &Db, card: &Card, rect: Rect, p: &Palette) {
             if let Some(ev)=run.evals.iter().find(|e| e.eval_id==*id){
                 cell(ui,row(35.,0.,w),&results::short_run(db,run),13.,p.muted);
                 cell(ui,row(67.,0.,w),&results::raw_value(db,ev),19.,p.ink);
-                cell(ui,row(93.,0.,w),&results::samples(ev.sample_count),12.,p.muted);
             }
         }
     }

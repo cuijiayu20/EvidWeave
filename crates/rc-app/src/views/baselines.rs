@@ -13,7 +13,8 @@ use super::{badge, id_pill, warn_box, JumpTarget};
 use crate::history::{Change, Command, Submit};
 use crate::theme::{self, Palette};
 use egui::{pos2, vec2, Align2, CornerRadius, FontId, Frame, Rect, RichText, Sense, Stroke, Ui};
-use rc_core::derive::{version_diff, version_research_chain};
+use rc_core::derive::version_diff;
+use rc_core::card_library::relations::version_chain;
 use rc_core::fingerprint::fingerprint;
 use rc_core::{
     format_timestamp_ms, new_id, now_ms, Baseline, BaselineComponent, Db, Experiment,
@@ -667,42 +668,11 @@ fn source_version(
 }
 
 // Neither kind of annotation changes the frozen data-flow graph.
-fn component_link(
-    db: &mut Db,
-    submit: &mut Submit,
-    link: Link,
-    remove: bool,
-) -> Result<(), String> {
-    let mut after = db.links.clone();
-    if remove {
-        if after.remove(&link.from, link.role, &link.to).is_none() {
-            return Ok(());
-        }
-    } else {
-        if link.from == link.to {
-            return Err("请选择两个不同的组件".into());
-        }
-        if !after
-            .insert_checked(link, Layer::Project)
-            .map_err(|e| e.to_string())?
-        {
-            return Ok(());
-        }
+fn component_link(db:&mut Db,submit:&mut Submit,link:Link,remove:bool)->Result<(),String>{
+    if let Some(command)=rc_core::card_library::edit::link_command(db,link,!remove)? {
+        submit(db,command)?;
     }
-    let change = Change::Links {
-        before: db.links.clone(),
-        after,
-    };
-    let command = Command::new(
-        db,
-        if remove {
-            "解除组件关联"
-        } else {
-            "添加组件关联"
-        },
-        vec![change],
-    );
-    submit(db, command)
+    Ok(())
 }
 
 fn related_details(
@@ -725,7 +695,7 @@ fn related_details(
             egui::ScrollArea::vertical()
                 .max_height(310.)
                 .show(ui, |ui| {
-                    for e in db.experiments.values() {
+                    for e in db.experiments.values().filter(|e|super::cards::participation(db,&ver.id,&e.id).is_some()) {
                         let linked = db.links.find(&e.id, Role::Investigates, lin).is_some();
                         if ui
                             .add_enabled(
@@ -788,7 +758,8 @@ fn related_details(
             }
         });
     }
-    for id in db.links.sources(lin, Role::Investigates) {
+    for e in rc_core::card_library::relations::component_experiments(db,&ver.id,lin) {
+        let id=&e.id;
         ui.horizontal_wrapped(|ui| {
             if ui
                 .link(format!(
@@ -797,7 +768,7 @@ fn related_details(
                 ))
                 .clicked()
             {
-                *jump = Some(JumpTarget::ExperimentResults(id.clone()));
+                *jump = Some(JumpTarget::VersionExperiment{version:ver.id.clone(),experiment:id.clone()});
             }
             if ui.small_button("解除关联").clicked() {
                 action = Some((Link::new(id, Role::Investigates, lin), true));
@@ -1391,7 +1362,7 @@ impl BaselinesState {
                 }
                 Some(diff)
             });
-            let chain = version_research_chain(db, &ver.id);
+            let chain = version_chain(db, &ver.id);
             let model_root = is_model_root(db, &ver.id);
 
             let view_key = (Some(ver.id.clone()), self.drill.clone());
@@ -1609,7 +1580,7 @@ impl BaselinesState {
                                         .on_hover_text("查看实验结果")
                                         .clicked()
                                     {
-                                        jump = Some(JumpTarget::ExperimentResults(eid.clone()));
+                                        jump = Some(JumpTarget::VersionExperiment{version:ver.id.clone(),experiment:eid.clone()});
                                     }
                                 }
                             }

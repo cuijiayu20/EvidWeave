@@ -36,13 +36,7 @@ fn architecture_target(db:&Db,vid:&str,c:&Part)->Jump{
         version_id:vid.into(),lineage_id:Some(c.lineage_id.clone())}
 }
 fn related<'a>(db:&'a Db,vid:&str,c:&Part)->Vec<&'a rc_core::Experiment>{
-    let mut exps=db.experiments.values().filter(|e|{
-        db.links.find(&e.id, Role::Investigates,&c.lineage_id).is_some()
-            && (db.links.runs_of(&e.id).any(|(rid,_)|db.runs.get(rid).is_some_and(|r|r.version_id==vid))
-                || db.links.find(&e.id,Role::Plans,vid).is_some())
-    }).collect::<Vec<_>>();
-    exps.sort_by_key(|e|e.seq);
-    exps
+    rc_core::card_library::relations::component_experiments(db,vid,&c.lineage_id)
 }
 impl Catalog{
     pub(super) fn selector(&mut self,ui:&mut Ui,db:&Db){
@@ -50,22 +44,7 @@ impl Catalog{
             && db.snapshot_of_version(&v.id).is_some_and(|s|!s.components.is_empty())).collect::<Vec<_>>();
         versions.sort_by_key(|v|(&v.baseline_id,v.created_at,&v.id));
         if !versions.iter().any(|v|Some(&v.id)==self.version.as_ref()){
-            // A frequently reused reference can have more runs than the model
-            // being investigated. Prefer distinct experiments testing a version.
-            let mut used=BTreeMap::<&str,(usize,usize)>::new();
-            for eid in db.experiments.keys(){
-                let mut roles=BTreeMap::<&str,bool>::new();
-                for (rid,role) in db.links.runs_of(eid) {
-                    if let Some(run)=db.runs.get(rid){
-                        *roles.entry(&run.version_id).or_default() |= role==RunRole::Treatment;
-                    }
-                }
-                for (id,tested) in roles {
-                    let pair=used.entry(id).or_default();
-                    pair.0+=usize::from(tested);
-                    pair.1+=1;
-                }
-            }
+            let used = tree::version_usage(db);
             self.version=versions.iter().max_by_key(|v|(used.get(v.id.as_str()).copied().unwrap_or_default(),v.created_at)).map(|v|v.id.clone());
         }
         let Some(id)=self.version.clone() else{return;};
@@ -209,8 +188,8 @@ impl Catalog{
                         ui.add_space(8.);ui.separator();ui.strong("本版本中研究此组件的实验");
                         for e in exps{
                             ui.horizontal_wrapped(|ui|{
-                                if ui.link(experiment_name(db,&e.id)).clicked(){dest=Some(Jump::ExperimentResults(e.id.clone()));}
-                                if !db.links.runs_of(&e.id).any(|(rid,_)|db.runs.get(rid).is_some_and(|r|r.version_id==vid)){
+                                if ui.link(experiment_name(db,&e.id)).clicked(){dest=Some(Jump::VersionExperiment{version:vid.clone(),experiment:e.id.clone()});}
+                                if rc_core::card_library::relations::usage(db,&vid,&e.id)==Some(rc_core::card_library::relations::Usage::Planned){
                                     ui.weak("仅计划");
                                 }
                             });

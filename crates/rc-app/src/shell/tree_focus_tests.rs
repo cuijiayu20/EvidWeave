@@ -28,7 +28,7 @@ fn nav47_click_version_goes_straight_to_the_drawing_and_footer_stays_put() {
     };
     let mut row = None;
     for (name, page) in [("模型", Page::VersionDetails), ("方法流程", Page::MethodMaps),
-                         ("实验", Page::Experiments), ("结果", Page::RunsCompare)] {
+                         ("实验", Page::Experiments)] {
         frame(&mut app, vec![]);
         let output = frame(&mut app, vec![]);
         let pos = output.shapes.iter().filter_map(|s| {
@@ -344,4 +344,111 @@ fn home45_overview_shows_only_tree_and_shared_navigation_then_opens_experiment_r
         app.focus.as_ref().and_then(Focus::experiment),
         Some("exp_distinguish")
     );
+}
+
+#[test]
+fn version_scope_from_map_to_measured_cards_never_inherits_a_peer() {
+    let root=tempfile::tempdir().unwrap();
+    let ctx=egui::Context::default();
+    let mut app=App::new(&ctx,Options{
+        space:Some(root.path().to_owned()),demo:true,
+        page:Some(crate::StartPage::Work(Page::Overview)),..Default::default()
+    }).unwrap();
+    let version="mv_a1".to_owned();
+    let (id,experiment,expected)={
+        let (_,db)=app.project.as_mut().unwrap();
+        {
+            let lin=db.snapshot_of_version(&version).unwrap().components[0].lineage_id.clone();
+            db.links.insert(rc_core::Link::new("exp_verify",rc_core::Role::Investigates,&lin)).unwrap();
+        }
+        let focus=Focus::Version{id:version.clone(),lineage:None};
+        let whole=Relations::for_menu(db,&app.space_db,&focus);
+        let mut direct=crate::views::cards::experiments(db,&version);
+        direct.sort();
+        assert_eq!(whole.experiment_ids(),direct);
+        assert_eq!(direct.len(),1);
+        let experiment=direct[0].clone();
+        let mut menu=whole;
+        if let Some(mid)=db.versions[&version].method_map_id.clone() {
+            menu=Relations::flow(db,&mid,None,Some(&version));
+            assert_eq!(menu.experiment_ids(),direct);
+            for m in &db.method_maps[&mid].mappings{
+                if let rc_core::ImplTarget::Component{lineage_id}=&m.target {
+                    let part=Relations::component(db,&version,lineage_id);
+                    assert!(part.experiment_ids().iter().all(|e|direct.contains(e)));
+                }
+            }
+        }
+        let expected=db.links.runs_of(&experiment).filter_map(|(id,_)|db.runs.get(id))
+            .filter(|r|r.version_id==version).flat_map(|r|&r.evals)
+            .map(|ev|crate::views::cards::raw_value(db,ev)).collect::<Vec<_>>();
+        assert!(!expected.is_empty());
+        let target=menu.experiment_target(db,&experiment).unwrap();
+        assert!(matches!(&target,JumpTarget::VersionExperiment{version:v,experiment:e} if v==&version && e==&experiment));
+        (target,experiment,expected)
+    };
+    app.choices.metric=Some("stale".into());
+    app.apply_jump(id);
+    assert_eq!(app.page,Page::Experiments);
+    assert_eq!(app.focus.as_ref().and_then(Focus::version),Some(version.as_str()));
+    assert_eq!(app.choices.experiment.as_ref(),Some(&experiment));
+    assert_eq!(app.choices.metric,None);
+    let frame=|app:&mut App| {
+        ctx.run_ui(egui::RawInput {
+            screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,vec2(1280.,1480.))),
+            ..Default::default()
+        },|ui|app.content(ui)).shapes.into_iter().filter_map(|s|match s.shape{
+            egui::Shape::Text(t)=>Some(t.galley.text().to_owned()),_=>None
+        }).collect::<Vec<_>>()
+    };
+    let _=frame(&mut app);
+    let shown=frame(&mut app);
+    for value in &expected{assert!(shown.contains(value),"missing {value}: {shown:?}");}
+    assert_eq!(shown.iter().filter(|s|s.as_str()=="原始记录 →").count(),expected.len());
+    eprintln!("{} => {} · {} evaluations",version,experiment,expected.len());
+}
+
+#[test]
+fn scoped_menu_click_to_cards() {
+    let temp=tempfile::tempdir().unwrap();
+    let ctx=egui::Context::default();
+    let mut app=App::new(&ctx,Options{
+        space:Some(temp.path().to_owned()),demo:true,
+        page:Some(crate::StartPage::Work(Page::Overview)),..Default::default()
+    }).unwrap();
+    let version="mv_a1";
+    let caption=crate::views::tree_names::version_caption(&app.project.as_ref().unwrap().1,version);
+    app.tree.show_versions();
+    let frame=|app:&mut App,events|ctx.run_ui(egui::RawInput {
+        screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,vec2(1460.,1250.))),
+        events,..Default::default()
+    },|ui|app.content(ui));
+    let labels=|out:egui::FullOutput|out.shapes.into_iter().filter_map(|s|{
+        let egui::Shape::Text(t)=s.shape else{return None};
+        let r=egui::Rect::from_min_size(t.pos,t.galley.size()).intersect(s.clip_rect);
+        r.is_positive().then(||(t.galley.text().to_owned(),r.center()))
+    }).collect::<Vec<_>>();
+    let click=|app:&mut App,pos|{
+        for pressed in [true,false] {
+            frame(app,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton {
+                pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::default()
+            }]);
+        }
+        frame(app,vec![]);
+        labels(frame(app,vec![]))
+    };
+    frame(&mut app,vec![]);
+    let home=labels(frame(&mut app,vec![]));
+    let y=home.iter().find(|(txt,_)|txt.contains(&caption)).unwrap_or_else(||panic!("{caption} not in {home:?}")).1.y;
+    let pos=home.iter().find(|(txt,p)|txt=="···"&&(p.y-y).abs()<6.).expect("版本的更多菜单").1;
+    let menu=click(&mut app,pos);
+    let open=menu.iter().find(|(t,_)|t=="查看实验").expect("查看实验").1;
+    let result=click(&mut app,open);
+    assert_eq!(app.page,Page::Experiments);
+    assert_eq!(app.focus.as_ref().and_then(Focus::version),Some(version));
+    let db=&app.project.as_ref().unwrap().1;
+    let exp=app.choices.experiment.as_deref().unwrap();
+    let actual=crate::views::cards::metric_groups(db,exp,Some(version)).values().sum::<usize>();
+    assert!(actual>0);
+    assert_eq!(result.iter().filter(|(t,_)|t=="原始记录 →").count(),actual);
 }

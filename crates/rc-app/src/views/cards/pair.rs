@@ -37,19 +37,21 @@ fn saved(db:&Db,c:&Comparison)->Option<Outcome>{
     })
 }
 
-fn outcomes(db:&Db,id:&str)->Vec<Outcome>{
+#[cfg(test)]
+fn outcomes(db:&Db,id:&str)->Vec<Outcome>{scoped_outcomes(db,id,None)}
+
+fn scoped_outcomes(db:&Db,id:&str,version:Option<&str>)->Vec<Outcome>{
     let mut options=Vec::new();
     let mut covered=BTreeSet::new();
-    for c in metrics(db,id,None) {
+    for c in metrics(db,id,version) {
+        if version.is_some_and(|v| !c.right.iter().all(|i|rc_core::card_library::relations::owns_eval(db,v,id,i))) {continue;}
         if let Some(row)=saved(db,c) {
             if c.right.len()==1 {covered.insert(c.right[0].clone());}
             options.push(row);
         }
     }
     // Uncompared experiments can be read and placed on the same canvas too.
-    let mut runs=db.links.runs_of(id).filter_map(|(rid,role)|db.runs.get(rid).map(|r|(role,r))).collect::<Vec<_>>();
-    runs.sort_by_key(|(role,r)|(*role!=rc_core::RunRole::Treatment,r.started_at,&r.id));
-    for (_,r) in runs{
+    for r in rc_core::card_library::relations::comparison_runs(db,id,version){
         for ev in &r.evals{
             if covered.contains(&ev.eval_id){continue;}
             let side=results::short_run(db,r);
@@ -111,6 +113,7 @@ fn suggestions(db:&Db,source:&Outcome)->BTreeSet<Id>{
 #[derive(Default)]
 struct Slot {
     experiment:Option<Id>,
+    version:Option<Id>,
     choice:Option<Card>,
     manual:bool,
     query:String,
@@ -191,6 +194,12 @@ impl Canvas{
             .map(|id|Slot{experiment:Some(id.clone()),..Default::default()}).collect::<Vec<_>>();
         slots.resize_with(slots.len().max(2),Slot::default);
         Self{slots,..Default::default()}
+    }
+
+    pub(super) fn scope(&mut self,eid:&str,version:&str){
+        if let Some(slot)=self.slots.iter_mut().find(|s|s.experiment.as_deref()==Some(eid)){
+            slot.version=Some(version.into());
+        }
     }
 
     fn enter(&mut self,id:Id){
@@ -314,7 +323,10 @@ impl Canvas{
     }
 
     fn grid(&mut self,ui:&mut Ui,db:&Db,action:&mut Action){
-        let data=self.slots.iter().map(|s|s.experiment.as_ref().map(|id|outcomes(db,id)).unwrap_or_default()).collect::<Vec<_>>();
+        let data=self.slots.iter().map(|s|{
+            let Some(eid)=&s.experiment else{return Vec::new()};
+            scoped_outcomes(db,eid,s.version.as_deref())
+        }).collect::<Vec<_>>();
         align(&mut self.slots,&data);
         let current=|i:usize| self.slots[i].index(&data[i]).map(|j|&data[i][j]);
         let p=Palette::from_ui(ui);
@@ -393,14 +405,20 @@ impl Canvas{
                         let result = if let Some(id) = &self.deeper {
                             self.results.records(ui,db,id)
                         } else {
-                            use crate::views::tree_focus::Relations;
+                            use crate::views::tree_focus::{Relations,RelationsUi};
                             use crate::views::reasoning::model::Graph;
                             let (ids,title) = if let Some(e) = id {
                                 (vec![e.clone()],format!("所选卡片 · {}",experiment_name(db,e)))
                             } else {
                                 (self.slots.iter().filter_map(|s|s.experiment.clone()).collect(),"整个画布 · 实验比较".into())
                             };
-                            Relations::research_cards(db,&Graph::build(db),&ids).scoped(ui,db,&title)
+                            if let Some((eid,vid))=id.and_then(|e|self.slots.iter().find(|s|s.experiment.as_ref()==Some(e))
+                                .and_then(|s|s.version.as_ref().map(|v|(e,v)))) {
+                                let runs=results::runs(db,eid,Some(vid)).iter().map(|r|r.id.clone()).collect::<Vec<_>>();
+                                Relations::result_menu(db,&runs,Some(eid),Some(vid)).scoped(ui,db,&title)
+                            }else{
+                                Relations::research_cards(db,&Graph::build(db),&ids).scoped(ui,db,&title)
+                            }
                         };
                         if let Some(j)=result {go=Some((id.cloned(),j));ui.close();}
                     });
@@ -426,7 +444,8 @@ impl Canvas{
             });
             ui.separator();
             if let Some(id)=&self.deeper{
-                if let Some(j)=self.results.show(ui,store,db,root,None,id,&mut self.metric,true) {
+                let version=self.slots.iter().find(|s|s.experiment.as_ref()==Some(id)).and_then(|s|s.version.as_deref());
+                if let Some(j)=self.results.show(ui,store,db,root,version,id,&mut self.metric,true) {
                     go=Some((Some(id.clone()),j));
                 }
             }else {self.grid(ui,db,&mut action);}
@@ -437,7 +456,9 @@ impl Canvas{
             ctx.request_repaint();
         }
         match action{
-            Action::Select(i,e)=>{self.selected=None;self.slots[i]=Slot{experiment:Some(e),..Default::default()};}
+            Action::Select(i,e)=>{if self.slots[i].experiment.as_ref()!=Some(&e) {
+                self.selected=None;self.slots[i]=Slot{experiment:Some(e),..Default::default()};
+            }}
             Action::Measure(i,key)=>{let slot=&mut self.slots[i];self.selected=slot.experiment.clone();slot.choice=Some(key);slot.manual=true;slot.result_query.clear();}
             Action::Enter(id)=>self.enter(id),
             Action::Swap(a,b)=>self.slots.swap(a,b),
