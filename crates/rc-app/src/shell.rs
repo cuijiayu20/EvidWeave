@@ -15,7 +15,7 @@ use crate::{
         baselines::BaselinesState,
         comparison_windows::ComparisonWindows,
         cross_analysis::Statistics,
-        tree_focus::{self, Focus, Go, Relations},
+        tree_focus::{self, Focus, FocusUi, Go, Relations, RelationsUi},
         method_maps::MethodMapsState,
         metro::MetroState,
         outputs::OutputsState,
@@ -250,9 +250,6 @@ impl App {
             app.run(Action::Demo)?;
         } else if opts.page.is_none() {
             app.open_recent_project();
-            if app.page == Page::Overview {
-                app.splash = Splash::new(true, true);
-            }
         }
         if let Some(crate::StartPage::Work(page)) = opts.page {
             if !page.is_space_page() && app.project.is_none() {
@@ -596,6 +593,30 @@ impl App {
                 self.tree.start_edit(edit.clone());
                 return;
             }
+            JumpTarget::LibraryCard(id) => {
+                self.remember_location();
+                self.clear_focus();
+                self.reasoning.focus(id);
+                self.page = Page::Metro;
+                return;
+            }
+            JumpTarget::VersionErrors {version, experiment} => {
+                self.errors = Some(crate::views::errors::Browser::for_version(experiment,version));
+                return;
+            }
+            JumpTarget::VersionStep {version,map,node} => {
+                self.follow(JumpTarget::VersionMap {version:version.clone(),map:map.clone()},from_tree);
+                self.method_maps.restrict_to(Some(map),None);
+                self.method_maps.focus(map,node);
+                return;
+            }
+            JumpTarget::VersionExperiment {version, experiment} => {
+                if self.project.as_ref().is_none_or(|(_,db)| !db.experiments.contains_key(experiment)
+                    || crate::views::cards::participation(db,version,experiment).is_none()) {return;}
+                self.follow(JumpTarget::VersionExperiments(version.clone()),from_tree);
+                self.choices.experiment = Some(experiment.clone());
+                return;
+            }
             JumpTarget::VersionExperiments(id) => {
                 if self.project.as_ref().is_none_or(|(_,db)|!db.versions.contains_key(id)) {return;}
                 let changed = self.focus.as_ref().and_then(Focus::version) != Some(id);
@@ -606,6 +627,8 @@ impl App {
                         && self.project.as_ref().is_some_and(|(_,db)| crate::views::cards::participation(db,id,e).is_some()));
                     self.choices = Choices { experiment, ..Default::default() };
                 }
+                self.choices.metric = None;
+                self.cards.results = Default::default();
                 if !self.project.as_ref().is_some_and(|(_,db)| self.tree.version_view(db)) { self.tree.show_versions(); }
                 self.focus = Some(Focus::Version { id: id.clone(), lineage: None });
                 self.tree_collapsed = false;
@@ -655,6 +678,10 @@ impl App {
             JumpTarget::CompareExperiments(ids) => {
                 if let Some((_, db)) = &self.project {
                     self.cards.open_experiments(db, ids);
+                    if let (Page::Experiments,Some(Focus::Version{id,..}),Some(eid))=
+                        (self.page,&self.focus,&self.choices.experiment) {
+                        self.cards.scope_comparison(eid,id);
+                    }
                 }
                 return;
             }
@@ -677,6 +704,8 @@ impl App {
         }
         let origin = if from_tree {self.tree.context.clone()} else {
             match self.page {
+                Page::Experiments | Page::RunsCompare if self.focus.as_ref().and_then(Focus::version).is_some()
+                    => self.choices.experiment.clone(),
                 Page::Experiments=>self.research.selected_experiment.clone(),
                 Page::RunsCompare=>self.runs_compare.active_experiment().map(str::to_owned),
                 _=>self.focus.as_ref().and_then(Focus::experiment).map(str::to_owned),
@@ -701,7 +730,9 @@ impl App {
         }
         match target {
             JumpTarget::ExperimentErrors(_) | JumpTarget::CompareWindows(_) | JumpTarget::CompareExperiments(_) | JumpTarget::ExperimentMetric{..}
-            | JumpTarget::EditTree(_) | JumpTarget::ModelTree(_) | JumpTarget::VersionMap { .. } | JumpTarget::VersionExperiments(_) => unreachable!(),
+            | JumpTarget::EditTree(_) | JumpTarget::ModelTree(_) | JumpTarget::VersionMap { .. } | JumpTarget::VersionExperiments(_)
+            | JumpTarget::VersionExperiment{..} | JumpTarget::VersionStep{..} | JumpTarget::VersionErrors{..}
+            | JumpTarget::LibraryCard(_) => unreachable!(),
             JumpTarget::VersionDetails(id) => {
                 self.focus = Some(Focus::Version { id, lineage: None });
                 self.choices = Choices::default();
@@ -1070,7 +1101,7 @@ impl App {
                         } else if prev.page == Page::Experiments
                             && prev.focus.as_ref().and_then(Focus::version).is_some()
                         {
-                            "实验画布"
+                            "本版结果"
                         } else {
                             prev.page.name()
                         };
@@ -1085,7 +1116,7 @@ impl App {
                         Page::Experiments
                             if matches!(self.focus, Some(Focus::Version { lineage: None, .. })) =>
                         {
-                            "实验画布"
+                            "本版结果"
                         }
                         page => page.name(),
                     };
@@ -1173,6 +1204,13 @@ impl App {
             return;
         }
         if let Some(destination) = related_destination {
+            if let Some(Focus::Version{id,lineage:None}) = &self.focus {
+                if matches!(destination, Page::Experiments | Page::RunsCompare) {
+                    self.apply_jump(JumpTarget::VersionExperiments(id.clone()));
+                    ui.ctx().request_repaint();
+                    return;
+                }
+            }
             if self.page == Page::Experiments
                 && destination == Page::RunsCompare
                 && self.research.exp_tab == 0
@@ -1693,8 +1731,15 @@ impl eframe::App for App {
                     });
                 });
         }
+        let margin = egui::Margin::same(14);
+        // The macOS content view extends behind the native title bar.
+        #[cfg(target_os = "macos")]
+        let margin = egui::Margin {
+            top: margin.top + (24.0 / ui.ctx().zoom_factor()).ceil() as i8,
+            ..margin
+        };
         egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(theme::Palette::from_ui(ui).bg).inner_margin(14))
+            .frame(Frame::NONE.fill(theme::Palette::from_ui(ui).bg).inner_margin(margin))
             .show(ui, |ui| self.content(ui));
         if let Some((store, db)) = &self.project {
             let root = self.prefs.source_root(store.root());

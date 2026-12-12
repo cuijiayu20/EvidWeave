@@ -3,51 +3,24 @@
 mod paint;
 mod pair;
 mod results;
-pub(crate) use results::{metric_groups, Results};
+pub(crate) use results::{condition, raw_value, metric_groups, Results};
 #[cfg(test)]
 mod tests;
 use super::{
     comparison_windows::{comparison_detail, ComparisonWindows},
     comparisons::{metric_label, precise_value, value_text},
-    experiment_scope::{experiment_name, owners, record_title, role_name, run_label},
+    experiment_scope::{experiment_name, owners, record_title, run_label},
     graph_canvas::GraphCamera, project_tree::Edit, runs_compare::RunsCompareState,
     tree_names::version_title, JumpTarget as Jump,
 };
 use crate::theme::{self, Palette};
 use egui::{vec2, pos2, Align, Context, Layout, Rect, ScrollArea, Sense, Stroke, Ui};
-use rc_core::{Comparison, Db, Id, Role, Store};
+use rc_core::{Comparison, Db, Id, Store};
+#[cfg(test)] use rc_core::Role;
 use std::{collections::BTreeSet, path::Path};
 
-pub(crate) fn participation(db: &Db, v: &str, e: &str) -> Option<String> {
-    let roles = db.links.runs_of(e)
-        .filter_map(|(rid, role)| db.runs.get(rid).filter(|r| r.version_id == v).map(|_| role))
-        .collect::<BTreeSet<_>>();
-    if roles.is_empty() {
-        return db.links.find(e, Role::Plans, v).map(|_| "仅计划".into());
-    }
-    Some(roles.into_iter().map(role_name).collect::<Vec<_>>().join("、"))
-}
-
-pub(crate) fn experiments(db: &Db, v: &str) -> Vec<Id> {
-    let mut items = db.experiments.values()
-        .filter(|e| participation(db, v, &e.id).is_some()).collect::<Vec<_>>();
-    items.sort_by_key(|e| (e.seq, &e.id));
-    items.into_iter().map(|e| e.id.clone()).collect()
-}
-
-fn belongs(db: &Db, c: &Comparison, e: &str) -> bool {
-    owners(db, c).iter().any(|id| id == e)
-}
-
-fn metrics<'a>(db: &'a Db, e: &str, version: Option<&str>) -> Vec<&'a Comparison> {
-    let mut rows = db.comparisons.values().filter(|c| {
-        belongs(db, c, e) && version.is_none_or(|v| c.eval_ids().any(|id| {
-            db.find_eval(id).is_some_and(|(r, _)| r.version_id == v && db.links.find(e, Role::Uses, &r.id).is_some())
-        }))
-    }).collect::<Vec<_>>();
-    rows.sort_by_key(|c| (c.created_at, &c.id));
-    rows
-}
+pub(crate) use rc_core::card_library::relations::{participation,experiments,metrics};
+use rc_core::card_library::relations::{belongs,uses_run};
 
 pub(super) fn difference(d: f64, unit: &str) -> String {
     if d == 0. { return "持平".into(); }
@@ -78,9 +51,9 @@ impl Card {
     fn valid(&self, db: &Db, origin: Option<&str>) -> bool {
         match self {
             Self::Evaluation(r,id) => db.runs.get(r).is_some_and(|run| run.evals.iter().any(|e|e.eval_id==*id))
-                && origin.is_none_or(|eid| db.links.find(eid,Role::Uses,r).is_some()),
+                && origin.is_none_or(|eid| uses_run(db,eid,r)),
             Self::Metric(id) => db.comparisons.get(id).is_some_and(|c| origin.is_none_or(|e| belongs(db, c, e))),
-            Self::Run(id) => db.runs.contains_key(id) && origin.is_none_or(|e| db.links.find(e, Role::Uses, id).is_some()),
+            Self::Run(id) => db.runs.contains_key(id) && origin.is_none_or(|e| uses_run(db,e,id)),
         }
     }
 }
@@ -237,14 +210,16 @@ impl Board {
         let mut enter = None;
         let mut swap = None;
         let mut over_card = false;
-        let scroll = ("cards", self.origin.clone(), self.cards.first().map(std::mem::discriminant));
+        let scroll = ("cards", self.origin.clone(), self.cards.first().map(std::mem::discriminant),
+            self.cards.iter().filter_map(|c|if let Card::Evaluation(r,_)|Card::Run(r)=c {Some(&db.runs[r].version_id)} else {None}).min());
         ScrollArea::vertical().id_salt(scroll).auto_shrink([false, false]).show(&mut main, |ui| {
             let total = ui.available_width() - 20.;
             let multiple = self.cards.len() > 1;
             let gap = 14.;
-            let cols = if !multiple || total < 520. { 1 } else if total > 1050. && self.cards.len() > 2 { 3 } else { 2 };
+            let cols = if matches!(self.cards.first(),Some(Card::Evaluation(..))) && total >= 844. && self.cards.len() >= 3 { 3 }
+                else if !multiple || total < 520. { 1 } else if total > 1050. && self.cards.len() > 2 { 3 } else { 2 };
             let width = ((total + gap) / cols as f32 - gap).min(680.);
-            let height = if matches!(self.cards.first(),Some(Card::Metric(_))) { 174. } else { 158. };
+            let height = if matches!(self.cards.first(),Some(Card::Metric(_))) { 174. } else if matches!(self.cards.first(),Some(Card::Evaluation(..))) { 142. } else { 158. };
             let start = ui.cursor().min + vec2(10., 10.);
             ui.allocate_space(vec2(total, 20. + self.cards.len().div_ceil(cols) as f32 * (height + gap)));
             for (i, card) in self.cards.iter().enumerate() {
@@ -281,6 +256,11 @@ impl Board {
                 };
                 if actions.link(link).clicked() || hit.double_clicked() { enter = Some(card.clone()); }
                 actions.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    if let Card::Evaluation(run,ev)=card {
+                        if let Some(e)=db.runs[run].evals.iter().find(|e|e.eval_id==*ev) {
+                            ui.label(theme::text(results::samples(e.sample_count),12.).color(p.muted));
+                        }
+                    }
                     if marking && multiple {
                         let mut yes = self.marked.contains(card.id());
                         if ui.checkbox(&mut yes, "对比").changed() {
@@ -313,16 +293,16 @@ impl Board {
         ui.advance_cursor_after_rect(full);
     }
 
-    fn records(&self, ui: &mut Ui, db: &Db) -> Option<Jump> {
-        use super::tree_focus::Relations;
+    fn records(&self, ui: &mut Ui, db: &Db, version:Option<&str>) -> Option<Jump> {
+        use super::tree_focus::{Relations,RelationsUi};
         let active = self.stack.last().or(self.selected.as_ref())
             .filter(|c|c.valid(db,self.origin.as_deref()));
         if let Some(c) = active {
-            return Relations::results(db,&[c.id().into()],self.origin.as_deref())
+            return Relations::result_menu(db,&[c.id().into()],self.origin.as_deref(),version)
                 .scoped(ui,db,&format!("所选卡片 · {}",c.title(db)));
         }
         let ids: Vec<Id> = self.cards.iter().map(|c|c.id().into()).collect();
-        Relations::results(db,&ids,self.origin.as_deref())
+        Relations::result_menu(db,&ids,self.origin.as_deref(),version)
             .scoped(ui,db,&format!("整个画布 · {} 张卡片",ids.len()))
     }
 
@@ -346,6 +326,10 @@ impl Workspace {
     pub(crate) fn open_experiments(&mut self, db: &Db, ids: &[Id]) {
         self.popup=None;
         self.pair=Some(pair::Canvas::new(db,ids));
+    }
+
+    pub(crate) fn scope_comparison(&mut self, experiment:&str, version:&str) {
+        if let Some(pair)=&mut self.pair {pair.scope(experiment,version);}
     }
 
     pub(crate) fn show_popup(&mut self, ctx: &Context, store: &Store, db: &Db,
@@ -385,7 +369,7 @@ impl Workspace {
                     if ui.button("关闭").clicked() { close = true; }
                     if board.stack.is_empty() { board.toggle(ui); }
                     ui.menu_button("关联记录 ▾", |ui| {
-                        next = board.records(ui,db);
+                        next = board.records(ui,db,None);
                         if next.is_some() { ui.close(); }
                     });
                     if ui.button("独立窗口").on_hover_text("在独立窗口保留当前内容").clicked() {

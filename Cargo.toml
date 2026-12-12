@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/rc-core", "crates/rc-app", "crates/rc-cli"]
 
 [workspace.package]
-version = "0.4.19"
+version = "1.0.0"
 license = "MIT"
 repository = "https://github.com/cuijiayu20/EvidWeave"
 edition = "2021"

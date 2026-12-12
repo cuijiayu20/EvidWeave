@@ -16,14 +16,15 @@ use egui::{
 };
 use rc_core::{
     issues::{for_experiment, summary, ExperimentIssue, IssueKind as K},
-    new_id, Anomaly, Db, Id, Kind, Role, Store,
+    new_id, Anomaly, Db, Id, Kind, Store,
 };
-use std::collections::BTreeSet;
+use rc_core::card_library::relations::{issues as scoped_rows,versions,runs};
 
-pub(super) fn summary_card(ui: &mut Ui, db: &Db, eid: &str, partial: bool) -> bool {
+pub(super) fn summary_card(ui: &mut Ui, db: &Db, eid: &str, version: Option<&str>) -> bool {
     use super::project_tree::desk::{cell, span};
     let p = Palette::from_ui(ui);
-    let rows = for_experiment(db, eid);
+    let rows = scoped_rows(db, eid, version);
+    if rows.is_empty() && version.is_some() { return false; }
     let (r, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 39.), Sense::click());
     let hot = hit.hovered();
     let paint = ui.painter();
@@ -34,8 +35,8 @@ pub(super) fn summary_card(ui: &mut Ui, db: &Db, eid: &str, partial: bool) -> bo
         Stroke::new(1., if hot { p.flow } else { p.line }),
         egui::StrokeKind::Inside,
     );
-    let name = if partial {
-        "全实验错误"
+    let name = if version.is_some() {
+        "本版错误"
     } else {
         "实验错误"
     };
@@ -77,18 +78,6 @@ pub(super) fn run_label(db: &Db, id: &str) -> String {
     )
 }
 
-fn versions<'a>(db: &'a Db, eid: &'a str) -> BTreeSet<&'a Id> {
-    db.links
-        .targets(eid, Role::Plans)
-        .chain(
-            db.links
-                .runs_of(eid)
-                .filter_map(|(r, _)| db.runs.get(r).map(|r| &r.version_id)),
-        )
-        .filter(|v| db.versions.contains_key(*v))
-        .collect()
-}
-
 pub(super) fn source_picker(ui: &mut Ui, db: &Db, eid: &str, version: &mut Id, run: &mut Id) {
     let options = versions(db, eid);
     if options.is_empty() {
@@ -119,12 +108,7 @@ pub(super) fn source_picker(ui: &mut Ui, db: &Db, eid: &str, version: &mut Id, r
     if version.is_empty() {
         return;
     }
-    let matching = db
-        .links
-        .runs_of(eid)
-        .filter_map(|(r, _)| db.runs.get(r))
-        .filter(|r| r.version_id == *version)
-        .collect::<Vec<_>>();
+    let matching=runs(db,eid,Some(version));
     if matching.is_empty() {
         return;
     }
@@ -287,6 +271,7 @@ enum Editor {
 #[derive(Default)]
 pub(crate) struct Browser {
     eid: Id,
+    version: Option<Id>,
     editor: Option<Editor>,
     filter: Option<K>,
     query: String,
@@ -301,19 +286,26 @@ impl Browser {
             ..Default::default()
         }
     }
+    pub(crate) fn for_version(eid:&str, version:&str) -> Self {
+        Self { version:Some(version.to_owned()), ..Self::new(eid) }
+    }
     fn add(&mut self, kind: K) {
         self.notice.clear();
         if kind == K::Image {
             if let Some(path) = crate::settings::pick_file("选择 PNG 或 JPEG 图像") {
                 match load_picture(&path) {
                     Ok(pic) => {
-                        self.editor = Some(Editor::Image(Draft::for_experiment(pic, &self.eid)))
+                        let mut draft=Draft::for_experiment(pic,&self.eid);
+                        draft.version=self.version.clone().unwrap_or_default();
+                        self.editor=Some(Editor::Image(draft));
                     }
                     Err(e) => self.notice = e,
                 }
             }
         } else {
-            self.editor = Some(Editor::Other(Entry::new(&self.eid, kind)));
+            let mut draft=Entry::new(&self.eid,kind);
+            draft.issue.version_id=self.version.clone().unwrap_or_default();
+            self.editor=Some(Editor::Other(draft));
         }
     }
     pub(crate) fn show(
@@ -457,7 +449,15 @@ impl Browser {
                 });
                 return;
             }
-            let rows = for_experiment(db, &self.eid);
+            if let Some(version)=self.version.as_deref() {
+                let mut all=false;
+                ui.horizontal_wrapped(|ui|{
+                    ui.strong(version_title(db,version));
+                    all=ui.link("查看整个实验").clicked();
+                });
+                if all {self.version=None;}
+            }
+            let rows = scoped_rows(db,&self.eid,self.version.as_deref());
             if rows.is_empty() {
                 ui.separator();
                 ui.weak("还没有错误记录。选择一种类型开始记录。");

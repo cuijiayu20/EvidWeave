@@ -8,7 +8,7 @@
 并排比较实验，从结果追到模型版本、源码和当时的判断。</p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img alt="版本 0.4.19" src="https://img.shields.io/badge/version-0.4.19-4055CE"></a>
+  <a href="CHANGELOG.md"><img alt="版本 1.0.0" src="https://img.shields.io/badge/version-1.0.0-4055CE"></a>
   <a href="#安装"><img alt="macOS 源码安装" src="https://img.shields.io/badge/macOS-build_from_source-333D50?logo=apple"></a>
   <a href="LICENSE"><img alt="MIT 许可证" src="https://img.shields.io/badge/license-MIT-137864"></a>
 </p>
@@ -40,6 +40,12 @@
 > 我关心雨天远处行人有没有漏检。把两版的结果并排放，先看新漏检和已纠正的样本，再看总体召回率。没有距离标注的单独列出来。
 
 你可以自己指定标题、字段、分类和顺序，也可以让 AI 沿用项目中常用的组织方式。AI 先查找已有卡片，再补充有出处的联系。上例需要逐样本配对，只有总体分数时，AI 应标明缺少哪些证据。研究者提出假设、判断因果、决定下一步，研脉保留当时的依据、反例和后续修订。
+
+### 从一个版本查看结果
+
+打开「版本树」，在版本右侧选择「··· → 查看实验」。列表只收录明确计划使用这个版本，或确实引用了它的运行的实验。点开实验看本版评测，打开比较卡可以并排看双方结果。两个版本共用一个组件，仍各自保留自己的实验和分数。
+
+选中卡片时，「关联记录」只列这张卡的联系。点画布空白处取消选择，查看当前画布的联系。想补充联系时再进「修改关系」，在那里可以搜索项目中的其他卡片。
 
 ## 研脉技能
 
@@ -135,7 +141,7 @@ codesign --verify --deep --strict "$app"
 open -R "$app"
 ```
 
-签名校验成功时通常没有输出。确认下一行显示 `rc-cli 0.4.19` 后，在访达中按住 ⌘，把选中的应用拖到「应用程序」，再双击打开。应用显示名称为「研脉」。已有旧版请先看[升级说明](#升级与备份)。
+签名校验成功时通常没有输出。确认下一行显示 `rc-cli 1.0.0` 后，在访达中按住 ⌘，把选中的应用拖到「应用程序」，再双击打开。应用显示名称为「研脉」。已有旧版请先看[升级说明](#升级与备份)。
 
 首次使用可从「项目 → 管理空间」创建空间，再点「项目 → 新建项目」。想先看一套完整记录，可以直接运行下面的示例。
 
@@ -186,6 +192,12 @@ open -R "${CARGO_TARGET_DIR:-target}/release/EvidWeave.app"
 </details>
 
 ## 文档与开发
+
+1.0 将桌面界面与本地后端分开。`rc-app` 管理窗口、卡片呈现、选择和导航，`rc-cli` 提供命令行入口。两者调用同一份 `rc-core` Rust 库，离线即可工作，无需启动数据库服务。原有项目文件继续作为唯一数据源。
+
+- [卡片库与关系查询](crates/rc-core/src/card_library/relations.rs) 按所选卡片、实验和版本查询。卡片编号在内部使用，改标题不会影响关系。
+- [关系编辑](crates/rc-core/src/card_library/edit.rs) 与[保存及撤销](crates/rc-core/src/history.rs) 统一处理关联校验和批量写入。新增关系要检查两端类型、所在层级和项目内记录，失效的编辑请求会被拒绝。
+- [关系测试](crates/rc-core/src/card_library/checks.rs) 可用 `cargo test --release -p rc-core --lib -- card_library::checks` 单独运行。
 
 - [使用手册](docs/guide.md) · [设计与数据关系](设计.md) · [更新记录](CHANGELOG.md)
 - [命令行与 Codex 技能](docs/guide.md#使用研脉-cli-和-codex-技能) · [Python 记录器与导出](docs/guide.md#记录与导出) · [开发与测试](docs/guide.md#开发与测试)

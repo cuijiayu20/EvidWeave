@@ -146,7 +146,8 @@ impl Canvas {
             } else {
                 (self.members(&graph), "整个画布 · 推理".into())
             };
-        let related = graph.related(&anchors);
+        let version = self.picked.then_some(&self.selected).filter(|v|db.versions.contains_key(*v));
+        let related = super::super::tree_focus::neighbours(&graph,&anchors,version.map(String::as_str));
         let members = self.members(&graph);
         ui.set_width(240.);
         ui.add(egui::Label::new(egui::RichText::new(&title).small().weak()).truncate())
@@ -234,7 +235,13 @@ impl Canvas {
                                                 .on_hover_text(&text)
                                                 .clicked()
                                             {
-                                                jump = self.open(db, &graph, id);
+                                                jump = match version {
+                                                    Some(v) if db.experiments.contains_key(*id) =>
+                                                        Some(JumpTarget::VersionExperiment{version:v.clone(),experiment:(*id).clone()}),
+                                                    Some(v) if db.method_maps.contains_key(*id) =>
+                                                        Some(JumpTarget::VersionMap{version:v.clone(),map:(*id).clone()}),
+                                                    _=>self.open(db,&graph,id),
+                                                };
                                                 ui.close();
                                             }
                                         });

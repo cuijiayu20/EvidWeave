@@ -1,36 +1,11 @@
-//! All graph edits use the same typed relations and undo history as the record editors.
+//! Presentation and transient picker state for a research card draft.
 use super::*;
-use crate::history::{Change, Command};
-use rc_core::{
-    new_id, now_ms, Hypothesis, HypothesisKind, HypothesisOrigin, Layer, Link, NoveltyKind,
-    Observation, Phenomenon, PhenomenonLevel, Prediction, Question, QuestionKind, Role, Solution,
-};
-
-pub(super) use rc_core::card_library::{can_link, candidate, Pair, Relation};
-
-fn connect(db: &Db, from: &str, to: &str, role: Role) -> Result<Change, String> {
-    let mut after = db.links.clone();
-    if !after
-        .insert_checked(Link::new(from, role, to), Layer::Project)
-        .map_err(|e| e.to_string())?
-    {
-        return Err("这两张卡片已经关联。".into());
-    }
-    Ok(Change::Links {
-        before: db.links.clone(),
-        after,
-    })
-}
+use rc_core::card_library::draft::CardDraft;
+pub(super) use rc_core::card_library::{can_link, candidate, Pair};
 
 #[derive(Default)]
 pub(super) struct Draft {
-    source: Id,
-    target: Id,
-    create: Option<Kind>,
-    title: String,
-    note: String,
-    attached: bool,
-    retrospective: bool,
+    card: CardDraft,
     error: String,
     filter: library::Filter,
 }
@@ -38,161 +13,28 @@ pub(super) struct Draft {
 impl Draft {
     pub fn link(id: &str) -> Self {
         Self {
-            source: id.into(),
+            card: CardDraft::link(id),
             ..Default::default()
         }
     }
 
     fn new(kind: Kind, source: &str, graph: &Graph) -> Self {
-        let attached = graph
-            .nodes
-            .get(source)
-            .is_some_and(|s| kind == Kind::Prediction || Pair::between(s.kind, kind).is_some());
         Self {
-            source: source.into(),
-            create: Some(kind),
-            attached,
+            card: CardDraft::new(kind, source, graph),
             ..Default::default()
         }
     }
 
-    fn command(&self, db: &Db, graph: &Graph) -> Result<(Id, Command), String> {
-        let a = &self.source;
-        let Some(k) = self.create else {
-            let b = &self.target;
-            let pair = candidate(db, graph, a, b).ok_or("请重新选择要连接的卡片。")?;
-            let (from, to) = pair.ends(a, b);
-            let change = match pair.relation {
-                Relation::Link(role) => connect(db, from, to, role)?,
-                Relation::Observation => {
-                    let mut o = db.observations[from].clone();
-                    o.experiment_ids.push(to.into());
-                    o.validate(db)?;
-                    Change::put(db, o)
-                }
-            };
-            return Ok((a.clone(), Command::new(db, "连接研究卡片", vec![change])));
-        };
-        let title = self.title.trim().to_owned();
-        if title.is_empty() {
-            return Err("请先填写卡片内容。".into());
-        }
-        let id = new_id(k);
-        let seq = db.next_seq(k);
-        let created_at = now_ms();
-        let mut links = None;
-        let mut experiments = vec![];
-        if self.attached && k != Kind::Prediction {
-            let source = graph.nodes.get(a).ok_or("原卡片已不存在。")?;
-            let pair = Pair::for_new(db, a, source.kind, k).ok_or("不能建立这种关系。")?;
-            let (from, to) = pair.ends(a, &id);
-            match pair.relation {
-                Relation::Link(role) => links = Some(connect(db, from, to, role)?),
-                Relation::Observation => experiments.push(to.to_owned()),
-            }
-        }
-        let note = self.note.trim().to_owned();
-        let put = match k {
-            Kind::Question => Change::put(
-                db,
-                Question {
-                    id: id.clone(),
-                    seq,
-                    kind: QuestionKind::Exploratory,
-                    parent_id: None,
-                    title,
-                    body: vec![],
-                    closed: false,
-                    created_at,
-                },
-            ),
-            Kind::Hypothesis => Change::put(
-                db,
-                Hypothesis {
-                    id: id.clone(),
-                    seq,
-                    kind: if self.attached && db.solutions.contains_key(a) {
-                        HypothesisKind::Solution
-                    } else {
-                        HypothesisKind::Cause
-                    },
-                    origin: HypothesisOrigin::Own,
-                    statement: title,
-                    predictions: vec![],
-                    created_at,
-                },
-            ),
-            Kind::Phenomenon => Change::put(
-                db,
-                Phenomenon {
-                    id: id.clone(),
-                    title: title.clone(),
-                    statement: title,
-                    level: PhenomenonLevel::Own,
-                    novelty: NoveltyKind::Unknown,
-                    novelty_basis: String::new(),
-                    conditions: note,
-                    boundary: String::new(),
-                    source_quote: None,
-                    source_block_id: None,
-                    source_ref: None,
-                    created_at,
-                },
-            ),
-            Kind::Solution => Change::put(
-                db,
-                Solution {
-                    id: id.clone(),
-                    seq,
-                    title,
-                    intent: String::new(),
-                    mechanism: note,
-                    expected_effect: String::new(),
-                    created_at,
-                },
-            ),
-            Kind::Observation => {
-                let row = Observation {
-                    id: id.clone(),
-                    text: title,
-                    source: note,
-                    experiment_ids: experiments,
-                    created_at,
-                    ..Default::default()
-                };
-                row.validate(db)?;
-                Change::put(db, row)
-            }
-            Kind::Prediction => {
-                let row = Prediction {
-                    id: id.clone(),
-                    hypothesis_id: a.clone(),
-                    expected: title,
-                    conditions: note,
-                    retrospective: self.retrospective,
-                    created_at,
-                    ..Default::default()
-                };
-                row.validate(db)?;
-                Change::put(db, row)
-            }
-            _ => return Err("请从对应的记录页建立这类卡片。".into()),
-        };
-        let mut changes = vec![put];
-        changes.extend(links);
-        Ok((id, Command::new(db, "新建研究卡片", changes)))
-    }
-
     fn fields(&mut self, ui: &mut Ui, graph: &Graph, db: &Db, members: &BTreeSet<Id>) {
-        let source = graph.nodes.get(&self.source);
-        if let Some(k) = self.create {
+        let source = graph.nodes.get(&self.card.source);
+        if let Some(k) = self.card.create {
             ui.heading(format!("新建{}", name(k)));
             if let Some(n) = source {
                 if k == Kind::Prediction {
                     ui.label(format!("对应假设  {}", library::title(n)));
-                } else if let Some(pair) = Pair::for_new(db, &self.source, n.kind, k) {
+                } else if let Some(pair) = Pair::for_new(db, &self.card.source, n.kind, k) {
                     ui.checkbox(
-                        &mut self.attached,
+                        &mut self.card.attached,
                         format!("连线 · {}", pair.caption(n.label, name(k))),
                     );
                     ui.add(egui::Label::new(library::title(n)).truncate())
@@ -200,7 +42,7 @@ impl Draft {
                 }
             }
             ui.add(
-                egui::TextEdit::multiline(&mut self.title)
+                egui::TextEdit::multiline(&mut self.card.title)
                     .desired_rows(3)
                     .desired_width(f32::INFINITY)
                     .hint_text(name(k)),
@@ -213,13 +55,13 @@ impl Draft {
             };
             if !hint.is_empty() {
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.note)
+                    egui::TextEdit::singleline(&mut self.card.note)
                         .desired_width(f32::INFINITY)
                         .hint_text(hint),
                 );
             }
             if k == Kind::Prediction {
-                ui.checkbox(&mut self.retrospective, "看到实验结果后补记");
+                ui.checkbox(&mut self.card.retrospective, "看到实验结果后补记");
             }
         } else {
             ui.heading("连接已有卡片");
@@ -231,7 +73,7 @@ impl Draft {
             let mut choices: Vec<_> = graph
                 .ordered()
                 .into_iter()
-                .filter(|id| candidate(db, graph, &self.source, id).is_some())
+                .filter(|id| candidate(db, graph, &self.card.source, id).is_some())
                 .collect();
             choices.sort_by_key(|id| !members.contains(*id));
             let before = self.filter;
@@ -240,16 +82,16 @@ impl Draft {
                 self.filter.menu(ui, graph, &choices, 132.);
                 changed = ui
                     .add(
-                        egui::TextEdit::singleline(&mut self.title)
+                        egui::TextEdit::singleline(&mut self.card.title)
                             .hint_text("搜索卡片")
                             .desired_width(ui.available_width()),
                     )
                     .changed();
             });
             if before != self.filter || changed {
-                self.target.clear();
+                self.card.target.clear();
             }
-            let query = self.title.trim().to_lowercase();
+            let query = self.card.title.trim().to_lowercase();
             egui::ScrollArea::vertical()
                 .max_height(theme::dialog_height(ui.ctx(), 364.).min(255.))
                 .id_salt(("link_choices", self.filter, &query))
@@ -270,10 +112,10 @@ impl Draft {
                                 ui.allocate_exact_size(vec2(68., 22.), egui::Sense::hover());
                             library::badge(ui.painter(), r.min, other, &Palette::from_ui(ui), 1.);
                             if ui
-                                .selectable_label(self.target == *id, library::title(other))
+                                .selectable_label(self.card.target == *id, library::title(other))
                                 .clicked()
                             {
-                                self.target = id.clone();
+                                self.card.target = id.clone();
                             }
                         });
                     }
@@ -281,10 +123,10 @@ impl Draft {
                         ui.weak("没有可选择的卡片。已连接的卡片不会重复列出。");
                     }
                 });
-            if let Some(target) = graph.nodes.get(&self.target) {
+            if let Some(target) = graph.nodes.get(&self.card.target) {
                 ui.separator();
                 ui.label(format!("已选  {}", library::title(target)));
-                if let Some(pair) = candidate(db, graph, &self.source, &self.target) {
+                if let Some(pair) = candidate(db, graph, &self.card.source, &self.card.target) {
                     ui.weak(pair.caption(n.label, target.label));
                 }
             }
@@ -352,25 +194,25 @@ impl Canvas {
                 ui.horizontal(|ui| {
                     cancel = ui.button("取消").clicked();
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let (ready, caption) = if d.create.is_some() {
-                            (!d.title.trim().is_empty(), "保存卡片")
+                        let (ready, caption) = if d.card.create.is_some() {
+                            (!d.card.title.trim().is_empty(), "保存卡片")
                         } else {
-                            (!d.target.is_empty(), "确认连线")
+                            (!d.card.target.is_empty(), "确认连线")
                         };
                         save = ui.add_enabled(ready, egui::Button::new(caption)).clicked();
                     });
                 });
             });
         if save {
-            match d.command(db, graph) {
+            match d.card.command(db, graph) {
                 Ok((id, cmd)) => {
                     submit(db, cmd)?;
-                    self.pending.set(Some(if d.create.is_some() {
+                    self.pending.set(Some(if d.card.create.is_some() {
                         id
                     } else {
-                        d.target.clone()
+                        d.card.target.clone()
                     }));
-                    self.show_lines |= d.create.is_none() || d.attached;
+                    self.show_lines |= d.card.create.is_none() || d.card.attached;
                     self.draft = None;
                     ui.ctx().request_repaint();
                 }
@@ -387,7 +229,7 @@ impl Canvas {
 mod tests {
     use super::*;
     use crate::history::History;
-    use rc_core::{workspace, Store};
+    use rc_core::{workspace, Role, Store};
 
     #[test]
     fn saving_card_and_connection_is_one_undoable_change() {
@@ -398,9 +240,9 @@ mod tests {
         let mut history = History::default();
         let before = db.links.clone();
         let mut draft = Draft::new(Kind::Hypothesis, "q_sci_1", &graph);
-        assert!(draft.command(&db, &graph).is_err());
-        draft.title = "更长窗口可能减少跨段截断".into();
-        let (id, cmd) = draft.command(&db, &graph).unwrap();
+        assert!(draft.card.command(&db, &graph).is_err());
+        draft.card.title = "更长窗口可能减少跨段截断".into();
+        let (id, cmd) = draft.card.command(&db, &graph).unwrap();
         history.submit(&store, &mut db, cmd).unwrap();
         let (saved, _) = store.load().unwrap();
         assert!(saved.hypotheses.contains_key(&id));
@@ -424,16 +266,16 @@ mod tests {
         let before = db.verdicts.clone();
         let graph = Graph::build(&db);
         let mut draft = Draft::new(Kind::Observation, "exp_verify", &graph);
-        draft.title = "仅记录现象".into();
-        let (id, cmd) = draft.command(&db, &graph).unwrap();
+        draft.card.title = "仅记录现象".into();
+        let (id, cmd) = draft.card.command(&db, &graph).unwrap();
         history.submit(&store, &mut db, cmd).unwrap();
         let g = Graph::build(&db);
         assert_eq!(db.observations[&id].experiment_ids, ["exp_verify"]);
         assert!(candidate(&db, &g, &id, "exp_verify").is_none());
         assert!(candidate(&db, &g, &id, "h_sol_1").is_none());
         let mut link = Draft::link("exp_distinguish");
-        link.target = id.clone();
-        let (_, cmd) = link.command(&db, &g).unwrap();
+        link.card.target = id.clone();
+        let (_, cmd) = link.card.command(&db, &g).unwrap();
         history.submit(&store, &mut db, cmd).unwrap();
         assert_eq!(Graph::build(&db).sides(&id)[0].len(), 2);
         assert_eq!(db.verdicts, before);

@@ -3,14 +3,14 @@ use egui::{vec2, Align2, FontId, Rect, Stroke, Ui};
 use std::time::{Duration, Instant};
 
 pub struct Splash {
-    started: Instant,
+    started: Option<Instant>,
     duration: f32,
 }
 
 impl Splash {
     pub fn new(repeat: bool, reduce: bool) -> Self {
         Self {
-            started: Instant::now(),
+            started: None,
             duration: if reduce {
                 0.0
             } else if repeat {
@@ -25,7 +25,9 @@ impl Splash {
         if self.duration == 0.0 {
             return false;
         }
-        let t = self.started.elapsed().as_secs_f32() / self.duration;
+        // Reopening the last project can take longer than the short animation.
+        let started = self.started.get_or_insert_with(Instant::now);
+        let t = started.elapsed().as_secs_f32() / self.duration;
         if t >= 1.0 || ui.input(|i| i.pointer.any_pressed() || i.key_pressed(egui::Key::Escape)) {
             self.duration = 0.0;
             return false;

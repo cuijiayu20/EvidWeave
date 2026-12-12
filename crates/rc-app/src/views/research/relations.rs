@@ -1,10 +1,11 @@
 //! Manual links at the experiment. Versions and runs retain separate roles.
 use super::{
-    badge, version_name, Change, Command, Db, Id, JumpTarget, Link, Palette, Role, RunRole, Submit,
+    badge, version_name, Db, Id, JumpTarget, Link, Palette, Role, RunRole, Submit,
     Ui,
 };
 use crate::views::experiment_scope::components;
-use rc_core::{CardRole, Layer, ModelKind};
+use rc_core::{CardRole, ModelKind};
+use rc_core::card_library::edit::{locked,link_command};
 
 const GROUPS: [(Role, &str); 7] = [
     (Role::Addresses, "回应问题"),
@@ -125,11 +126,9 @@ fn entries(db: &Db, eid: &str, role: Role) -> Vec<Entry> {
 }
 
 fn question_components(db: &Db, eid: &str) -> Vec<Entry> {
-    let affected: std::collections::BTreeSet<_> = db
-        .links
-        .targets(eid, Role::Addresses)
-        .flat_map(|qid| db.links.targets(qid, Role::Concerns))
-        .cloned()
+    let affected: std::collections::BTreeSet<_> = rc_core::card_library::tree::targets(db, eid)
+        .into_iter()
+        .flat_map(|item| item.components.into_iter().map(|(lin, _)| lin))
         .collect();
     if affected.is_empty() {
         return Vec::new();
@@ -140,70 +139,9 @@ fn question_components(db: &Db, eid: &str) -> Vec<Entry> {
         .collect()
 }
 
-fn locked(db: &Db, eid: &str, role: Role, to: &str) -> Option<&'static str> {
-    if role == Role::Tests
-        && db
-            .verdicts
-            .values()
-            .any(|v| v.experiment_id == eid && v.hypothesis_id == to)
-    {
-        return Some("已有判定依赖这项假设，不能解除");
-    }
-    if role == Role::Uses {
-        let cites = |id: &str| id == to || db.find_eval(id).is_some_and(|(run, _)| run.id == to);
-        if db
-            .comparisons
-            .values()
-            .any(|c| c.experiment_id.as_deref() == Some(eid) && c.eval_ids().any(|id| cites(id)))
-        {
-            return Some("本实验的比较依赖这次运行，不能解除");
-        }
-        if db.verdicts.values().any(|v| {
-            v.experiment_id == eid
-                && v.evidence.iter().any(|id| {
-                    cites(id)
-                        || db
-                            .comparisons
-                            .get(id)
-                            .is_some_and(|c| c.eval_ids().any(|ev| cites(ev)))
-                })
-        }) {
-            return Some("已有判定依赖这次运行，不能解除");
-        }
-    }
-    None
-}
-
-fn change(db: &mut Db, submit: &mut Submit, link: Link, adding: bool) -> Result<(), String> {
-    let mut after = db.links.clone();
-    let label = if adding {
-        if !after
-            .insert_checked(link, Layer::Project)
-            .map_err(|e| e.to_string())?
-        {
-            return Ok(());
-        }
-        "添加实验关联"
-    } else {
-        if let Some(reason) = locked(db, &link.from, link.role, &link.to) {
-            return Err(reason.into());
-        }
-        if after.remove(&link.from, link.role, &link.to).is_none() {
-            return Ok(());
-        }
-        "解除实验关联"
-    };
-    submit(
-        db,
-        Command::new(
-            db,
-            label,
-            vec![Change::Links {
-                before: db.links.clone(),
-                after,
-            }],
-        ),
-    )
+fn change(db:&mut Db, submit:&mut Submit, link:Link, adding:bool)->Result<(),String>{
+    if let Some(command)=link_command(db,link,adding)? {submit(db,command)?;}
+    Ok(())
 }
 
 impl Relations {

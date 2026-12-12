@@ -4,6 +4,7 @@
 //! rc-cli 和 rc-app 共用这一层。
 
 pub mod card_library;
+pub mod history;
 pub mod derive;
 pub mod comparison;
 pub mod evidence;

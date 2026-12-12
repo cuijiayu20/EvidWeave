@@ -20,7 +20,7 @@ pub(super) struct ImageAnomalyState {
 pub(super) struct Draft {
     experiment: Option<Id>,
     fixed_experiment: bool,
-    version: Id,
+    pub(super) version: Id,
     preview: Preview,
     run: Id,
     phenomenon: Id,
@@ -380,6 +380,7 @@ impl ImageAnomalyState {
 
 #[cfg(test)]
 mod tests {
+    use crate::views::tree_focus::FocusUi;
     use super::*;
     #[test]
     fn image18_experiment_does_not_need_a_run_and_does_not_leak_to_other_experiments() {

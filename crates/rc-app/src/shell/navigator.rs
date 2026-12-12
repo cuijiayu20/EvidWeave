@@ -229,8 +229,6 @@ impl App {
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    #[cfg(target_os = "macos")]
-                    ui.add_space(60.); // Leave room for the window controls.
                     let (r, _) = ui.allocate_exact_size(vec2(30., 30.), egui::Sense::hover());
                     theme::logo(ui.painter(), r.center(), 28.);
                     ui.menu_button("项目 ▾", |ui| {
@@ -380,7 +378,7 @@ impl App {
                         ui.add(egui::Label::new(format!("{kind} · {name}")).truncate()).on_hover_text(name);
                     }
                 }
-                // Keep these four destinations outside the scrolling tree.
+                // Keep the active destinations outside the scrolling tree.
                 ui.add_space(5.);
                 Frame::new()
                     .fill(p.track)
@@ -403,13 +401,15 @@ impl App {
                             } else {
                                 Page::MethodMaps
                             };
+                            let scoped=self.focus.as_ref().and_then(Focus::version).is_some();
                             for (page, label) in [
                                 (Page::VersionDetails, if model { "模型" } else { "版本" }),
                                 (drawing, drawing.name()),
                                 (Page::Experiments, "实验"),
                                 (Page::RunsCompare, "结果"),
                             ] {
-                                let active = self.page == page;
+                                if scoped && page==Page::RunsCompare {continue;}
+                                let active = self.page == page || (scoped && self.page==Page::RunsCompare && page==Page::Experiments);
                                 if theme::compact_segment(ui, active, label).clicked() {
                                     pending = Some(Go::Page(page));
                                 }
@@ -422,15 +422,7 @@ impl App {
                 Go::Jump(target) => self.jump_from_tree(target),
                 Go::Clear => self.clear_focus(),
                 Go::Page(page) => {
-                    if page==Page::RunsCompare && self.page==Page::Experiments
-                        && self.focus.as_ref().and_then(Focus::version).is_some() {
-                        if let Some(eid)=self.choices.experiment.clone(){
-                            self.apply_jump(JumpTarget::ExperimentResults(eid));
-                            ui.ctx().request_repaint();
-                            return;
-                        }
-                    }
-                    if page == Page::Experiments {
+                    if matches!(page,Page::Experiments|Page::RunsCompare) {
                         if let Some(id) = self.focus.as_ref().and_then(Focus::version) {
                             self.jump_from_tree(JumpTarget::VersionExperiments(id.into()));
                             ui.ctx().request_repaint();
@@ -565,7 +557,12 @@ impl App {
                 return true;
             }
         }
-        let links = Relations::for_focus(db, focus);
+        // Looking at a drawing does not need a full card-library query on each frame.
+        let links = match (self.page,focus) {
+            (Page::Baselines,Focus::Version{..}) | (Page::Experiments,Focus::Version{lineage:None,..})
+            | (Page::VersionDetails,Focus::Version{..}) => Relations::default(),
+            _=>Relations::for_focus(db,focus),
+        };
         if matches!(self.page, Page::VersionDetails | Page::Baselines | Page::MethodMaps)
             && focus.version().is_none() && (self.page == Page::VersionDetails || matches!(focus, Focus::Experiment(_) | Focus::Run { .. }))
         {
@@ -601,7 +598,7 @@ impl App {
                         }
                     }
                 });
-                if focus.version().is_some() && ui.button("实验").on_hover_text("切换到当前版本参与的实验").clicked() {
+                if focus.version().is_some() && ui.button("实验").on_hover_text("只看当前版本的实验与实测值").clicked() {
                     next=Some(Page::Experiments);
                 }
                 if db.snapshot_of_version(id).is_some_and(|s|!s.components.is_empty())
@@ -667,9 +664,7 @@ impl App {
                 let mut maps = links.map_ids();
                 if let Some(vid) = canvas_version {
                     maps.retain(|mid| db.method_maps.get(mid).is_some_and(|m|
-                        m.version_id.as_deref() == Some(vid)
-                        || m.mappings.iter().any(|step| step.version_id == vid)
-                        || db.versions.get(vid).and_then(|v| v.method_map_id.as_ref()) == Some(mid)));
+                        rc_core::card_library::relations::mapped(db,m,vid)));
                 }
                 let current = choose(
                     ui,
@@ -702,11 +697,15 @@ impl App {
                 let ids = cards::experiments(db, id);
                 if self.choices.experiment.as_ref().is_none_or(|e| !ids.contains(e)) {
                     self.choices.experiment = ids.first().cloned();
+                    self.choices.metric = None;
                 }
                 let mut create = false;
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(version_title(db, id));
-                    if !ids.is_empty() {
+                    if let [eid] = ids.as_slice() {
+                        ui.separator();
+                        ui.label(experiment_name(db,eid));
+                    } else if !ids.is_empty() {
                         ui.separator();
                         ui.weak(format!("实验 · {}", ids.len()));
                         let width = ui.available_width().min(372.).max(210.);
@@ -718,11 +717,13 @@ impl App {
                                 for eid in &ids {
                                     let usage = cards::participation(db,id,eid).unwrap_or_default();
                                     let name = format!("{}    ·    {usage}",experiment_name(db,eid));
-                                    ui.selectable_value(&mut self.choices.experiment, Some(eid.clone()), name);
+                                    if ui.selectable_value(&mut self.choices.experiment, Some(eid.clone()), name).changed() {
+                                        self.choices.metric = None;
+                                    }
                                 }
                             });
                     }
-                    if ui.button("＋ 新建实验").clicked() { create = true; }
+                    if ids.is_empty() && ui.button("＋ 新建实验").clicked() { create = true; }
                 });
                 if create { self.tree.start_edit(Edit::Experiment(Some(id.to_owned()))); }
                 let Some(eid) = self.choices.experiment.as_deref() else {
@@ -771,7 +772,7 @@ impl App {
                     let active=self.choices.experiment.as_deref().filter(|e|
                         crate::views::cards::participation(db,id,e).is_some());
                     if let Some(eid)=active {
-                        self.runs_compare.restrict_to(Some(eid),None,None);
+                        self.runs_compare.restrict_participation(db,id,eid);
                         if ui.small_button("查看本版全部结果").clicked(){
                             self.choices.experiment=None;
                             self.runs_compare.restrict_version(id);
