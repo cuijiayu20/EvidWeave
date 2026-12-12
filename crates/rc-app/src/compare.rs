@@ -185,10 +185,8 @@ impl CompareState {
         });
         ui.add_space(6.0);
         let width = ui.available_width();
-        let bg = ui.visuals().panel_fill;
-        egui::Frame::new()
-            .fill(bg)
-            .corner_radius(theme::CARD_RADIUS)
+        let doc_p = theme::Palette::from_ui(ui);
+        theme::card_frame(&doc_p)
             .inner_margin(12)
             .show(ui, |ui| {
                 ui.set_min_width((width - 24.0).max(30.0));

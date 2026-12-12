@@ -904,86 +904,92 @@ impl BaselinesState {
 
         // 顶部栏：侧栏开关 + 新建基线
         if !restricted {
-        ui.horizontal_wrapped(|ui| -> Result<(), String> {
-            if ui
-                .button(if self.show_left {
-                    "◂ 收起版本栏"
-                } else {
-                    "▸ 模型与版本"
-                })
-                .on_hover_text("显示或收起左侧模型与版本")
-                .clicked()
-            {
-                self.show_left = !self.show_left;
-                if self.show_left && narrow {
-                    self.show_right = false;
-                }
-                self.camera.request_fit();
-            }
-            if ui
-                .button(if self.show_right {
-                    "收起属性 ▸"
-                } else {
-                    "◂ 组件属性"
-                })
-                .on_hover_text("折叠/展开右侧组件详情、源码与研究链面板")
-                .clicked()
-            {
-                self.show_right = !self.show_right;
-                self.camera.request_fit();
-            }
-            if ui
-                .small_button(if !self.show_left && !self.show_right {
-                    "退出专注画布"
-                } else {
-                    "专注大画布"
-                })
-                .on_hover_text("收起两侧边栏，全宽查看实现架构和计算图")
-                .clicked()
-            {
-                if !self.show_left && !self.show_right {
-                    self.show_left = true;
-                } else {
-                    self.show_left = false;
-                    self.show_right = false;
-                }
-            }
-            ui.separator();
-            ui.label(theme::text("模块与连接", theme::TITLE).strong());
-            ui.separator();
-            ui.menu_button("＋ 新建模型", |ui| -> Result<(), String> {
-                ui.set_max_width(300.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.new_bl_name)
-                        .hint_text("模型名称，例如 DenseRAG")
-                        .desired_width(165.0),
-                );
-                ui.checkbox(&mut self.new_bl_paper_only, "仅论文");
-                let name = self.new_bl_name.trim();
-                let valid = meaningful_name(name)
-                    && !db.baselines.values().any(|b| b.name.trim() == name);
-                if !name.is_empty() && !valid {
-                    ui.weak("请填写有区分度的模型名称。");
-                }
-                if ui.add_enabled(valid, egui::Button::new("创建")).clicked() {
-                    let (cmd, bl_id, mv_id, lin_id) = new_model(db, name, self.new_bl_paper_only);
-                    submit(db, cmd)?;
-                    self.selected_baseline = Some(bl_id);
-                    self.selected_version = Some(mv_id);
-                    self.selected_lineage = Some(lin_id);
-                    self.drill = DrillLevel::Root;
-                    self.new_bl_name.clear();
+        theme::toolbar_card(&palette).show(ui, |ui| -> Result<(), String> {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| -> Result<(), String> {
+                if ui
+                    .button(if self.show_left {
+                        "◂ 收起版本栏"
+                    } else {
+                        "▸ 模型与版本"
+                    })
+                    .on_hover_text("显示或收起左侧模型与版本")
+                    .clicked()
+                {
+                    self.show_left = !self.show_left;
+                    if self.show_left && narrow {
+                        self.show_right = false;
+                    }
                     self.camera.request_fit();
-                    ui.close();
                 }
+                if ui
+                    .button(if self.show_right {
+                        "收起属性 ▸"
+                    } else {
+                        "◂ 组件属性"
+                    })
+                    .on_hover_text("折叠/展开右侧组件详情、源码与研究链面板")
+                    .clicked()
+                {
+                    self.show_right = !self.show_right;
+                    self.camera.request_fit();
+                }
+                if ui
+                    .button(if !self.show_left && !self.show_right {
+                        "退出专注画布"
+                    } else {
+                        "专注大画布"
+                    })
+                    .on_hover_text("收起两侧边栏，全宽查看实现架构和计算图")
+                    .clicked()
+                {
+                    if !self.show_left && !self.show_right {
+                        self.show_left = true;
+                    } else {
+                        self.show_left = false;
+                        self.show_right = false;
+                    }
+                }
+                ui.separator();
+                ui.label(theme::text("模块与连接", theme::TITLE).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| -> Result<(), String> {
+                    ui.menu_button("＋ 新建模型", |ui| -> Result<(), String> {
+                        ui.set_max_width(300.0);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.new_bl_name)
+                                .hint_text("模型名称，例如 DenseRAG")
+                                .desired_width(165.0),
+                        );
+                        ui.checkbox(&mut self.new_bl_paper_only, "仅论文");
+                        let name = self.new_bl_name.trim();
+                        let valid = meaningful_name(name)
+                            && !db.baselines.values().any(|b| b.name.trim() == name);
+                        if !name.is_empty() && !valid {
+                            ui.weak("请填写有区分度的模型名称。");
+                        }
+                        if ui.add_enabled(valid, egui::Button::new("创建")).clicked() {
+                            let (cmd, bl_id, mv_id, lin_id) = new_model(db, name, self.new_bl_paper_only);
+                            submit(db, cmd)?;
+                            self.selected_baseline = Some(bl_id);
+                            self.selected_version = Some(mv_id);
+                            self.selected_lineage = Some(lin_id);
+                            self.drill = DrillLevel::Root;
+                            self.new_bl_name.clear();
+                            self.camera.request_fit();
+                            ui.close();
+                        }
+                        Ok(())
+                    })
+                    .inner
+                    .transpose()?;
+                    Ok(())
+                }).inner?;
                 Ok(())
             })
             .inner
-            .transpose()?;
-            Ok(())
         })
         .inner?;
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         }
 
         // 动态三栏宽度
@@ -1016,13 +1022,17 @@ impl BaselinesState {
         }
 
         ui.horizontal_top(|ui| -> Result<(), String> {
-            // 左栏：模型选择、版本关系与改进版表单
+            // 左栏：模型选择、版本关系与改进版表单（独立卡片容器）
             if show_left {
                 ui.vertical(|ui| -> Result<(), String> {
                     ui.set_width(left_w);
-                    egui::ScrollArea::vertical()
-                        .id_salt("bl_left_tree")
+                    theme::sub_card_frame(&palette)
+                        .inner_margin(10)
                         .show(ui, |ui| -> Result<(), String> {
+                        ui.set_width((left_w - 22.0).max(80.0));
+                        egui::ScrollArea::vertical()
+                            .id_salt("bl_left_tree")
+                            .show(ui, |ui| -> Result<(), String> {
                             if !restricted {
                                 ui.strong("模型");
                                 let current = self.selected_baseline.as_deref()
@@ -1083,7 +1093,7 @@ impl BaselinesState {
                                     ui.horizontal(|ui| {
                                         if depth > 0 {
                                             ui.add_space(((depth - 1) as f32 * 12.0).min(60.0));
-                                            ui.weak("↳");
+                                            ui.weak("·");
                                         }
                                         if ui.add(egui::Button::selectable(selected, label).truncate())
                                             .on_hover_text(hint).clicked() && !selected {
@@ -1104,10 +1114,15 @@ impl BaselinesState {
                             if let Some(cur_vid) = self.selected_version.clone() {
                                 if let Some(cur_v) = db.versions.get(&cur_vid).cloned() {
                                     ui.separator();
-                                    if !restricted && ui.button(if self.improving {
-                                        "收起改进版表单"
-                                    } else { "＋ 创建改进版" }).clicked() {
-                                        self.improving = !self.improving;
+                                    if !restricted {
+                                        let clicked = if self.improving {
+                                            ui.button("收起改进版表单").clicked()
+                                        } else {
+                                            theme::primary_button(ui, "＋ 创建改进版").clicked()
+                                        };
+                                        if clicked {
+                                            self.improving = !self.improving;
+                                        }
                                     }
                                     if self.improving {
                                         ui.small(format!("基于「{}」改进", entry_name(db, &cur_v.id)));
@@ -1333,9 +1348,11 @@ impl BaselinesState {
                             Ok(())
                         })
                         .inner
+                    })
+                    .inner
                 })
                 .inner?;
-                ui.separator();
+                ui.add_space(6.0);
             }
 
             let Some(ver_id) = self.selected_version.clone() else {
@@ -1709,8 +1726,9 @@ impl BaselinesState {
                         egui::ScrollArea::vertical().max_height(360.).show(ui,related);
                     });
                 }else{
-                    Frame::new().fill(palette.bg).stroke(Stroke::new(1.,palette.line))
-                        .corner_radius(8).inner_margin(egui::Margin::symmetric(8,5)).show(ui,related);
+                    theme::sub_card_frame(&palette)
+                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .show(ui, related);
                 }
 
                 });
@@ -2362,11 +2380,15 @@ impl BaselinesState {
                 jump = Some(JumpTarget::Experiment(eid));
             }
 
-            // 右栏：组件详情、本地源码预览、算子图、版本改动记录维护与反向出处（可折叠）
+            // 右栏：组件详情、本地源码预览、算子图、版本改动记录维护与反向出处（独立卡片容器）
             if self.show_right && right_w>0.0 {
-                ui.separator();
+                ui.add_space(6.0);
                 ui.vertical(|ui| -> Result<(), String> {
                     ui.set_width(right_w);
+                    theme::sub_card_frame(&palette)
+                        .inner_margin(10)
+                        .show(ui, |ui| -> Result<(), String> {
+                        ui.set_width((right_w - 22.0).max(100.0));
                     ui.horizontal(|ui| {
                         ui.strong("属性");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
@@ -2703,6 +2725,8 @@ impl BaselinesState {
                             Ok(())
                         })
                         .inner
+                    })
+                    .inner
                 })
                 .inner?;
             }

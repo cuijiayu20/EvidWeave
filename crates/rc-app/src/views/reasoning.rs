@@ -199,130 +199,127 @@ impl Canvas {
             self.selected = self.center.clone();
             self.picked = false;
         }
-        ui.horizontal_wrapped(|ui| {
-            if !self.center.is_empty() {
-                let caption = if self.previous.last().is_some_and(|v| !v.center.is_empty()) {
-                    "← 上一张"
-                } else {
-                    "← 自由画布"
-                };
-                back = ui
-                    .button(caption)
-                    .on_hover_text("返回原来的画布和选中位置")
-                    .clicked();
-            }
-            self.create_menu(ui, &graph);
-            if let Some(ids) = self.comparison(&graph) {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            theme::text("比较这两个实验", 14.).color(egui::Color32::WHITE),
-                        )
-                        .fill(theme::BLUE),
-                    )
-                    .on_hover_text("先加入的实验为 A，另一项为 B。拖动结果卡可交换位置")
-                    .clicked()
-                {
-                    jump = Some(JumpTarget::CompareExperiments(ids));
+        theme::toolbar_card(&p).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                if !self.center.is_empty() {
+                    let caption = if self.previous.last().is_some_and(|v| !v.center.is_empty()) {
+                        "← 上一张"
+                    } else {
+                        "← 自由画布"
+                    };
+                    back = ui
+                        .button(caption)
+                        .on_hover_text("返回原来的画布和选中位置")
+                        .clicked();
                 }
-            }
-            if let Some(node) = graph.nodes.get(&self.selected) {
-                if edit::can_link(node.kind)
-                    && ui
-                        .button("连线…")
-                        .on_hover_text("选择另一张卡片和关系")
+                self.create_menu(ui, &graph);
+                if let Some(ids) = self.comparison(&graph) {
+                    if theme::primary_button(ui, "比较这两个实验")
+                        .on_hover_text("先加入的实验为 A，另一项为 B。拖动结果卡可交换位置")
                         .clicked()
-                {
-                    self.draft = Some(edit::Draft::link(&self.selected));
+                    {
+                        jump = Some(JumpTarget::CompareExperiments(ids));
+                    }
                 }
-            }
+                if let Some(node) = graph.nodes.get(&self.selected) {
+                    if edit::can_link(node.kind)
+                        && ui
+                            .button("连线…")
+                            .on_hover_text("选择另一张卡片和关系")
+                            .clicked()
+                    {
+                        self.draft = Some(edit::Draft::link(&self.selected));
+                    }
+                }
 
-            if pages > 1 {
-                let page = self.page;
-                if ui.add_enabled(page > 0, egui::Button::new("‹")).clicked() {
-                    self.page -= 1;
+                if pages > 1 {
+                    let page = self.page;
+                    if ui.add_enabled(page > 0, egui::Button::new("‹")).clicked() {
+                        self.page -= 1;
+                    }
+                    ui.label(format!("{} / {pages}", page + 1));
+                    if ui
+                        .add_enabled(page + 1 < pages, egui::Button::new("›"))
+                        .clicked()
+                    {
+                        self.page += 1;
+                    }
+                    if self.page != page {
+                        self.selected = self.center.clone();
+                        self.picked = false;
+                        self.camera.request_fit();
+                        ui.ctx().request_repaint();
+                    }
                 }
-                ui.label(format!("{} / {pages}", page + 1));
-                if ui
-                    .add_enabled(page + 1 < pages, egui::Button::new("›"))
-                    .clicked()
-                {
-                    self.page += 1;
-                }
-                if self.page != page {
-                    self.selected = self.center.clone();
-                    self.picked = false;
-                    self.camera.request_fit();
-                    ui.ctx().request_repaint();
-                }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.menu_button("画布 ▾", |ui| {
-                    let available = self.stackable(&graph);
-                    let folded = self.board().map(|b| b.stacked.clone()).unwrap_or_default();
-                    if !available.is_empty() {
-                        if self.picked && self.selected != self.center {
-                            let k = graph.nodes[&self.selected].kind;
-                            if available.contains(&k)
-                                && ui
-                                    .button(format!(
-                                        "折叠「{}」",
-                                        if k == Kind::MethodMap {
-                                            "框架与流程"
-                                        } else {
-                                            category(k)
-                                        }
-                                    ))
-                                    .clicked()
-                            {
-                                let mut set = folded.clone();
-                                set.insert(k);
-                                self.fold_cards(set);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.menu_button("画布 ▾", |ui| {
+                        let available = self.stackable(&graph);
+                        let folded = self.board().map(|b| b.stacked.clone()).unwrap_or_default();
+                        if !available.is_empty() {
+                            if self.picked && self.selected != self.center {
+                                let k = graph.nodes[&self.selected].kind;
+                                if available.contains(&k)
+                                    && ui
+                                        .button(format!(
+                                            "折叠「{}」",
+                                            if k == Kind::MethodMap {
+                                                "框架与流程"
+                                            } else {
+                                                category(k)
+                                            }
+                                        ))
+                                        .clicked()
+                                {
+                                    let mut set = folded.clone();
+                                    set.insert(k);
+                                    self.fold_cards(set);
+                                    ui.close();
+                                }
+                            }
+                            if !available.is_subset(&folded) && ui.button("按类别折叠").clicked() {
+                                self.fold_cards(available);
                                 ui.close();
                             }
                         }
-                        if !available.is_subset(&folded) && ui.button("按类别折叠").clicked() {
-                            self.fold_cards(available);
+                        if !folded.is_empty() && ui.button("全部展开").clicked() {
+                            self.fold_cards(BTreeSet::new());
                             ui.close();
                         }
-                    }
-                    if !folded.is_empty() && ui.button("全部展开").clicked() {
-                        self.fold_cards(BTreeSet::new());
-                        ui.close();
-                    }
-                    if ui.button("适应窗口").clicked() {
-                        self.camera.request_fit();
-                        ui.close();
-                    }
-                    if ui.button("整理画布").clicked() {
-                        self.arrange(&graph);
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.checkbox(&mut self.show_lines, "显示连线").changed() {
-                        ui.close();
-                    }
-                });
-                if ui.available_width() > 104. {
-                    let possible = self.stackable(&graph);
-                    if !possible.is_empty() {
-                        let closed = self.board().is_some_and(|b| possible.is_subset(&b.stacked));
-                        if ui
-                            .small_button(if closed {
-                                "全部展开"
-                            } else {
-                                "折叠同类"
-                            })
-                            .clicked()
-                        {
-                            self.fold_cards(if closed { BTreeSet::new() } else { possible });
-                            ui.ctx().request_repaint();
+                        if ui.button("适应窗口").clicked() {
+                            self.camera.request_fit();
+                            ui.close();
+                        }
+                        if ui.button("整理画布").clicked() {
+                            self.arrange(&graph);
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.checkbox(&mut self.show_lines, "显示连线").changed() {
+                            ui.close();
+                        }
+                    });
+                    if ui.available_width() > 104. {
+                        let possible = self.stackable(&graph);
+                        if !possible.is_empty() {
+                            let closed = self.board().is_some_and(|b| possible.is_subset(&b.stacked));
+                            if ui
+                                .small_button(if closed {
+                                    "全部展开"
+                                } else {
+                                    "折叠同类"
+                                })
+                                .clicked()
+                            {
+                                self.fold_cards(if closed { BTreeSet::new() } else { possible });
+                                ui.ctx().request_repaint();
+                            }
                         }
                     }
-                }
+                });
             });
         });
-        ui.add_space(5.);
+        ui.add_space(8.);
         let size = ui.available_size();
         let detail = if self.center.is_empty() && self.members(&graph).is_empty() {
             30.

@@ -5,7 +5,13 @@ use rc_core::{derive, BlockKind, Card, Db, EdgeStyle, FieldStatus, ModelKind, Ro
 use std::sync::Arc;
 
 pub(super) fn background(p: &Painter, rect: Rect, origin: Pos2, zoom: f32, colors: &Palette) {
-    p.rect_filled(rect, theme::CARD_RADIUS, colors.bg);
+    p.rect_filled(rect, theme::CARD_RADIUS, colors.track);
+    p.rect_stroke(
+        rect.shrink(0.5),
+        theme::CARD_RADIUS,
+        Stroke::new(1.0, colors.line),
+        egui::StrokeKind::Inside,
+    );
     let step = (20. * zoom).max(11.);
     let mut y = rect.top() + (origin.y - rect.top()).rem_euclid(step);
     while y < rect.bottom() {

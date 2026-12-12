@@ -3,9 +3,9 @@ use skrifa::{FontRef, MetadataProvider};
 use std::fs;
 use std::path::PathBuf;
 
-pub const BLUE: Color32 = Color32::from_rgb(51, 88, 224);
+pub const BLUE: Color32 = Color32::from_rgb(47, 84, 235);
 
-pub const CARD_RADIUS: u8 = 10;
+pub const CARD_RADIUS: u8 = 12;
 pub const CAPTION: f32 = 11.0;
 pub const SMALL: f32 = 12.0;
 pub const META: f32 = SMALL;
@@ -15,12 +15,17 @@ pub const HEADING: f32 = 22.0;
 pub const LINE_HEIGHT: f32 = 1.45;
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 pub struct Palette {
     pub bg: Color32,
     pub dot: Color32,
     pub panel: Color32,
     pub raised: Color32,
+    pub control: Color32,
+    pub control_hover: Color32,
+    pub track: Color32,
     pub line: Color32,
+    pub border_strong: Color32,
     pub ink: Color32,
     pub muted: Color32,
     pub subtle: Color32,
@@ -31,7 +36,9 @@ pub struct Palette {
     pub warn: Color32,
     pub warn_bg: Color32,
     pub ok: Color32,
+    pub ok_bg: Color32,
     pub bad: Color32,
+    pub bad_bg: Color32,
     pub none: Color32,
 }
 
@@ -106,28 +113,34 @@ impl Palette {
             let n = if dark { night } else { light };
             Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8)
         };
-        let subtle = rgb(0x9AA5B1, 0x677382);
+        let subtle = rgb(0x8C98A9, 0x687588);
         Self {
-            bg: rgb(0xF5F7FA, 0x0E1217),
-            dot: rgb(0xD9DEE5, 0x222A33),
-            panel: rgb(0xFFFFFF, 0x151B22),
-            raised: rgb(0xFFFFFF, 0x1B222B),
-            line: rgb(0xE4E7EB, 0x262E38),
-            ink: rgb(0x1F2933, 0xE6EAF0),
-            muted: rgb(0x52606D, 0xA3AEBB),
+            bg: rgb(0xF3F5F9, 0x0C1016),
+            dot: rgb(0xD5DCE6, 0x222C3A),
+            panel: rgb(0xFFFFFF, 0x141A23),
+            raised: rgb(0xFFFFFF, 0x1B2330),
+            control: rgb(0xFFFFFF, 0x1C2432),
+            control_hover: rgb(0xF6F8FC, 0x253042),
+            track: rgb(0xEBF0F6, 0x0F141C),
+            line: rgb(0xE2E7F0, 0x242E3D),
+            border_strong: rgb(0xCFD7E4, 0x313E52),
+            ink: rgb(0x111827, 0xECF0F6),
+            muted: rgb(0x526071, 0x9BA7B8),
             subtle,
             flow: if dark {
-                Color32::from_rgb(0x6E, 0x8C, 0xFF)
+                Color32::from_rgb(0x68, 0x8B, 0xFF)
             } else {
                 BLUE
             },
-            flow_bg: rgb(0xECF0FD, 0x1A2340),
+            flow_bg: rgb(0xEDF2FF, 0x1B2748),
             hyp: rgb(0x7C3AED, 0xA78BFA),
-            hyp_bg: rgb(0xF2ECFE, 0x241B3A),
-            warn: rgb(0xE08A00, 0xF5B142),
-            warn_bg: rgb(0xFEF5E6, 0x2E2414),
-            ok: rgb(0x0E9F6E, 0x34C38F),
-            bad: rgb(0xE11D48, 0xFB5A7C),
+            hyp_bg: rgb(0xF3EEFF, 0x241B3B),
+            warn: rgb(0xD97706, 0xF59E0B),
+            warn_bg: rgb(0xFEF6E7, 0x2D2212),
+            ok: rgb(0x0D9468, 0x34D399),
+            ok_bg: rgb(0xE7F8F2, 0x122D26),
+            bad: rgb(0xE11D48, 0xFB7185),
+            bad_bg: rgb(0xFEECEE, 0x311720),
             none: subtle,
         }
     }
@@ -474,7 +487,8 @@ pub fn install(ctx: &Context) {
             if reduce_motion {
                 style.animation_time = 0.0;
             }
-            let palette = Palette::new(theme == Theme::Dark);
+            let dark = theme == Theme::Dark;
+            let palette = Palette::new(dark);
             for (role, size) in [
                 (egui::TextStyle::Small, CAPTION),
                 (egui::TextStyle::Body, BODY),
@@ -490,25 +504,245 @@ pub fn install(ctx: &Context) {
             v.panel_fill = palette.panel;
             v.window_fill = palette.raised;
             v.window_corner_radius = CARD_RADIUS.into();
-            v.extreme_bg_color = palette.bg;
+            v.window_stroke = Stroke::new(1.0, palette.line);
+            v.menu_corner_radius = 10.into();
+            v.popup_shadow = egui::epaint::Shadow {
+                offset: [0, 6],
+                blur: 20,
+                spread: 0,
+                color: Color32::from_black_alpha(if dark { 96 } else { 28 }),
+            };
+            v.extreme_bg_color = if dark {
+                Color32::from_rgb(0x10, 0x15, 0x1E)
+            } else {
+                Color32::WHITE
+            };
+            v.text_edit_bg_color = Some(if dark {
+                Color32::from_rgb(0x10, 0x15, 0x1E)
+            } else {
+                Color32::WHITE
+            });
             v.faint_bg_color = palette.bg;
             v.weak_text_color = Some(palette.muted);
             v.warn_fg_color = palette.warn;
             v.error_fg_color = palette.bad;
+            v.interact_cursor = Some(egui::CursorIcon::PointingHand);
+            v.button_frame = true;
+
+            // 非交互卡片与分隔线
+            v.widgets.noninteractive.bg_fill = palette.panel;
+            v.widgets.noninteractive.weak_bg_fill = palette.panel;
             v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, palette.line);
-            v.widgets.noninteractive.fg_stroke.color = palette.ink;
-            v.widgets.inactive.weak_bg_fill = palette.bg;
-            v.widgets.inactive.fg_stroke.color = palette.ink;
+            v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, palette.ink);
+            v.widgets.noninteractive.corner_radius = 8.into();
+
+            // 静置按钮 / 下拉框 / 输入框：微卡片质感（清晰 1px 描边 + 圆角 + 独立卡片底色）
+            v.widgets.inactive.bg_fill = palette.control;
+            v.widgets.inactive.weak_bg_fill = palette.control;
+            v.widgets.inactive.bg_stroke = Stroke::new(1.0, palette.border_strong);
+            v.widgets.inactive.fg_stroke = Stroke::new(1.0, palette.ink);
+            v.widgets.inactive.corner_radius = 7.into();
+            v.widgets.inactive.expansion = 0.0;
+
+            // 悬停态：微亮底色 + 品牌蓝柔化边框
+            v.widgets.hovered.bg_fill = palette.control_hover;
             v.widgets.hovered.weak_bg_fill = palette.flow_bg;
-            v.widgets.hovered.fg_stroke.color = palette.ink;
+            v.widgets.hovered.bg_stroke = Stroke::new(1.0, palette.flow.gamma_multiply(0.65));
+            v.widgets.hovered.fg_stroke = Stroke::new(1.0, palette.ink);
+            v.widgets.hovered.corner_radius = 7.into();
+            v.widgets.hovered.expansion = 0.4;
+
+            // 按下激活态（保持 fg_stroke 为 ink，避免未显式配色的 strong 文本被染蓝）
+            v.widgets.active.bg_fill = palette.flow_bg;
+            v.widgets.active.weak_bg_fill = palette.flow_bg;
+            v.widgets.active.bg_stroke = Stroke::new(1.3, palette.flow);
+            v.widgets.active.fg_stroke = Stroke::new(1.0, palette.ink);
+            v.widgets.active.corner_radius = 7.into();
+            v.widgets.active.expansion = 0.0;
+
+            // 展开菜单 / 下拉打开态
+            v.widgets.open.bg_fill = palette.flow_bg;
+            v.widgets.open.weak_bg_fill = palette.flow_bg;
+            v.widgets.open.bg_stroke = Stroke::new(1.2, palette.flow);
+            v.widgets.open.fg_stroke = Stroke::new(1.0, palette.ink);
+            v.widgets.open.corner_radius = 7.into();
+            v.widgets.open.expansion = 0.0;
+
             v.selection.bg_fill = palette.flow_bg;
-            v.selection.stroke.color = palette.flow;
+            v.selection.stroke = Stroke::new(1.2, palette.flow);
             v.hyperlink_color = palette.flow;
+
             style.spacing.item_spacing = egui::vec2(8.0, 7.0);
-            style.spacing.button_padding = egui::vec2(9.0, 5.0);
-            style.spacing.interact_size.y = 25.0;
+            style.spacing.button_padding = egui::vec2(10.0, 5.0);
+            style.spacing.interact_size.y = 27.0;
+            style.spacing.menu_margin = egui::Margin::same(6);
         });
     }
+}
+
+/// 标准内容大卡片容器（「卡片为一切」主容器：白/深石板卡面 + 1px 细边框 + 柔和环境投影）。
+pub fn card_frame(p: &Palette) -> egui::Frame {
+    let dark = p.panel.r() < 60;
+    egui::Frame::new()
+        .fill(p.panel)
+        .stroke(Stroke::new(1.0, p.line))
+        .corner_radius(CARD_RADIUS)
+        .inner_margin(14)
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 2],
+            blur: 8,
+            spread: 0,
+            color: Color32::from_black_alpha(if dark { 34 } else { 11 }),
+        })
+}
+
+/// 紧凑子卡片容器（列表项、侧栏分块、指标小卡）。
+pub fn sub_card_frame(p: &Palette) -> egui::Frame {
+    let dark = p.panel.r() < 60;
+    egui::Frame::new()
+        .fill(p.panel)
+        .stroke(Stroke::new(1.0, p.line))
+        .corner_radius(10)
+        .inner_margin(10)
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 1],
+            blur: 5,
+            spread: 0,
+            color: Color32::from_black_alpha(if dark { 24 } else { 8 }),
+        })
+}
+
+/// 工具栏卡片条（承托页面顶部筛选、搜索与新建按钮）。
+pub fn toolbar_card(p: &Palette) -> egui::Frame {
+    egui::Frame::new()
+        .fill(p.panel)
+        .stroke(Stroke::new(1.0, p.line))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(10, 7))
+}
+
+/// 主行动按钮（Primary CTA Card Button）：品牌靛蓝实心底 + 柔和外阴影 + 高对比白字。
+pub fn primary_button(ui: &mut Ui, label: impl Into<String>) -> egui::Response {
+    primary_button_sized(ui, label, egui::vec2(0.0, 29.0))
+}
+
+pub fn primary_button_sized(
+    ui: &mut Ui,
+    label: impl Into<String>,
+    min_size: egui::Vec2,
+) -> egui::Response {
+    let dark = ui.visuals().dark_mode;
+    let base = if dark {
+        Color32::from_rgb(0x47, 0x6E, 0xF5)
+    } else {
+        BLUE
+    };
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.bg_fill = base;
+        w.inactive.weak_bg_fill = base;
+        w.inactive.bg_stroke = Stroke::new(1.0, base.lerp_to_gamma(Color32::WHITE, 0.16));
+        w.hovered.bg_fill = base.lerp_to_gamma(Color32::WHITE, 0.10);
+        w.hovered.weak_bg_fill = base.lerp_to_gamma(Color32::WHITE, 0.10);
+        w.hovered.bg_stroke = Stroke::new(1.0, base.lerp_to_gamma(Color32::WHITE, 0.30));
+        w.active.bg_fill = base.lerp_to_gamma(Color32::BLACK, 0.12);
+        w.active.weak_bg_fill = base.lerp_to_gamma(Color32::BLACK, 0.12);
+        w.active.bg_stroke = Stroke::new(1.0, base);
+        ui.add(
+            egui::Button::new(text(label, BODY).color(Color32::WHITE).strong())
+                .corner_radius(8)
+                .min_size(min_size),
+        )
+    })
+    .inner
+}
+
+/// 轻巧微卡片胶囊按钮（用于跳转入口、相关工作、标签操作）。
+pub fn chip_button(ui: &mut Ui, label: impl Into<String>) -> egui::Response {
+    let p = Palette::from_ui(ui);
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.weak_bg_fill = p.control;
+        w.inactive.bg_stroke = Stroke::new(1.0, p.line);
+        w.hovered.weak_bg_fill = p.flow_bg;
+        w.hovered.bg_stroke = Stroke::new(1.0, p.flow.gamma_multiply(0.55));
+        ui.add(
+            egui::Button::new(RichText::new(label).size(SMALL).color(p.ink))
+                .corner_radius(6)
+                .min_size(egui::vec2(0.0, 23.0)),
+        )
+    })
+    .inner
+}
+
+/// 分段选项卡槽（Shadcn / macOS Segmented Control Track）：把原本散落的标签收进统一的圆角卡槽。
+pub fn segmented_bar<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let p = Palette::from_ui(ui);
+    egui::Frame::new()
+        .fill(p.track)
+        .stroke(Stroke::new(1.0, p.line))
+        .corner_radius(9)
+        .inner_margin(egui::Margin::symmetric(3, 3))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            add_contents(ui)
+        })
+        .inner
+}
+
+/// 分段槽内的单个选项卡：选中态浮起为独立小卡片，未选中态为安静无框文字胶囊。
+pub fn segment(ui: &mut Ui, active: bool, label: impl Into<String>) -> egui::Response {
+    segment_sized(ui, active, label, BODY, egui::vec2(10.0, 4.0))
+}
+
+/// 紧凑型分段选项卡（用于窄侧栏与高密度子栏，确保单行不折行）。
+pub fn compact_segment(ui: &mut Ui, active: bool, label: impl Into<String>) -> egui::Response {
+    segment_sized(ui, active, label, SMALL, egui::vec2(5.0, 3.0))
+}
+
+fn segment_sized(
+    ui: &mut Ui,
+    active: bool,
+    label: impl Into<String>,
+    font_size: f32,
+    pad: egui::Vec2,
+) -> egui::Response {
+    let p = Palette::from_ui(ui);
+    let dark = ui.visuals().dark_mode;
+    let label_str = label.into();
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = pad;
+        let w = &mut ui.visuals_mut().widgets;
+        if active {
+            let fill = if dark { p.control_hover } else { p.panel };
+            w.inactive.weak_bg_fill = fill;
+            w.inactive.bg_fill = fill;
+            w.inactive.bg_stroke = Stroke::new(1.0, p.flow.gamma_multiply(0.45));
+            w.hovered.weak_bg_fill = fill;
+            w.hovered.bg_stroke = Stroke::new(1.0, p.flow.gamma_multiply(0.68));
+        } else {
+            w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+            w.inactive.bg_fill = Color32::TRANSPARENT;
+            w.inactive.bg_stroke = Stroke::NONE;
+            w.hovered.weak_bg_fill = p.panel.gamma_multiply(if dark { 0.55 } else { 0.72 });
+            w.hovered.bg_stroke = Stroke::NONE;
+        }
+        let rt = if active {
+            RichText::new(label_str)
+                .size(font_size)
+                .color(p.flow)
+                .strong()
+        } else {
+            RichText::new(label_str).size(font_size).color(p.muted)
+        };
+        ui.add(
+            egui::Button::new(rt)
+                .corner_radius(6)
+                .min_size(egui::vec2(0.0, 24.0)),
+        )
+    })
+    .inner
 }
 
 pub fn logo(p: &egui::Painter, center: egui::Pos2, size: f32) {

@@ -45,9 +45,7 @@ pub(crate) struct Dashboard {
 }
 
 fn panel(p: Palette) -> Frame {
-    Frame::new()
-        .fill(p.panel)
-        .stroke(Stroke::new(1., p.line))
+    theme::card_frame(&p)
         .corner_radius(13)
         .inner_margin(15)
 }
@@ -208,11 +206,18 @@ impl Canvas<'_> {
                 Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+        // 语义左竖条：让实验卡、增量结果卡、假设卡拥有清晰的卡片分类色带
+        let bar = Rect::from_min_size(
+            hit.rect.min + vec2(3.0, 11.0),
+            vec2(3.5, (hit.rect.height() - 22.0).max(12.0)),
+        );
+        ui.painter()
+            .rect_filled(bar, 2, color.gamma_multiply(if chosen { 1.0 } else { 0.72 }));
         if hit.hovered() {
             ui.painter().rect_stroke(
                 hit.rect,
                 13,
-                Stroke::new(1., p.flow),
+                Stroke::new(1.2, p.flow),
                 egui::StrokeKind::Inside,
             );
         }

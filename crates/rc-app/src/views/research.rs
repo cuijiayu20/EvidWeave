@@ -2454,10 +2454,14 @@ impl ResearchState {
 
 
 fn tabs(ui:&mut Ui,current:&mut usize,labels:&[&str]){
-    ui.horizontal_wrapped(|ui|{
-        for (i,label) in labels.iter().enumerate(){ui.selectable_value(current,i,*label);}
+    ui.horizontal(|ui|{
+        crate::theme::segmented_bar(ui,|ui|{
+            for (i,label) in labels.iter().enumerate(){
+                if crate::theme::segment(ui,*current==i,*label).clicked(){*current=i;}
+            }
+        });
     });
-    ui.separator();
+    ui.add_space(6.0);
 }
 
 fn hypothesis_command(

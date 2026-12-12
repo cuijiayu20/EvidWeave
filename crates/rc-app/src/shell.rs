@@ -925,11 +925,16 @@ impl App {
     }
 
     fn show_settings(&mut self, ui: &mut Ui) -> Result<()> {
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.page, Page::Settings, "通用");
-            ui.selectable_value(&mut self.page, Page::Backup, "备份与恢复");
+        theme::segmented_bar(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (target, label) in [(Page::Settings, "通用"), (Page::Backup, "备份与恢复")] {
+                    if theme::segment(ui, self.page == target, label).clicked() {
+                        self.page = target;
+                    }
+                }
+            });
         });
-        ui.add_space(10.);
+        ui.add_space(12.);
         if self.page == Page::Backup {
             if let Some(restored) = self.backup.show(ui, self.space.root(), self.space_db.space.as_ref()) {
                 self.activate_space(Store::new(restored))?;
@@ -939,22 +944,25 @@ impl App {
         let mut changed = false;
         let mut project_choice = None;
         let palette = theme::Palette::from_ui(ui);
-        let section = || Frame::new().fill(palette.panel).corner_radius(12)
-            .stroke(egui::Stroke::new(1., palette.line)).inner_margin(16);
+        let section = || theme::card_frame(&palette).inner_margin(16);
         egui::ScrollArea::vertical().id_salt("general_settings").show(ui, |ui| -> Result<()> {
-            ui.set_max_width(ui.available_width().min(700.));
+            ui.set_max_width(ui.available_width().min(720.));
             section().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.strong("外观");
                     ui.add_space(12.);
-                    for (mode, label) in [(Appearance::System,"跟随系统"), (Appearance::Light,"浅色"), (Appearance::Dark,"深色")] {
-                        if ui.selectable_value(&mut self.prefs.appearance, mode, label).changed() {
-                            ui.ctx().set_theme(mode.preference());
-                            changed = true;
+                    theme::segmented_bar(ui, |ui| {
+                        for (mode, label) in [(Appearance::System,"跟随系统"), (Appearance::Light,"浅色"), (Appearance::Dark,"深色")] {
+                            if theme::segment(ui, self.prefs.appearance == mode, label).clicked() && self.prefs.appearance != mode {
+                                self.prefs.appearance = mode;
+                                ui.ctx().set_theme(mode.preference());
+                                changed = true;
+                            }
                         }
-                    }
+                    });
                 });
+                ui.add_space(4.);
                 ui.weak("动画跟随系统的「减少动态效果」设置。更改系统选项后重新打开研脉即可生效。");
             });
             ui.add_space(8.);
@@ -1036,91 +1044,157 @@ impl App {
             self.tree_home(ui);
             return;
         }
-        let mut related_action=None;
-        ui.horizontal_wrapped(|ui| {
-            if let Some(prev)=self.trail.last() {
-                let name = if prev.page == Page::VersionDetails && prev.focus.as_ref().and_then(Focus::version)
-                    .is_some_and(|id| self.project.as_ref().is_some_and(|(_,db)| crate::views::tree_names::is_model_root(db,id))) {
-                    "模型详情"
-                } else if prev.page == Page::Experiments && prev.focus.as_ref().and_then(Focus::version).is_some() {
-                    "实验画布"
-                } else { prev.page.name() };
-                if ui.small_button(format!("← 返回{name}")).clicked() {
-                    self.return_to_previous();
-                }
-            }
-            let title = match self.page {
-                Page::Backup => "设置",
-                Page::Statistics if self.statistics.path => "模型版本线",
-                Page::VersionDetails if self.current_is_model() => "模型详情",
-                Page::Experiments if matches!(self.focus,Some(Focus::Version{lineage:None,..})) => "实验画布",
-                page => page.name(),
-            };
-            ui.heading(theme::text(title, theme::HEADING));
-            if self.page == Page::Compare && self.project.is_some() {
-                ui.add_space(12.0);
-                for (tab, label) in [
-                    (CompareTab::ThreePane, "三栏对照"),
-                    (CompareTab::CoverageMatrix, "各路线的能力覆盖"),
-                    (CompareTab::Diagnostics, "查看能力达成情况"),
-                ] {
-                    if ui.selectable_label(self.compare_tab == tab, label).clicked() {
-                        self.compare_tab = tab;
+        let header_palette = theme::Palette::from_ui(ui);
+        let mut related_action = None;
+        let mut focus_aborted = false;
+        let mut related_destination = None;
+
+        theme::card_frame(&header_palette)
+            .inner_margin(egui::Margin::symmetric(16, 12))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(prev) = self.trail.last() {
+                        let name = if prev.page == Page::VersionDetails
+                            && prev
+                                .focus
+                                .as_ref()
+                                .and_then(Focus::version)
+                                .is_some_and(|id| {
+                                    self.project.as_ref().is_some_and(|(_, db)| {
+                                        crate::views::tree_names::is_model_root(db, id)
+                                    })
+                                })
+                        {
+                            "模型详情"
+                        } else if prev.page == Page::Experiments
+                            && prev.focus.as_ref().and_then(Focus::version).is_some()
+                        {
+                            "实验画布"
+                        } else {
+                            prev.page.name()
+                        };
+                        if theme::chip_button(ui, format!("← 返回{name}")).clicked() {
+                            self.return_to_previous();
+                        }
                     }
-                }
-            }
-            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some((_,db))=&self.project {
-                    if matches!(self.page,Page::Metro | Page::Domain | Page::Ideal | Page::Baselines | Page::MethodMaps)
-                        || (self.page == Page::Compare && self.compare_tab == CompareTab::ThreePane)
-                        || (self.focus.is_some() && tree_focus::local(self.page)) {
-                        ui.menu_button("关联记录 ▾", |ui| {
-                            related_action=self.records_menu(ui,db);
-                            if related_action.is_some(){ui.close();}
-                        }).response.on_hover_text("选中卡片只看该卡的关联，点画布空白处查看全部");
+                    let title = match self.page {
+                        Page::Backup => "设置",
+                        Page::Statistics if self.statistics.path => "模型版本线",
+                        Page::VersionDetails if self.current_is_model() => "模型详情",
+                        Page::Experiments
+                            if matches!(self.focus, Some(Focus::Version { lineage: None, .. })) =>
+                        {
+                            "实验画布"
+                        }
+                        page => page.name(),
+                    };
+                    ui.heading(theme::text(title, theme::HEADING).strong());
+                    if self.page == Page::Compare && self.project.is_some() {
+                        ui.add_space(10.0);
+                        theme::segmented_bar(ui, |ui| {
+                            for (tab, label) in [
+                                (CompareTab::ThreePane, "三栏对照"),
+                                (CompareTab::CoverageMatrix, "各路线的能力覆盖"),
+                                (CompareTab::Diagnostics, "查看能力达成情况"),
+                            ] {
+                                if theme::segment(ui, self.compare_tab == tab, label).clicked() {
+                                    self.compare_tab = tab;
+                                }
+                            }
+                        });
                     }
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some((_, db)) = &self.project {
+                            if matches!(
+                                self.page,
+                                Page::Metro
+                                    | Page::Domain
+                                    | Page::Ideal
+                                    | Page::Baselines
+                                    | Page::MethodMaps
+                            ) || (self.page == Page::Compare
+                                && self.compare_tab == CompareTab::ThreePane)
+                                || (self.focus.is_some() && tree_focus::local(self.page))
+                            {
+                                ui.menu_button("关联记录 ▾", |ui| {
+                                    related_action = self.records_menu(ui, db);
+                                    if related_action.is_some() {
+                                        ui.close();
+                                    }
+                                })
+                                .response
+                                .on_hover_text("选中卡片只看该卡的关联，点画布空白处查看全部");
+                            }
+                        }
+                        if matches!(self.page, Page::Board | Page::Today)
+                            && theme::primary_button(ui, "打开长文本推理示例").clicked()
+                        {
+                            self.dispatch(Action::Demo);
+                        }
+                        if self.page == Page::Today {
+                            if let Some(project) =
+                                self.project.as_ref().and_then(|p| p.1.project.as_ref())
+                            {
+                                ui.weak(&project.name);
+                            }
+                        }
+                    });
+                });
+                if related_action.is_some() {
+                    return;
                 }
-                if matches!(self.page, Page::Board | Page::Today)
-                    && ui.button("打开长文本推理示例").clicked()
-                {
-                    self.dispatch(Action::Demo);
+                if !self.show_focus(ui) {
+                    focus_aborted = true;
+                    return;
                 }
-                if self.page == Page::Today {
-                    if let Some(project) = self.project.as_ref().and_then(|p| p.1.project.as_ref())
-                    {
-                        ui.weak(&project.name);
+                let focused = self.focus.is_some() && tree_focus::local(self.page);
+                if !focused && !(self.page == Page::Statistics && self.statistics.path) {
+                    ui.add_space(2.0);
+                    ui.weak(self.page.help());
+                }
+                if !focused && self.page != Page::Metro {
+                    if let Some(dest) = navigation::related_work(ui, self.page) {
+                        related_destination = Some(dest);
                     }
                 }
             });
-        });
-        if let Some(go)=related_action {
+
+        if let Some(go) = related_action {
             match go {
-                Go::Clear=>self.clear_focus(),
-                Go::Page(p)=>self.dispatch(Action::Page(p)),
-                Go::Jump(j)=>self.apply_jump(j),
+                Go::Clear => self.clear_focus(),
+                Go::Page(p) => self.dispatch(Action::Page(p)),
+                Go::Jump(j) => self.apply_jump(j),
             }
             ui.ctx().request_repaint();
             return;
         }
-        if !self.show_focus(ui) {return;}
-        let focused = self.focus.is_some() && tree_focus::local(self.page);
-        if !focused && !(self.page == Page::Statistics && self.statistics.path) { ui.weak(self.page.help()); }
-        if let Some(destination) = (!focused && self.page != Page::Metro).then(||navigation::related_work(ui, self.page)).flatten() {
-            if self.page==Page::Experiments && destination==Page::RunsCompare && self.research.exp_tab==0 {
-                if let Some(id)=self.research.selected_experiment.clone(){
+        if focus_aborted {
+            return;
+        }
+        if let Some(destination) = related_destination {
+            if self.page == Page::Experiments
+                && destination == Page::RunsCompare
+                && self.research.exp_tab == 0
+            {
+                if let Some(id) = self.research.selected_experiment.clone() {
                     self.apply_jump(JumpTarget::ExperimentResults(id));
-                }else{self.dispatch(Action::Page(destination));}
-            } else if self.page==Page::RunsCompare && destination==Page::Experiments {
-                if let Some(id)=self.runs_compare.active_experiment().map(str::to_owned){
+                } else {
+                    self.dispatch(Action::Page(destination));
+                }
+            } else if self.page == Page::RunsCompare && destination == Page::Experiments {
+                if let Some(id) = self.runs_compare.active_experiment().map(str::to_owned) {
                     self.apply_jump(JumpTarget::Experiment(id));
-                }else{self.dispatch(Action::Page(destination));}
-            } else {self.dispatch(Action::Page(destination));}
+                } else {
+                    self.dispatch(Action::Page(destination));
+                }
+            } else {
+                self.dispatch(Action::Page(destination));
+            }
             ui.ctx().request_repaint();
             return;
         }
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(4.0);
+        ui.add_space(10.0);
         if !self.cli_open { self.clipboard.show_feedback(ui); }
         let mut jump: Option<JumpTarget> = None;
         let result = match self.page {
@@ -1459,11 +1533,31 @@ fn history_actions(
 }
 
 fn nav(ui: &mut Ui, label: &str, on: bool) -> bool {
-    ui.add(
-        Button::selectable(on, label)
-            .truncate()
-            .min_size(vec2(ui.available_width(), 28.0)),
-    )
+    let p = theme::Palette::from_ui(ui);
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        if on {
+            w.inactive.weak_bg_fill = p.flow_bg;
+            w.inactive.bg_fill = p.flow_bg;
+            w.inactive.bg_stroke = egui::Stroke::new(1.0, p.flow.gamma_multiply(0.45));
+        } else {
+            w.inactive.weak_bg_fill = p.control;
+            w.inactive.bg_fill = p.control;
+            w.inactive.bg_stroke = egui::Stroke::new(1.0, p.line);
+        }
+        let text = if on {
+            egui::RichText::new(label).color(p.flow).strong()
+        } else {
+            egui::RichText::new(label).color(p.ink)
+        };
+        ui.add(
+            Button::new(text)
+                .corner_radius(7)
+                .truncate()
+                .min_size(vec2(ui.available_width(), 29.0)),
+        )
+    })
+    .inner
     .clicked()
 }
 impl eframe::App for App {
@@ -1600,7 +1694,7 @@ impl eframe::App for App {
                 });
         }
         egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(14))
+            .frame(Frame::NONE.fill(theme::Palette::from_ui(ui).bg).inner_margin(14))
             .show(ui, |ui| self.content(ui));
         if let Some((store, db)) = &self.project {
             let root = self.prefs.source_root(store.root());

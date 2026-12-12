@@ -161,16 +161,17 @@ impl App {
 
     fn quick_navigation(&mut self, ui: &mut Ui) {
         let mut page = None;
-        let mut methods=false;
-        for (target, label) in [(Page::Overview, "总览"), (Page::Statistics, "统计")] {
-            if ui
-                .selectable_label(self.page == target, label)
-                .on_hover_text(target.name())
-                .clicked()
-            {
-                page = Some(target);
+        let mut methods = false;
+        theme::segmented_bar(ui, |ui| {
+            for (target, label) in [(Page::Overview, "总览"), (Page::Statistics, "统计")] {
+                if theme::compact_segment(ui, self.page == target, label)
+                    .on_hover_text(target.name())
+                    .clicked()
+                {
+                    page = Some(target);
+                }
             }
-        }
+        });
         ui.menu_button("研究推理 ▾", |ui| {
             for target in [Page::Metro, Page::Compare, Page::Domain, Page::Ideal] {
                 if ui.selectable_label(self.page == target, target.name()).clicked() {
@@ -222,37 +223,56 @@ impl App {
     pub(super) fn tree_home(&mut self, ui: &mut Ui) {
         let mut action = None;
         let mut organize = false;
-        ui.horizontal(|ui| {
-            #[cfg(target_os = "macos")]
-            ui.add_space(66.); // Leave room for the window controls.
-            let (r, _) = ui.allocate_exact_size(vec2(30., 30.), egui::Sense::hover());
-            theme::logo(ui.painter(), r.center(), 28.);
-            ui.menu_button("项目 ▾", |ui| {
-                action = self.project_entries(ui);
-                if let Some((_, db)) = &self.project {
-                    ui.separator();
-                    let orphan_count = db.method_maps.values()
-                        .filter(|m| !crate::views::tree_names::has_parent(db, m)).count();
-                    if orphan_count > 0 && ui.button(format!("整理归属（{orphan_count} 张图）")).clicked() {
-                        organize = true;
-                        ui.close();
+        let p = theme::Palette::from_ui(ui);
+        theme::toolbar_card(&p)
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    #[cfg(target_os = "macos")]
+                    ui.add_space(60.); // Leave room for the window controls.
+                    let (r, _) = ui.allocate_exact_size(vec2(30., 30.), egui::Sense::hover());
+                    theme::logo(ui.painter(), r.center(), 28.);
+                    ui.menu_button("项目 ▾", |ui| {
+                        action = self.project_entries(ui);
+                        if let Some((_, db)) = &self.project {
+                            ui.separator();
+                            let orphan_count = db
+                                .method_maps
+                                .values()
+                                .filter(|m| !crate::views::tree_names::has_parent(db, m))
+                                .count();
+                            if orphan_count > 0
+                                && ui
+                                    .button(format!("整理归属（{orphan_count} 张图）"))
+                                    .clicked()
+                            {
+                                organize = true;
+                                ui.close();
+                            }
+                        }
+                    });
+                    if !self.trail.is_empty() && theme::chip_button(ui, "← 返回").clicked() {
+                        self.return_to_previous();
                     }
-                }
+                    self.quick_navigation(ui);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("设置").clicked() {
+                            action = Some(Action::Page(Page::Settings));
+                        }
+                        if ui.button("搜索  ⌘K").clicked() {
+                            self.open_palette();
+                        }
+                        let (_, drag) = ui.allocate_exact_size(
+                            vec2(ui.available_width().max(0.), 30.),
+                            egui::Sense::drag(),
+                        );
+                        if drag.drag_started() {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        }
+                    });
+                });
             });
-            ui.separator();
-            if !self.trail.is_empty() && ui.button("← 返回").clicked(){
-                self.return_to_previous();
-            }
-            self.quick_navigation(ui);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("设置").clicked() { action = Some(Action::Page(Page::Settings)); }
-                if ui.button("搜索  ⌘K").clicked() { self.open_palette(); }
-                let (_, drag) = ui.allocate_exact_size(vec2(ui.available_width().max(0.), 30.), egui::Sense::drag());
-                if drag.drag_started() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                }
-            });
-        });
         if organize {
             if let Some((_, db)) = &self.project { self.method_maps.organize(db); }
             action = Some(Action::Page(Page::MethodMaps));
@@ -262,9 +282,7 @@ impl App {
             ui.ctx().request_repaint();
             return;
         }
-        ui.add_space(5.);
-        ui.separator();
-        ui.add_space(8.);
+        ui.add_space(10.);
         if let Some((store, db)) = &self.project {
             if let Some(target) = self.tree.home(ui, db,Some(self.prefs.source_root(store.root()))) {
                 self.jump_from_tree(target);
@@ -319,11 +337,8 @@ impl App {
         let model = self.current_is_model();
         let extra = if self.focus.is_some() && !tree_focus::local(self.page) { 185. } else { 157. };
         let h = (ui.available_height() - extra).max(135.);
-        Frame::new()
-            .fill(p.panel)
-            .corner_radius(10)
-            .inner_margin(7)
-            .stroke(Stroke::new(1., p.line))
+        theme::sub_card_frame(&p)
+            .inner_margin(8)
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
@@ -337,7 +352,7 @@ impl App {
                     {
                         self.tree_collapsed = !self.tree_collapsed;
                     }
-                    if self.focus.is_some() && ui.small_button("查看全部").clicked() {
+                    if self.focus.is_some() && theme::chip_button(ui, "查看全部").clicked() {
                         pending = Some(Go::Clear);
                     }
                 });
@@ -367,26 +382,40 @@ impl App {
                 }
                 // Keep these four destinations outside the scrolling tree.
                 ui.add_space(5.);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.;
-                    ui.spacing_mut().button_padding = vec2(4., 5.);
-                    let drawing = if self.page == Page::Baselines || self.focus.as_ref().and_then(Focus::version)
-                        .is_some_and(|id| matches!(crate::views::project_tree::architecture(db, id),
-                            Some(JumpTarget::BaselineComponent { .. }))) {
-                        Page::Baselines
-                    } else { Page::MethodMaps };
-                    for (page, label) in [
-                        (Page::VersionDetails, if model { "模型" } else { "版本" }),
-                        (drawing, drawing.name()),
-                        (Page::Experiments, "实验"),
-                        (Page::RunsCompare, "结果"),
-                    ] {
-                        let active = self.page == page;
-                        if ui.selectable_label(active, egui::RichText::new(label).size(14.)).clicked() {
-                            pending = Some(Go::Page(page));
-                        }
-                    }
-                });
+                Frame::new()
+                    .fill(p.track)
+                    .stroke(Stroke::new(1., p.line))
+                    .corner_radius(8)
+                    .inner_margin(egui::Margin::symmetric(3, 2))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.;
+                            let drawing = if self.page == Page::Baselines
+                                || self.focus.as_ref().and_then(Focus::version).is_some_and(|id| {
+                                    matches!(
+                                        crate::views::project_tree::architecture(db, id),
+                                        Some(JumpTarget::BaselineComponent { .. })
+                                    )
+                                })
+                            {
+                                Page::Baselines
+                            } else {
+                                Page::MethodMaps
+                            };
+                            for (page, label) in [
+                                (Page::VersionDetails, if model { "模型" } else { "版本" }),
+                                (drawing, drawing.name()),
+                                (Page::Experiments, "实验"),
+                                (Page::RunsCompare, "结果"),
+                            ] {
+                                let active = self.page == page;
+                                if theme::compact_segment(ui, active, label).clicked() {
+                                    pending = Some(Go::Page(page));
+                                }
+                            }
+                        });
+                    });
             });
         if let Some(go) = pending {
             match go {
@@ -480,7 +509,16 @@ impl App {
             ) {
                 self.dispatch(Action::Page(Page::Settings));
             }
-            if ui.button("搜索页面或记录　⌘K").clicked() {
+            ui.add_space(4.);
+            if ui
+                .add(
+                    Button::new("搜索页面或记录　⌘K")
+                        .corner_radius(7)
+                        .truncate()
+                        .min_size(vec2(ui.available_width(), 29.0)),
+                )
+                .clicked()
+            {
                 self.open_palette();
             }
         });
@@ -556,9 +594,13 @@ impl App {
                 if focus.version().is_some() || links.version_ids().len() <= 1 {
                     ui.strong(version_title(db, id));
                 }
-                for page in [Page::MethodMaps, Page::Baselines] {
-                    if ui.selectable_label(self.page == page, page.name()).clicked() { next = Some(page); }
-                }
+                theme::segmented_bar(ui, |ui| {
+                    for page in [Page::MethodMaps, Page::Baselines] {
+                        if theme::segment(ui, self.page == page, page.name()).clicked() {
+                            next = Some(page);
+                        }
+                    }
+                });
                 if focus.version().is_some() && ui.button("实验").on_hover_text("切换到当前版本参与的实验").clicked() {
                     next=Some(Page::Experiments);
                 }

@@ -119,9 +119,12 @@ impl ProjectTree {
         }).collect::<Vec<_>>();
         if self.recent {items.sort_by_key(|(_,e,_)|std::cmp::Reverse(e.updated_at));}
         let searching=!self.query.trim().is_empty();
+        theme::card_frame(&p)
+            .inner_margin(egui::Margin::symmetric(12, 10))
+            .show(ui, |ui| {
         ui.spacing_mut().item_spacing.y=0.;
-        let (h,_)=ui.allocate_exact_size(vec2(ui.available_width(),36.),Sense::hover());
-        ui.painter().rect_filled(h,6,p.bg);
+        let (h,_)=ui.allocate_exact_size(vec2(ui.available_width(),38.),Sense::hover());
+        ui.painter().rect_filled(h,8,p.bg);
         let [question,count,action]=columns(h.width());
         cell(ui,span(h,32.,question-3.),&format!("实验名称   {}",items.len()),13.,p.muted);
         if h.width()>=710. {
@@ -143,7 +146,7 @@ impl ProjectTree {
                         if ui.button("显示全部实验").clicked(){self.query.clear();self.filter=Filter::All;}
                     } else {
                         ui.label("先记下想验证的问题，稍后再关联模型和运行。");
-                        if ui.button("创建第一个实验").clicked(){*jump=Some(Jump::EditTree(Edit::Experiment(None)));}
+                        if theme::primary_button(ui, "创建第一个实验").clicked(){*jump=Some(Jump::EditTree(Edit::Experiment(None)));}
                     }
                 });
             }
@@ -151,7 +154,7 @@ impl ProjectTree {
                 ui.push_id(&e.id,|ui|{
                     let key=format!("Experiments/{}",item.key);
                     let mut open=self.branch_open(&key,item,false);
-                    let (r,_)=ui.allocate_exact_size(vec2(ui.available_width(),47.),Sense::hover());
+                    let (r,_)=ui.allocate_exact_size(vec2(ui.available_width(),48.),Sense::hover());
                     if self.reveal.as_ref()==Some(&e.id){
                         ui.scroll_to_rect(r,Some(Align::Min));
                         self.reveal=None;
@@ -170,7 +173,7 @@ impl ProjectTree {
                     }else{e.purpose.trim()};
                     if ui.is_rect_visible(r) {
                         if open || button.hovered() {
-                            ui.painter().rect_filled(r,5,if open {p.flow_bg}else{p.bg});
+                            ui.painter().rect_filled(r,7,if open {p.flow_bg}else{p.bg});
                         }
                         if !item.children.is_empty() {
                             ui.painter().text(pos2(r.left()+16.,r.center().y),Align2::CENTER_CENTER,if open {"▾"}else{"▸"},FontId::proportional(16.),p.muted);
@@ -181,7 +184,7 @@ impl ProjectTree {
                         }
                         cell(ui,span(r,count,a-4.),&item.children.len().to_string(),14.,p.muted);
                         if db.experiments.len()>1 && slot(ui,span(r,a,a+62.),"compare")
-                        .add(egui::Button::new(theme::text("对比",14.).color(p.flow)).frame(false).min_size(vec2(54.,30.)))
+                        .add(egui::Button::new(theme::text("对比",13.).color(p.flow).strong()).corner_radius(6).min_size(vec2(52.,26.)))
                         .on_hover_text("放入比较画布，再选择另一项实验").clicked(){
                             dest=Some(Jump::CompareExperiments(vec![e.id.clone()]));
                         }
@@ -201,8 +204,9 @@ impl ProjectTree {
             for orphan in tree.iter().filter(|row|row.experiment.is_none()) {
                 self.render(ui,orphan,"Experiments",0,None,jump,searching);
             }
-            ui.add_space(8.);
+            ui.add_space(6.);
         });
+            });
     }
 }
 #[cfg(test)]

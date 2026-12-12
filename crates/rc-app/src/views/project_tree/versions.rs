@@ -11,7 +11,8 @@ impl ProjectTree {
         let role=tools.role.as_deref();
         let expandable=!item.children.is_empty();
         let mut open=self.branch_open(key,item,searching);
-        let h=if role.is_some(){34.}else if model{41.}else{35.};
+        let h=if role.is_some(){36.}else if model{44.}else{38.};
+        ui.add_space(if model && role.is_none() { 6. } else { 3. });
         let (mut r,_)=ui.allocate_exact_size(vec2(ui.available_width(),h),Sense::hover());
         if role.is_none(){r.min.x+=(24.*(depth+1) as f32).min(r.width()*0.22);}
         let w=r.width();
@@ -25,7 +26,19 @@ impl ProjectTree {
             let name_end=if role.is_some(){(links-150.).max(start+110.)}else if w>700.{(ui.max_rect().width()*0.38).min(420.)-(r.left()-ui.max_rect().left())}else{links};
             let title=ui.interact(span(r,26.,name_end),ui.scope_id().with("name"),Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
-            if title.hovered()||model&&role.is_none(){ui.painter().rect_filled(r,6,if title.hovered(){p.flow_bg}else{p.bg});}
+            let card_fill = if title.hovered() { p.flow_bg } else { p.panel };
+            let card_stroke = if title.hovered() {
+                Stroke::new(1.2, p.flow)
+            } else if model && role.is_none() {
+                Stroke::new(1.0, p.border_strong)
+            } else {
+                Stroke::new(1.0, p.line)
+            };
+            ui.painter().rect(r, 9, card_fill, card_stroke, egui::StrokeKind::Inside);
+            if model && role.is_none() {
+                let bar = Rect::from_min_size(r.min + vec2(3., 7.), vec2(3.5, r.height() - 14.));
+                ui.painter().rect_filled(bar, 2, p.flow);
+            }
             if expandable {
                 let arrow=span(r,0.,26.);
                 toggle=ui.interact(arrow,ui.scope_id().with("fold"),Sense::click()).on_hover_cursor(CursorIcon::PointingHand)

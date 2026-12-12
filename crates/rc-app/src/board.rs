@@ -1,4 +1,5 @@
 use crate::theme::{self, Palette};
+use crate::views::badge;
 use egui::{pos2, vec2, Align2, FontId, Rect, Sense, Stroke, Ui, Vec2};
 use crate::history::{Change, Command, Submit};
 use rc_core::{
@@ -139,26 +140,37 @@ impl BoardState {
                     .map(|q| QuestionEditor::new(db, q.clone())),
             };
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.weak(format!(
-                "{} 个项目  ·  {} 个跨项目问题",
-                space.projects.len(),
-                db.questions.len()
-            ));
-            ui.separator();
-            if ui.button("＋ 跨项目问题").clicked() {
-                self.editor = Some(QuestionEditor::blank(db));
-            }
-            if ui
-                .small_button("刷新")
-                .on_hover_text("重新读取空间内的项目")
-                .clicked()
-            {
-                self.refresh(store, space);
-            }
-            if ui.small_button("回到原点").clicked() {
-                self.pan = Vec2::ZERO;
-            }
+        let bar_p = Palette::from_ui(ui);
+        theme::toolbar_card(&bar_p).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                badge(
+                    ui,
+                    &format!("{} 个项目", space.projects.len()),
+                    bar_p.flow,
+                    bar_p.flow_bg,
+                );
+                badge(
+                    ui,
+                    &format!("{} 个跨项目问题", db.questions.len()),
+                    bar_p.muted,
+                    bar_p.bg,
+                );
+                ui.separator();
+                if theme::primary_button(ui, "＋ 跨项目问题").clicked() {
+                    self.editor = Some(QuestionEditor::blank(db));
+                }
+                if ui
+                    .button("刷新")
+                    .on_hover_text("重新读取空间内的项目")
+                    .clicked()
+                {
+                    self.refresh(store, space);
+                }
+                if ui.button("回到原点").clicked() {
+                    self.pan = Vec2::ZERO;
+                }
+            });
         });
         ui.add_space(8.0);
         let mut nodes = Vec::new();
@@ -206,7 +218,13 @@ impl BoardState {
         let origin = surface.min + self.pan;
         let paint = ui.painter_at(surface);
         let colors = Palette::from_ui(ui);
-        paint.rect_filled(surface, theme::CARD_RADIUS, colors.bg);
+        paint.rect_filled(surface, theme::CARD_RADIUS, colors.panel);
+        paint.rect_stroke(
+            surface,
+            theme::CARD_RADIUS,
+            Stroke::new(1.0, colors.line),
+            egui::StrokeKind::Inside,
+        );
         let dot = colors.dot;
         let mut y = surface.top() + self.pan.y.rem_euclid(20.0);
         while y < surface.bottom() {
