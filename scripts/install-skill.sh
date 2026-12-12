@@ -10,7 +10,7 @@ if [ -L "$dst" ]; then
 fi
 mkdir -p "$dst/agents" "$dst/references" "$dst/scripts"
 for file in SKILL.md agents/openai.yaml references/build.md references/records.md \
-            references/analysis.md references/replay.md scripts/paired_labels.py; do
+            references/analysis.md references/cards.md references/replay.md scripts/paired_labels.py; do
     install -m 644 "$src/$file" "$dst/$file"
 done
 printf '%s\n' "$dst"

@@ -85,7 +85,11 @@ impl Focus {
             | Jump::DomainCard(id) => Some(Self::Research(id.clone())),
             Jump::ErrorImage(id) => {
                 let sample = db.anomalies.get(id)?;
-                Self::from_jump(db, &Jump::RunContext(sample.run_id.clone()), origin)
+                if let Some(i) = &sample.issue {
+                    Some(Self::Experiment(i.experiment_id.clone()))
+                } else {
+                    Self::from_jump(db, &Jump::RunContext(sample.run_id.clone()), origin)
+                }
             }
             Jump::RunContext(id) | Jump::RunEval { run_id: id, .. } => Some(Self::Run {
                 id: id.clone(),
@@ -316,6 +320,12 @@ impl Relations {
                         self.runs.insert(r.id.clone());
                         add(&mut self.versions, &r.version_id, "比较证据");
                     }
+                }
+            } else if let Some(a) = db.anomalies.get(id).filter(|a|a.issue.is_some()) {
+                if let Some(v) = a.issue_version(db) { add(&mut self.versions,v,"错误来源"); }
+                if !a.run_id.is_empty() { self.runs.insert(a.run_id.clone()); }
+                if infer_owners {
+                    for e in a.owners(db) { add(&mut self.experiments, e, "错误归属"); }
                 }
             } else if let Some(r) = rc_core::derive::evidence_to_run(db, id)
                 .or_else(|| db.anomalies.get(id).and_then(|a| db.runs.get(&a.run_id)))
@@ -1156,6 +1166,9 @@ fn research_item(db: &Db, id: &Id) -> Option<(&'static str, String, Jump)> {
 pub(crate) fn destination(db: &Db, id: &str) -> Option<Jump> {
     if db.anomalies.get(id).is_some_and(|a| super::error_image_io::attachment_paths(&a.sample_ref).is_some()) {
         return Some(Jump::ErrorImage(id.into()));
+    }
+    if let Some(issue) = db.anomalies.get(id).and_then(|a| a.issue.as_ref()) {
+        return Some(Jump::ExperimentErrors(issue.experiment_id.clone()));
     }
     if db.versions.contains_key(id) {
         return Some(Jump::VersionDetails(id.into()));

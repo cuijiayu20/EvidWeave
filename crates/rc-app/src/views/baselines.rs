@@ -6,7 +6,9 @@
 
 use super::graph_canvas::{paint_interactive_card, paint_node_text, GraphCamera};
 use super::source_code;
-use super::tree_names::{baseline_title, component_name, is_model_root, map_title, next_version, version_label_for_save, version_short, version_title};
+#[cfg(test)]
+use super::tree_names::next_version;
+use super::tree_names::{baseline_title, component_name, is_model_root, map_title, version_label_for_save, version_short, version_title};
 use super::{badge, id_pill, warn_box, JumpTarget};
 use crate::history::{Change, Command, Submit};
 use crate::theme::{self, Palette};
@@ -389,6 +391,7 @@ pub struct BaselinesState {
     // 派生版本
     improving: bool,
     new_ver_label: String,
+    new_ver_tuning: bool,
     new_ver_note: String,
     new_ver_param_key: String,
     new_ver_param_val: String,
@@ -431,6 +434,7 @@ impl Default for BaselinesState {
             new_bl_paper_only: false,
             improving: false,
             new_ver_label: String::new(),
+            new_ver_tuning: false,
             new_ver_note: String::new(),
             new_ver_param_key: String::new(),
             new_ver_param_val: String::new(),
@@ -650,7 +654,7 @@ fn source_version(
     let version = ModelVersion {
         id: new_id(Kind::Version),
         parent_id: Some(parent.id.clone()),
-        label: Some(format!("{} · 更新源码位置", next_version(db, &snap.baseline_id))),
+        label: Some(format!("{} · 更新源码位置", super::tree_names::next_change(db, &snap.baseline_id, &parent.id, true))),
         changes_summary: vec![note.clone()],
         note,
         created_at: snap.created_at,
@@ -1107,9 +1111,10 @@ impl BaselinesState {
                                     }
                                     if self.improving {
                                         ui.small(format!("基于「{}」改进", entry_name(db, &cur_v.id)));
+                                        super::tree_names::change_picker(ui, db, &bl_id, &cur_v.id, &mut self.new_ver_tuning);
                                         ui.add(
                                             egui::TextEdit::singleline(&mut self.new_ver_label)
-                                                .hint_text(format!("自动编号 {}，可补充名称", next_version(db, &bl_id))),
+                                                .hint_text("改了什么，例如解冻最后两层"),
                                         );
                                         ui.add(
                                             egui::TextEdit::singleline(&mut self.new_ver_note)
@@ -1158,7 +1163,7 @@ impl BaselinesState {
                                         if let Err(msg) = new_code.as_ref() { warn_box(ui, msg); }
                                         let input = self.new_ver_label.trim();
                                         let label = if input.is_empty() || meaningful_name(input) {
-                                            version_label_for_save(db, &bl_id, None, input)
+                                            super::tree_names::change_label(db, &bl_id, &cur_v.id, self.new_ver_tuning, input)
                                         } else {
                                             Err("版本号自动生成，也可以写明这次改了什么。")
                                         };
@@ -1171,11 +1176,14 @@ impl BaselinesState {
                                             let now = now_ms();
                                             let mut params = cur_v.params.clone();
                                             let mut summary_items = Vec::new();
+                                            if !input.is_empty() { summary_items.push(input.to_owned()); }
                                             if !self.new_ver_note.trim().is_empty() {
                                                 summary_items
                                                     .push(self.new_ver_note.trim().to_owned());
                                             }
                                             if !self.new_ver_param_key.trim().is_empty() {
+                                                if params.is_null() { params = serde_json::json!({}); }
+                                                if !params.is_object() { return Err("请先核对原版的参数格式。".into()); }
                                                 if let Some(obj) = params.as_object_mut() {
                                                     let val = self
                                                         .new_ver_param_val
@@ -1309,6 +1317,7 @@ impl BaselinesState {
                                             self.selected_lineage = None;
                                             self.compare = CompareBase::Parent;
                                             self.new_ver_label.clear();
+                                            self.new_ver_tuning = false;
                                             self.new_ver_note.clear();
                                             self.new_ver_param_key.clear();
                                             self.new_ver_param_val.clear();

@@ -8,13 +8,14 @@
 并排比较实验，从结果追到模型版本、源码和当时的判断。</p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img alt="版本 0.4.17" src="https://img.shields.io/badge/version-0.4.17-4055CE"></a>
+  <a href="CHANGELOG.md"><img alt="版本 0.4.18" src="https://img.shields.io/badge/version-0.4.18-4055CE"></a>
   <a href="#安装"><img alt="macOS 源码安装" src="https://img.shields.io/badge/macOS-build_from_source-333D50?logo=apple"></a>
   <a href="LICENSE"><img alt="MIT 许可证" src="https://img.shields.io/badge/license-MIT-137864"></a>
 </p>
 
 <p align="center">
   <a href="#安装"><strong>安装</strong></a> ·
+  <a href="#研脉技能">AI 技能</a> ·
   <a href="#试用示例">试用示例</a> ·
   <a href="docs/guide.md">使用手册</a> ·
   <a href="CHANGELOG.md">更新记录</a> ·
@@ -28,14 +29,51 @@
 
 <p align="center"><sub>内置合成示例 · 在同一组 200 个样本上比较两次实验，点击任意一侧可查看原始评测。</sub></p>
 
+## 设计理念
+
+**一切皆是卡片。你决定想看什么，AI 负责把材料整理成你需要的卡片。**
+
+一张卡可以是一个问题、一个版本、一次实验，也可以是你反复想查的一类证据。卡面先回答最重要的问题，展开再看具体条件、原图、代码和出处。同一份证据能出现在不同画布上，始终指向原始记录。
+
+例如，下面这句话就能说明你需要怎样的卡片。
+
+> 我关心雨天远处行人有没有漏检。把两版的结果并排放，先看新漏检和已纠正的样本，再看总体召回率。没有距离标注的单独列出来。
+
+你可以自己指定标题、字段、分类和顺序，也可以让 AI 沿用项目中常用的组织方式。AI 先查找已有卡片，再补充有出处的联系。上例需要逐样本配对，只有总体分数时，AI 应标明缺少哪些证据。研究者提出假设、判断因果、决定下一步，研脉保留当时的依据、反例和后续修订。
+
+## 研脉技能
+
+[获取配套技能](skills/evidweave-cli/SKILL.md) · [查看卡片组织规则](skills/evidweave-cli/references/cards.md)
+
+先按下文安装应用。技能通过随应用提供的 `rc-cli` 查询和写入本地项目。当前支持自定义知识卡字段、关联已有记录和按实验汇总异常。自由画布的位置仍由你在桌面端调整，图片和标注也由桌面端导入。
+
+在仓库根目录按所用工具选择安装命令。目标已存在时先检查本地定制，避免覆盖。
+
+```sh
+# Codex
+sh scripts/install-skill.sh
+
+# Claude Code
+mkdir -p ~/.claude/skills
+cp -R skills/evidweave-cli ~/.claude/skills/
+
+# Google Antigravity
+mkdir -p ~/.gemini/config/skills
+cp -R skills/evidweave-cli ~/.gemini/config/skills/
+```
+
+新建会话后，可以从「用研脉整理这份日志，先给我看卡片草稿」开始。也可查阅 [Claude Code 技能说明](https://code.claude.com/docs/en/skills) 和 [Antigravity 技能说明](https://antigravity.google/docs/skills/)。
+
 ## 用研脉做研究
 
 | 你想知道 | 从哪里开始 |
 | --- | --- |
 | 这次改动带来了多少提升？ | 在实验树点「对比」，选择另一项实验。两张卡分别显示结果、版本和评测条件，支持交换 A 和 B。 |
+| 训练中出现 NaN，去哪里找？ | 打开实验结果，点「实验错误」，按 Loss 筛选或搜步数。同一张卡还能看图像、文本、数据和数值。 |
+| 微调要单开实验吗？ | 同一研究问题下可比较多个版本。框架变化用 v2，同一框架下的微调用 v1.1、v1.2。仅换种子可沿用原版本。 |
 | 哪个版本引入了这个模块？ | 从版本树沿分支回看改动，或在方法框架中跨版本查找模块，进入实现架构核对源码。 |
 | 哪些证据支持或削弱了假设？ | 把问题、假设、预测和观察拖到推理画布。选中卡片查看直接关联，点空白处查看整张画布的关联。 |
-| 写论文时能找到原始依据吗？ | 从指标回到评测和运行，导出实验清单、评测明细、论文表格与证据附录。 |
+| 写论文时能找到原始依据吗？ | 从指标回到评测和运行，导出实验清单、评测明细、错误明细、论文表格与证据附录。 |
 
 <table>
 <tr>
@@ -95,7 +133,7 @@ codesign --verify --deep --strict "$app"
 open -R "$app"
 ```
 
-签名校验成功时通常没有输出。确认下一行显示 `rc-cli 0.4.17` 后，在访达中按住 ⌘，把选中的应用拖到「应用程序」，再双击打开。应用显示名称为「研脉」。已有旧版请先看[升级说明](#升级与备份)。
+签名校验成功时通常没有输出。确认下一行显示 `rc-cli 0.4.18` 后，在访达中按住 ⌘，把选中的应用拖到「应用程序」，再双击打开。应用显示名称为「研脉」。已有旧版请先看[升级说明](#升级与备份)。
 
 首次使用可从「项目 → 管理空间」创建空间，再点「项目 → 新建项目」。想先看一套完整记录，可以直接运行下面的示例。
 

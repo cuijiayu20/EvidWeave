@@ -399,3 +399,37 @@ fn history45_reopening_keeps_recorded_run_versions_immutable_except_display_meta
     assert_eq!(get(project, id)["entity"], edited);
     assert_eq!(get(project, "run_a1")["entity"], run);
 }
+
+#[test]
+fn typed_experiment_errors_and_minor_versions_round_trip() {
+    let temp = std::env::temp_dir().join(rc_core::new_id(rc_core::Kind::Project));
+    std::fs::create_dir(&temp).unwrap();
+    let space = Demo(temp);
+    ok(&space.0, "demo", &[]);
+    let project = space.0.join("projects/long-context-demo");
+    let p = project.as_path();
+    let id = put(p, "anomaly", json!({
+        "description":"分类损失异常",
+        "issue":{"experiment_id":"exp_verify","kind":"loss","step":"epoch 8","actual":"NaN"}
+    }));
+    let saved = get(p, &id);
+    assert_eq!(saved["experiment_ids"], json!(["exp_verify"]));
+    assert_eq!(saved["entity"]["issue"]["actual"], "NaN");
+    assert_eq!(get(p, "exp_verify")["error_card"]["count"], 2);
+    assert_eq!(get(p, "exp_distinguish")["error_card"]["count"], 1);
+    for (kind, value, run) in [("text","日志","run_a1"),("number","-","")] {
+        let wrong = json!({"run_id":run,"description":"异常",
+            "issue":{"experiment_id":"exp_verify","kind":kind,"actual":value}});
+        assert!(!invoke(p, "put", &["anomaly",&wrong.to_string()]).status.success());
+    }
+    assert_eq!(get(p, "exp_verify")["error_card"]["count"], 2);
+    for (kind, prefix) in [("tuning","v1.1"),("framework","v4"),("tuning","v1.2")] {
+        let out:Value=serde_json::from_slice(&ok(p, "derive-version",
+            &["mv_a1","试验改动","--change-type",kind,"--param","lr=0.0001"])).unwrap();
+        let result = get(p, out["version_id"].as_str().unwrap());
+        assert_eq!(result["entity"]["parent_id"],"mv_a1");
+        assert_eq!(result["entity"]["label"],format!("{prefix} · 试验改动"));
+        assert_eq!(result["entity"]["params"]["lr"],0.0001);
+    }
+    ok(p,"validate",&[]);
+}

@@ -259,6 +259,7 @@ pub fn pattern_trend(db: &Db, pattern_id: &str) -> Vec<TrendPoint> {
         let Some(r) = db.runs.get(&a.run_id) else {
             continue;
         };
+        if !a.is_sample() { continue; }
         let slot = by_version.entry(&r.version_id).or_default();
         slot.0 += 1;
         slot.1.insert(&a.sample_key);
@@ -1071,7 +1072,7 @@ pub fn capability_diagnostics(
             if let Some(a) = db.anomalies.get(aid) {
                 an_ids.insert(a.id.clone());
                 for tr in db.traces.values() {
-                    if tr.run_id == a.run_id && tr.sample_key == a.sample_key {
+                    if a.is_sample() && tr.run_id == a.run_id && tr.sample_key == a.sample_key {
                         tr_ids.insert(tr.id.clone());
                     }
                 }
@@ -1982,6 +1983,7 @@ mod tests {
             ("an_3", "run_2", "ds/2"),
         ] {
             db.put(Anomaly {
+                issue: None,
                 id: id.into(),
                 run_id: r.into(),
                 sample_key: key.into(),

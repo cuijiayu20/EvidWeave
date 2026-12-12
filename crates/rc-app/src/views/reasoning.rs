@@ -384,6 +384,8 @@ impl Canvas {
                                 "查看实验结果 →"
                             } else if graph.frameworks.contains_key(&self.selected) {
                                 "打开框架图 →"
+                            } else if graph.issue_cards.contains_key(&self.selected) {
+                                "查看实验错误 →"
                             } else {
                                 "打开详情 →"
                             };

@@ -186,7 +186,7 @@ impl BackupPage {
                 card().show(ui,|ui|{
                     ui.set_width(ui.available_width());
                     ui.strong(crate::theme::text("实验数据",16.));
-                    ui.label("导出实验清单和评测明细两张 CSV 表。共享评测只列一次，保留实验角色和评测条件。");
+                    ui.label("导出实验清单、评测明细和错误明细三张 CSV 表。共享评测只列一次，保留实验角色和评测条件。");
                     ui.add_space(6.);
                     if ui.add(egui::Button::new(crate::theme::text("导出评测表…",14.).color(p.flow)).fill(p.flow_bg).min_size(egui::vec2(126.,32.))).on_hover_text("用 Excel 或 WPS 打开。恢复空间请选择上方的备份文件").clicked(){
                         if let Some(parent)=settings::pick_folder(){
@@ -381,6 +381,22 @@ mod tests {
         image::RgbImage::new(16, 16).save(project.root().join(&files[0])).unwrap();
         fs::write(project.root().join(&files[1]), r#"{"name":"example.png","marks":[]}"#).unwrap();
         project.save(&sample).unwrap();
+        let mut error=sample.clone();
+        error.id=rc_core::new_id(rc_core::Kind::Anomaly);
+        error.run_id.clear();
+        error.sample_key.clear();
+        error.sample_ref.clear();
+        error.description="损失异常".into();
+        let mut loss=rc_core::issues::ExperimentIssue::new("exp_verify",rc_core::issues::IssueKind::Loss);
+        loss.actual="NaN".into();
+        loss.step="epoch 5".into();
+        loss.version_id="mv_a2".into();
+        error.issue=Some(loss);
+        project.save(&error).unwrap();
+        let (csv,_,_)=tables::export(space.root(),test.path()).unwrap();
+        let report=fs::read_to_string(csv.join("错误明细.csv")).unwrap();
+        assert_eq!(report.matches("NaN").count(),1);
+        assert_eq!(report.matches("image.png").count(),1);
         let folder=project.root().join("evidence");
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("sources.json"),"[]").unwrap();
@@ -398,6 +414,9 @@ mod tests {
         assert!(issues.is_empty());
         let member = db.space.unwrap().projects.into_iter().next().unwrap();
         let recovered = restored.join(member.path);
+        let db = Store::new(&recovered).load().unwrap().0;
+        assert_eq!(db.anomalies[&error.id],error);
+        assert_eq!(rc_core::issues::for_experiment(&db,"exp_verify").len(),2);
         for file in ["evidence/validation.jsonl","evidence/sources.json",layout] {
             assert_eq!(fs::read(project.root().join(file)).unwrap(),fs::read(recovered.join(file)).unwrap());
         }

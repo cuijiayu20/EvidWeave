@@ -470,12 +470,25 @@ impl CardLibrary {
             self.add(
                 &a.id,
                 Kind::Anomaly,
-                "异常样本",
+                a.issue.as_ref().map_or("异常样本", |i| i.kind.label()),
                 &a.description,
-                &a.conditions,
+                &a.issue
+                    .as_ref()
+                    .map_or_else(|| a.conditions.clone(), |i| i.detail()),
                 &a.sample_key,
             );
-            self.connect(&a.run_id, &a.id, "异常样本");
+            if let Some(version) = a.issue_version(db).filter(|_| a.issue.is_some()) {
+                self.connect(version, &a.id, "错误来源");
+            }
+            self.connect(
+                &a.run_id,
+                &a.id,
+                if a.is_sample() {
+                    "异常样本"
+                } else {
+                    "错误明细"
+                },
+            );
             if let Some(slice) = &a.slice_id {
                 self.connect(slice, &a.id, "样本范围");
             }
@@ -608,6 +621,42 @@ impl CardLibrary {
                         self.connect(source, &r.id, &label);
                     }
                 }
+            }
+        }
+    }
+}
+
+impl CardLibrary {
+    pub(super) fn index_issues(&mut self, db: &Db) {
+        let mut groups: std::collections::BTreeMap<_, Vec<_>> = Default::default();
+        for a in db.anomalies.values() {
+            for eid in a.owners(db) {
+                groups.entry(eid).or_default().push(a);
+            }
+        }
+        for (eid, rows) in groups {
+            let e = &db.experiments[eid];
+            let id = key(&["issues", eid]);
+            self.nodes.insert(
+                id.clone(),
+                Entry {
+                    kind: Kind::Anomaly,
+                    label: "实验错误",
+                    title: e.title.clone(),
+                    body: crate::issues::summary(&rows),
+                    meta: format!("{} 条错误", rows.len()),
+                    order: e.seq,
+                },
+            );
+            self.issue_cards.insert(id.clone(), eid.clone());
+            self.connect(eid, &id, "实验错误");
+            for a in rows {
+                self.issue_details.insert(a.id.clone());
+                self.aliases
+                    .entry(id.clone())
+                    .or_default()
+                    .insert(a.headline());
+                self.connect(&id, &a.id, "错误明细");
             }
         }
     }

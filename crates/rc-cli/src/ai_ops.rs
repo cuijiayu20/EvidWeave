@@ -40,7 +40,7 @@ pub const AI_GUIDE: &str = r#"# 研脉 EvidWeave CLI (`rc-cli`) — 项目操作
 
 ## 3. 常用快捷建模命令（自动填时间/指纹/关联）
   rc-cli add-baseline <项目> <名称> [--summary 简述] [--paper-only] [--commit C] [--code file:line:symbol] [--json]
-  rc-cli derive-version <项目> <父版本ID> <新版本名> [--note 改动说明] [--change 改动条目]
+  rc-cli derive-version <项目> <父版本ID> <新版本名> [--change-type tuning|framework] [--note 改动说明] [--change 改动条目]
          [--commit C] [--param k=v] [--add-comp 组件名] [--parent-lin 父lin_] [--code file:line:sym]
          [--method-map mm_id] [--json]
   rc-cli add-method-map <项目> <标题> (--version mv_id | --baseline bl_id | --solution sol_id) [--kind architecture|flowchart|hybrid] [--json]
@@ -64,6 +64,8 @@ pub const AI_GUIDE: &str = r#"# 研脉 EvidWeave CLI (`rc-cli`) — 项目操作
   get 方法图、版本或快照后，查看 source_root 和 source_locations。仅保存相对路径，不把本机根目录写入项目。
 
 ## 4. 研究关联与分析
+  rc-cli put <项目> anomaly '{"description":"训练发散","issue":{"experiment_id":"exp_1","kind":"loss","step":"epoch 8","actual":"NaN"}}'
+      issue.kind 支持 text、data、number、loss、other。version_id 可选。图像请用桌面端导入。
   rc-cli put <项目> prediction '{"hypothesis_id":"h_1","expected":"提高召回","conditions":"同一批样本","target":"召回率"}'
   rc-cli put <项目> observation '{"text":"雨天远处漏检","source":"论文第 6 页","findings":[{"phenomenon_id":"phen_1","relation":"discovery"}]}'
   rc-cli put <项目> comparison '{"title":"调整锚点","left":["eval_0"],"right":["eval_1"],"coverage":"同一批目标","unit":"fraction","paired":true}'
@@ -535,7 +537,16 @@ pub fn cmd_get(root: &Path, source_root: &Path, id: &str, as_json: bool) -> Resu
         payload["analysis"] = json!(c.analyze(&db));
         payload["experiment_ids"] = json!(c.experiment_ids(&db));
     }
+    if let Some(a) = db.anomalies.get(id) {
+        payload["experiment_ids"] = json!(a.owners(&db));
+        payload["version_id"] = json!(a.issue_version(&db));
+    }
     if kind == Kind::Experiment {
+        let rows = rc_core::issues::for_experiment(&db, id);
+        payload["error_card"] = json!({
+            "count": rows.len(), "summary": rc_core::issues::summary(&rows),
+            "record_ids": rows.iter().map(|a| &a.id).collect::<Vec<_>>(),
+        });
         let comparisons: Vec<_> = db.comparisons.values()
             .filter(|c| c.experiment_ids(&db).iter().any(|exp| exp == id))
             .map(|c| &c.id)
@@ -630,6 +641,7 @@ pub fn cmd_search(root: &Path, query: &str, as_json: bool) -> Result<bool, Strin
     scan!(Kind::Decision, decisions);
     scan!(Kind::Criterion, criteria);
     scan!(Kind::Comparison, comparisons);
+    scan!(Kind::Anomaly, anomalies);
     scan!(Kind::Observation, observations);
     scan!(Kind::Prediction, predictions);
     scan!(Kind::Revision, revisions);
@@ -676,6 +688,13 @@ pub fn cmd_put(
     };
     let mut val: Value = serde_json::from_str(&raw).map_err(|e| format!("JSON 格式错误：{e}"))?;
     if let Some(obj) = val.as_object_mut() {
+        if kind == Kind::Anomaly {
+            if let Some(issue) = obj.get_mut("issue").and_then(Value::as_object_mut) {
+                issue.entry("created_at").or_insert_with(|| Value::from(now_ms()));
+                obj.entry("run_id").or_insert_with(|| json!(""));
+                obj.entry("sample_key").or_insert_with(|| json!(""));
+            }
+        }
         if !obj.contains_key("id") {
             obj.insert("id".into(), Value::String(new_id(kind)));
         }
@@ -843,6 +862,23 @@ pub fn cmd_put(
             }
         }
         row.validate(&db)?;
+    }
+    if kind == Kind::Anomaly {
+        let a: Anomaly = serde_json::from_value(val.clone()).map_err(|e| e.to_string())?;
+        let existing = db.anomalies.get(&a.id);
+        if let Some(issue) = &a.issue {
+            if issue.kind == rc_core::issues::IssueKind::Image && existing != Some(&a) {
+                return Err("请通过桌面端导入原图和标注".into());
+            }
+            if issue.kind != rc_core::issues::IssueKind::Image && (!a.sample_ref.is_empty() || !a.sample_key.is_empty()) {
+                return Err("文本、数据和数值记录请在 note 中保留出处".into());
+            }
+            if a.description.trim().is_empty() { return Err("请写明错误标题".into()); }
+            if existing != Some(&a) { issue.validate_source(&db, &a.run_id)?; }
+        }
+        if existing.is_some_and(|old| old != &a && (old.issue.is_some() || a.issue.is_some())) {
+            return Err("请追加新记录，保留原来的错误依据".into());
+        }
     }
     if kind == Kind::Run {
         let new: Run = serde_json::from_value(val.clone()).map_err(|e| e.to_string())?;
@@ -1180,6 +1216,16 @@ pub fn cmd_derive_version(
     let commit = opt_val(extra, "--commit").unwrap_or_else(|| parent.commit.clone());
     let note = opt_val(extra, "--note").unwrap_or_default();
     let mut changes_summary = opt_vals(extra, "--change");
+    let label = if extra.iter().any(|s|s == "--change-type") {
+        let tuning = match opt_val(extra, "--change-type").as_deref() {
+            Some("tuning") => true, Some("framework") => false,
+            _ => return Err("请选择 tuning 或 framework".into()),
+        };
+        let model = parent.baseline_id.as_deref().ok_or("版本没有所属模型")?;
+        if label.trim().is_empty() { return Err("请说明改动内容".into()); }
+        if changes_summary.is_empty() { changes_summary.push(label.trim().to_string()); }
+        rc_core::version_numbers::change_label(&db,model,parent_id,tuning,label)?
+    } else { label.to_owned() };
 
     let mut params = if parent.params.is_object() {
         parent.params.clone()
@@ -1298,6 +1344,7 @@ pub fn cmd_derive_version(
         &json!({
             "ok": true,
             "version_id": mv_id,
+            "label": label,
             "parent_id": parent.id,
             "snapshot_id": snapshot_id,
             "new_lineage_id": new_lin_id,

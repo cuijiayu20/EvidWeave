@@ -1,4 +1,4 @@
-//! An image is evidence for one recorded run. Its boxes use original-image coordinates.
+//! An image can document an experiment before its first run. Its boxes use original-image coordinates.
 use super::error_image_io::{
     attachment_paths, load_marks, load_picture, reopen_picture, save_picture, Mark, Picture,
 };
@@ -17,7 +17,10 @@ pub(super) struct ImageAnomalyState {
     notice: String,
 }
 
-struct Draft {
+pub(super) struct Draft {
+    experiment: Option<Id>,
+    fixed_experiment: bool,
+    version: Id,
     preview: Preview,
     run: Id,
     phenomenon: Id,
@@ -26,7 +29,7 @@ struct Draft {
     description: String,
 }
 
-struct Preview {
+pub(super) struct Preview {
     picture: Picture,
     texture: Option<egui::TextureHandle>,
     start: Option<Pos2>,
@@ -51,11 +54,11 @@ fn normalized(image: Rect, start: Pos2, end: Pos2) -> Option<[f32; 4]> {
 }
 
 impl Preview {
-    fn new(picture: Picture) -> Self {
+    pub(super) fn new(picture: Picture) -> Self {
         Self { picture, texture: None, start: None, hide_marks: false }
     }
 
-    fn paint(&mut self, ui: &mut Ui, category: Option<&str>, height: f32) {
+    pub(super) fn paint(&mut self, ui: &mut Ui, category: Option<&str>, height: f32) {
         let pic = &mut self.picture;
         let texture = self.texture.get_or_insert_with(|| {
             ui.ctx().load_texture("error_image", pic.pixels.clone(), egui::TextureOptions::LINEAR)
@@ -112,12 +115,40 @@ impl Preview {
 impl Draft {
     fn new(picture: Picture, pref: Option<&str>) -> Self {
         let key = Path::new(&picture.name).file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        Self { preview: Preview::new(picture), run: String::new(), phenomenon: pref.unwrap_or_default().into(),
+        Self { experiment: None, fixed_experiment: false, version: Id::new(), preview: Preview::new(picture), run: String::new(), phenomenon: pref.unwrap_or_default().into(),
             key, category: String::new(), description: String::new() }
     }
 
-    fn save(&self, store: &Store, db: &mut Db, submit: &mut Submit) -> Result<Id, String> {
-        if !db.runs.contains_key(&self.run) { return Err("请选择图像来自哪次运行。".into()); }
+    pub(super) fn for_experiment(pic: Picture, eid: &str) -> Self {
+        Self {experiment: Some(eid.into()), fixed_experiment: true, ..Self::new(pic, None)}
+    }
+
+    pub(super) fn draw(&mut self, ui: &mut Ui, db: &Db, notice: &mut String, height: f32) -> bool {
+        let form = (ui.available_width() * 0.36).clamp(230., 325.);
+        let mut save = false;
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(form);
+                save = self.form(ui, db, notice);
+            });
+            ui.add_space(8.);
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                self.preview.paint(ui, Some(&self.category), height);
+            });
+        });
+        save
+    }
+
+    pub(super) fn save(&self, store: &Store, db: &mut Db, submit: &mut Submit) -> Result<Id, String> {
+        let issue = self.experiment.as_deref().map(|eid| {
+            let mut i=rc_core::issues::ExperimentIssue::new(eid, rc_core::issues::IssueKind::Image);
+            i.version_id=self.version.clone();
+            i
+        });
+        if let Some(i) = &issue {
+            i.validate_source(db, &self.run)?;
+        } else if !db.runs.contains_key(&self.run) { return Err("请选择图像来自哪次运行。".into()); }
         if self.key.trim().is_empty() { return Err("请填写样本编号，便于跨模型追踪。".into()); }
         if !self.phenomenon.is_empty() && !db.phenomena.contains_key(&self.phenomenon) {
             return Err("原现象已移除，请重新选择。".into());
@@ -137,6 +168,7 @@ impl Draft {
         }
         let sample_ref = save_picture(store, &id, &self.preview.picture)?;
         let record = Anomaly {
+            issue,
             id: id.clone(), run_id: self.run.clone(), sample_key: self.key.trim().to_owned(),
             sample_ref, description, provenance: Default::default(),
             observed_lineage_id: None, observed_graph_node: None, slice_id: None, conditions: String::new(),
@@ -147,19 +179,37 @@ impl Draft {
     }
 
     fn form(&mut self, ui: &mut Ui, db: &Db, notice: &mut String) -> bool {
-        ui.strong("来自哪次运行");
-        let mut runs = db.runs.values().collect::<Vec<_>>();
-        runs.sort_by_key(|run| (std::cmp::Reverse(run.started_at), &run.id));
-        let label = if self.run.is_empty() { "选择实验和运行".to_owned() } else { run_name(db, &self.run) };
-        ComboBox::from_id_salt("error_run").width(ui.available_width()).truncate()
-            .selected_text(&label).show_ui(ui, |ui| {
-                ui.set_max_width(450.);
-                for (n, r) in runs.iter().enumerate() {
-                    let name = format!("{} · {}", n+1, run_name(db, &r.id));
-                    ui.selectable_value(&mut self.run, r.id.clone(), name);
-                }
-            }).response.on_hover_text(label);
-        if runs.is_empty() { ui.weak("项目中还没有运行记录，请先在实验中导入运行。"); }
+        if !self.fixed_experiment && !db.experiments.is_empty() {
+            let before = self.experiment.clone();
+            let name = before.as_deref().map(|e| experiment_name(db,e)).unwrap_or_else(|| "选择所属实验".into());
+            ComboBox::from_id_salt("image_experiment").width(ui.available_width()).truncate()
+                .selected_text(&name).show_ui(ui, |ui| {
+                    ui.set_max_width(450.);
+                    let mut rows = db.experiments.values().collect::<Vec<_>>();
+                    rows.sort_by_key(|e| e.seq);
+                    for e in rows {
+                        ui.selectable_value(&mut self.experiment, Some(e.id.clone()), experiment_name(db,&e.id));
+                    }
+                }).response.on_hover_text(name);
+            if before != self.experiment { self.version.clear(); self.run.clear(); }
+        }
+        if let Some(eid) = &self.experiment {
+            super::errors::source_picker(ui, db, eid, &mut self.version, &mut self.run);
+        } else if db.experiments.is_empty() {
+            ui.strong("来自哪次运行");
+            let mut runs = db.runs.values().collect::<Vec<_>>();
+            runs.sort_by_key(|run| (std::cmp::Reverse(run.started_at), &run.id));
+            let label = if self.run.is_empty() { "选择实验和运行".to_owned() } else { run_name(db, &self.run) };
+            ComboBox::from_id_salt("error_run").width(ui.available_width()).truncate()
+                .selected_text(&label).show_ui(ui, |ui| {
+                    ui.set_max_width(450.);
+                    for (n, r) in runs.iter().enumerate() {
+                        let name = format!("{} · {}", n+1, run_name(db, &r.id));
+                        ui.selectable_value(&mut self.run, r.id.clone(), name);
+                    }
+                }).response.on_hover_text(label);
+            if runs.is_empty() { ui.weak("请先创建实验，然后从「实验错误」保存图片。"); }
+        }
         ui.label("样本编号");
         ui.add(egui::TextEdit::singleline(&mut self.key).desired_width(f32::INFINITY));
         ui.label("关联现象（可选）");
@@ -202,8 +252,8 @@ impl Draft {
         });
         ui.weak("选好类型后在图上拖动即可画框。已有标注的图片也可以直接保存。");
         ui.add_space(6.);
-        ui.add_enabled(db.runs.contains_key(&self.run) && !self.key.trim().is_empty(),
-            egui::Button::new("保存错误图像")).on_disabled_hover_text("请选择运行并填写样本编号").clicked()
+        ui.add_enabled((self.experiment.is_some() || db.runs.contains_key(&self.run)) && !self.key.trim().is_empty(),
+            egui::Button::new("保存错误图像")).on_disabled_hover_text("请选择来源并填写样本编号").clicked()
     }
 }
 
@@ -254,7 +304,8 @@ impl ImageAnomalyState {
                     ui.set_max_width(490.);
                     if saved.is_empty() { ui.weak("尚未保存错误图像"); }
                     for a in saved {
-                        let name = format!("{} · {}\n{}", a.sample_key, a.description, run_name(db, &a.run_id));
+                        let source = a.issue.as_ref().map_or_else(||run_name(db,&a.run_id), |i|experiment_name(db,&i.experiment_id));
+                        let name = format!("{} · {}\n{}", a.sample_key, a.description, source);
                         if ui.selectable_label(selected.is_some_and(|o| o.id==a.id), name).clicked() {
                             self.pending = Some(a.id.clone());
                         }
@@ -283,7 +334,15 @@ impl ImageAnomalyState {
             if let Some((id, _, preview)) = &mut self.review {
                 let a = &db.anomalies[id.as_str()];
                 ui.strong(format!("{} · {}", a.sample_key, a.description));
-                if ui.link(run_name(db, &a.run_id)).clicked() {
+                for eid in a.owners(db) {
+                    if ui.link(format!("实验错误 · {}",experiment_name(db,eid))).clicked() {
+                        jump = Some(JumpTarget::ExperimentErrors(eid.clone()));
+                    }
+                }
+                if let Some(vid) = a.issue_version(db) {
+                    if ui.link(super::tree_names::version_title(db,vid)).clicked() {jump=Some(JumpTarget::VersionDetails(vid.clone()));}
+                }
+                if !a.run_id.is_empty() && ui.link(super::errors::run_label(db,&a.run_id)).clicked() {
                     jump = Some(JumpTarget::RunEval {run_id: a.run_id.clone(), eval_id: None});
                 }
                 for pid in db.links.targets(id, Role::Exhibits) {
@@ -293,21 +352,11 @@ impl ImageAnomalyState {
                 }
                 preview.paint(ui, None, height);
             } else if let Some(draft) = &mut self.draft {
-                let form = (ui.available_width() * 0.33).clamp(215., 325.);
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(form);
-                        save = draft.form(ui, db, &mut self.notice);
-                    });
-                    ui.add_space(8.);
-                    ui.vertical(|ui| {
-                        ui.set_width(ui.available_width());
-                        draft.preview.paint(ui, Some(&draft.category), height);
-                    });
-                });
+                save = draft.draw(ui, db, &mut self.notice, height);
             } else {
+                if ui.button("按实验记录错误").clicked(){jump=Some(JumpTarget::ExperimentErrors(Id::new()));}
                 ui.strong("保存一次误检、漏检或标注错误");
-                ui.label("导入 PNG 或 JPEG，选择它来自哪次运行。可以在图上拖动标注，也可以载入 YOLO 检测框。");
+                ui.label("导入 PNG 或 JPEG，选择所属实验。可以在图上拖动标注，也可以载入 YOLO 检测框。");
                 ui.weak("项目会保存图片副本和标注，原始文件保持不变。");
             }
         });
@@ -332,6 +381,28 @@ impl ImageAnomalyState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn image18_experiment_does_not_need_a_run_and_does_not_leak_to_other_experiments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (space, _) = Store::init_space(tmp.path(), "实验图像").unwrap();
+        let (store, mut db) = rc_core::workspace::create_demo(&space).unwrap();
+        let path = tmp.path().join("待检查.png");
+        image::RgbaImage::new(32, 24).save(&path).unwrap();
+        let mut draft = Draft::for_experiment(load_picture(&path).unwrap(), "exp_verify");
+        draft.version="mv_a2".into();
+        draft.preview.picture.marks.push(Mark { xyxy: [0.1,0.2,0.5,0.8], label:"漏检".into() });
+        let mut history = crate::history::History::default();
+        let id = draft.save(&store, &mut db, &mut |db,c|history.submit(&store,db,c)).unwrap();
+        let loaded = store.load().unwrap().0;
+        let a=&loaded.anomalies[&id];
+        assert!(a.run_id.is_empty());
+        assert_eq!(a.issue_version(&loaded).unwrap(),"mv_a2");
+        assert_eq!(a.owners(&loaded),vec!["exp_verify"]);
+        assert_eq!(reopen_picture(&store,&a.sample_ref).unwrap().marks[0].label,"漏检");
+        assert_eq!(rc_core::issues::for_experiment(&loaded,"exp_distinguish").len(),1);
+        assert!(matches!(super::super::tree_focus::Focus::from_jump(&loaded,&JumpTarget::ErrorImage(id),None),
+            Some(super::super::tree_focus::Focus::Experiment(e)) if e=="exp_verify"));
+    }
     #[test]
     fn image49_requires_run_and_restores_image_boxes_and_phenomenon() {
         let tmp = tempfile::tempdir().unwrap();

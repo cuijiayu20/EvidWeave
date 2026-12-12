@@ -161,6 +161,9 @@ impl Results {
                 }
             });
         });
+        if super::super::errors::summary_card(ui, db, eid, version.is_some()) {
+            return Some(Jump::ExperimentErrors(eid.into()));
+        }
         if all_runs.is_empty() && version.is_some(){
             ui.weak("已列入实验计划，这一版还没有运行记录。");
             if ui.button("关联版本和运行").clicked(){go=Some(Jump::EditExperimentLinks(eid.into()));}

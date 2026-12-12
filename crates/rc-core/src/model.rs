@@ -1435,6 +1435,9 @@ pub struct Phenomenon {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Anomaly {
+    /// Older sample records are scoped by their run. New entries belong to one experiment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<crate::issues::ExperimentIssue>,
     pub id: Id,
     pub run_id: Id,
     /// 数据集 + 样本 ID，用来跨版本认出同一个样本（R8）。

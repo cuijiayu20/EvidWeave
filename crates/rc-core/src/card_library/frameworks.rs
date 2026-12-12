@@ -132,7 +132,8 @@ impl CardLibrary {
         self.ordered()
             .into_iter()
             .filter(|id| {
-                self.nodes[*id].kind != Kind::MethodMap || self.frameworks.contains_key(*id)
+                !self.issue_details.contains(*id)
+                    && (self.nodes[*id].kind != Kind::MethodMap || self.frameworks.contains_key(*id))
             })
             .collect()
     }

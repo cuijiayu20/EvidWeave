@@ -1363,6 +1363,7 @@ pub fn create_demo(space: &Store) -> Result<(Store, Db), StoreError> {
         });
 
         db.put(Anomaly {
+            issue: None,
             id: "an_cross_1".into(),
             run_id: "run_a0".into(),
             sample_key: "longqa/042".into(),

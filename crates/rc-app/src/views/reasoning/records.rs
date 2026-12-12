@@ -4,6 +4,9 @@ use rc_core::card_library::Location;
 
 impl Canvas {
     pub(super) fn open(&self, db: &Db, graph: &Graph, id: &str) -> Option<JumpTarget> {
+        if let Some(eid) = graph.issue_cards.get(id) {
+            return Some(JumpTarget::ExperimentErrors(eid.clone()));
+        }
         if let Some(group) = graph.frameworks.get(id) {
             return Some(JumpTarget::MethodFramework {
                 framework: id.to_owned(),

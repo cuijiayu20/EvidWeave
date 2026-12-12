@@ -72,6 +72,24 @@ pub(super) fn export(
             "记录时间（北京时间）",
         ],
     )?;
+    let mut errors = table(
+        dir.path().join("错误明细.csv"),
+        &[
+            "项目",
+            "实验",
+            "版本",
+            "来源",
+            "类型",
+            "标题",
+            "实测",
+            "预期",
+            "单位",
+            "步数或轮次",
+            "说明",
+            "图像位置",
+            "记录时间（北京时间）",
+        ],
+    )?;
     let mut total = 0;
     let mut results = 0;
     for project in root.projects {
@@ -81,6 +99,50 @@ pub(super) fn export(
             .as_ref()
             .filter(|p| p.id == project.id)
             .ok_or("登记项目与目录不符")?;
+        // One row per source record even if several experiments share a historical run.
+        for a in db.anomalies.values() {
+            let i = a.issue.as_ref();
+            let names = a
+                .owners(&db)
+                .into_iter()
+                .map(|e| crate::views::experiment_scope::experiment_name(&db, e))
+                .collect::<Vec<_>>()
+                .join("、");
+            let version = a
+                .issue_version(&db)
+                .map(|v| version_title(&db, v))
+                .unwrap_or_default();
+            let source = db
+                .runs
+                .get(&a.run_id)
+                .map(|r| {
+                    format!(
+                        "{} · 种子 {}",
+                        rc_core::format_timestamp_ms(r.started_at),
+                        r.seed
+                    )
+                })
+                .unwrap_or_default();
+            row(
+                &mut errors,
+                &[
+                    &info.name,
+                    &names,
+                    &version,
+                    &source,
+                    a.issue_kind().label(),
+                    &a.headline(),
+                    i.map_or("", |i| &i.actual),
+                    i.map_or("", |i| &i.expected),
+                    i.map_or("", |i| &i.unit),
+                    i.map_or("", |i| &i.step),
+                    i.map_or(&a.conditions, |i| &i.note),
+                    &a.sample_ref,
+                    &i.map(|i| rc_core::format_timestamp_ms(i.created_at))
+                        .unwrap_or_default(),
+                ],
+            )?;
+        }
         let mut exps = db.experiments.values().collect::<Vec<_>>();
         exps.sort_by_key(|e| (e.seq, &e.id));
         let mut owners = std::collections::BTreeMap::<_, Vec<String>>::new();
@@ -176,7 +238,7 @@ pub(super) fn export(
             }
         }
     }
-    for file in [&mut data, &mut overview] {
+    for file in [&mut data, &mut overview, &mut errors] {
         file.flush()?;
         file.get_ref().sync_all()?;
     }

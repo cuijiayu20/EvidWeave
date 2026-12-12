@@ -712,7 +712,7 @@ impl ResearchState {
                     .inner_margin(8)
                     .show(right, |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            badge(ui, &a.sample_key, palette.warn, palette.warn_bg);
+                            badge(ui, if a.is_sample() { &a.sample_key } else { a.issue_kind().label() }, palette.warn, palette.warn_bg);
                             ui.strong(&a.description);
                         });
                         if let Some(lin) = &a.observed_lineage_id {
@@ -725,7 +725,10 @@ impl ResearchState {
                         }
                         let origin = db.runs.get(&a.run_id).map(|r| super::experiment_scope::run_label(db, r))
                             .unwrap_or_else(|| "运行记录".to_owned());
-                        if id_pill(ui, &format!("查看运行 · {origin}")).clicked() {
+                        if let Some(i) = &a.issue {
+                            if ui.link("实验错误").clicked() { jump=Some(JumpTarget::ExperimentErrors(i.experiment_id.clone())); }
+                        }
+                        if !a.run_id.is_empty() && id_pill(ui, &format!("查看运行 · {origin}")).clicked() {
                             jump = Some(JumpTarget::RunEval {
                                 run_id: a.run_id.clone(),
                                 eval_id: None,
@@ -766,6 +769,7 @@ impl ResearchState {
                         && !self.new_anom_sample.trim().is_empty()
                     {
                         let a = Anomaly {
+                            issue: None,
                             id: new_id(Kind::Anomaly),
                             run_id: runs[self.new_anom_run_idx].clone(),
                             sample_key: self.new_anom_sample.trim().to_owned(),

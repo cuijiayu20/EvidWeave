@@ -13,6 +13,7 @@ pub use evidence::{Observation, Prediction, RunContext};
 pub use evolution::Revision;
 pub mod export;
 pub mod fingerprint;
+pub mod issues;
 pub mod links;
 pub mod map_rules;
 pub mod materials;
@@ -21,6 +22,7 @@ mod project_guide;
 pub mod store;
 pub mod submission;
 pub mod validate;
+pub mod version_numbers;
 pub mod workspace;
 
 pub use links::{ImplRole, Layer, Link, LinkError, LinkSet, PredictionState, Role, RunRole};
