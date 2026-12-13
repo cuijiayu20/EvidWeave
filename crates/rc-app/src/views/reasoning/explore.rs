@@ -344,9 +344,7 @@ fn show_details(ui: &mut Ui, db: &Db, g: &Library, st: &Studio, c: &Face) {
                     }
                 }
                 Content::Table(rows) => {
-                    for row in rows {
-                        ui.label(row.join("  ·  "));
-                    }
+                    crate::views::table::show(ui, rows, &|_, _| false, 13.);
                 }
                 Content::Picture(_) => {
                     ui.weak("图片附件");

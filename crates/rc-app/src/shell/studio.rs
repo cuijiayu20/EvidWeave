@@ -758,7 +758,8 @@ impl App {
             } else {
                 None
             };
-            let removed = matches!(op, Edit::RemoveSet(_) | Edit::Remove(_));
+            let archived_one = matches!(op, Edit::Remove(_));
+            let removed = matches!(op, Edit::RemoveSet(_) | Edit::Remove(_) | Edit::Discard(_));
             let spread = matches!(op, Edit::Spread(_));
             let placed = match &op {
                 Edit::PlaceConnected { dst: id, .. }
@@ -778,6 +779,7 @@ impl App {
                         desk.selection.clear();
                         desk.pending_title = None;
                         desk.wire = None;
+                        if archived_one && !desk.is_inside() { desk.notify(ui, "已归档到视图，关系已保留"); }
                     }
                     if let Some(id) = new {
                         let st = &db.project.as_ref().unwrap().studio;

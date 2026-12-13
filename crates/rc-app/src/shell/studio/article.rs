@@ -132,6 +132,10 @@ fn draw_table(ui: &mut Ui, t: &mut Vec<Vec<String>>, edit: bool) {
     if t.is_empty() || t[0].is_empty() {
         return;
     }
+    if !edit {
+        crate::views::table::show(ui, t, &|_, _| false, 14.);
+        return;
+    }
     egui::ScrollArea::horizontal()
         .id_salt(ui.scope_id().with("table_cells"))
         .show(ui, |ui| {
@@ -204,94 +208,19 @@ fn summary_table(
     keys: &[Option<&str>],
     action: &mut Option<Go>,
 ) {
-    let Some(header) = rows.first().filter(|r| !r.is_empty()) else {
+    if rows.first().is_none_or(|r| r.is_empty()) {
         return;
-    };
-    let p = Palette::from_ui(ui);
-    let n = header.len();
-    let viewport = ui.available_width();
-    egui::ScrollArea::horizontal()
-        .id_salt("report-values")
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            let wide_first = header[0]=="版本、轮次与切片";
-            let w = viewport.max(if wide_first { 160.+(n-1) as f32*76. } else if keys.is_empty() {
-                n as f32 * 86.
-            } else {
-                348.
-            });
-            let numeric = ((w - 120.) / 3.).clamp(73., 132.);
-            ui.spacing_mut().item_spacing = Vec2::ZERO;
-            for (i, row) in rows.iter().enumerate() {
-                let key = keys.get(i).copied().flatten();
-                let bg = if i == 0 {
-                    p.flow_bg
-                } else if i % 2 == 1 {
-                    p.panel
-                } else {
-                    p.bg
-                };
-                Frame::NONE.fill(bg).show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        for (col, value) in row.iter().enumerate() {
-                            let cell = if wide_first {
-                                let first=(w*0.35).max(160.);
-                                if col==0 {first} else {(w-first)/(n-1).max(1) as f32}
-                            } else if keys.is_empty() {
-                                w / n as f32
-                            } else if col == 0 {
-                                w - numeric * 3.
-                            } else {
-                                numeric
-                            };
-                            let compact = if !keys.is_empty() && col == 3 {
-                                value.replace(" 个百分点", " pp")
-                            } else {
-                                value.clone()
-                            };
-                            ui.allocate_ui_with_layout(
-                                vec2(cell, 24.),
-                                egui::Layout::top_down(Align::Min),
-                                |ui| {
-                                    ui.add_space(4.);
-                                    ui.horizontal_top(|ui| {
-                                        ui.add_space(4.);
-                                        ui.set_max_width((cell - 9.).max(18.));
-                                        let size = if w < 490. { 12. } else { 14. };
-                                        if let Some(k) = key.filter(|_| col == 0 || col == 3) {
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        text(&compact, size).color(p.flow),
-                                                    )
-                                                    .frame(false)
-                                                    .wrap(),
-                                                )
-                                                .on_hover_text(format!("{value} · 查看两侧评测"))
-                                                .clicked()
-                                            {
-                                                *action = Some(Go::Related(k.to_owned(), None));
-                                            }
-                                        } else {
-                                            let t = text(&compact, size);
-                                            ui.add(
-                                                egui::Label::new(if i == 0 {
-                                                    t.strong()
-                                                } else {
-                                                    t
-                                                })
-                                                .wrap(),
-                                            );
-                                        }
-                                    });
-                                    ui.add_space(4.);
-                                },
-                            );
-                        }
-                    });
-                });
-            }
-        });
+    }
+    let cells: Vec<Vec<String>> = rows.iter().enumerate().map(|(i, r)| r.iter().enumerate().map(|(c, v)| {
+        if i > 0 && c == 3 && !keys.is_empty() { v.replace(" 个百分点", " pp") } else { v.clone() }
+    }).collect()).collect();
+    let size = if ui.available_width() < 490. { 12.5 } else { 14. };
+    let link = |i: usize, c: usize| (c == 0 || c == 3) && keys.get(i).copied().flatten().is_some();
+    if let Some((i, _)) = crate::views::table::show(ui, &cells, &link, size) {
+        if let Some(k) = keys.get(i).copied().flatten() {
+            *action = Some(Go::Related(k.to_owned(), None));
+        }
+    }
 }
 fn report_body(
     ui: &mut Ui,

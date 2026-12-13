@@ -346,6 +346,10 @@ impl Studio {
             }
         } else {
             self.board_mut(scene).remove(id);
+            // Older projects merge the comparison board into the mixed root.
+            if scene == Scene::Mixed {
+                self.compare.remove(id);
+            }
         }
     }
 }

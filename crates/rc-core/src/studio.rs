@@ -136,6 +136,8 @@ pub enum Edit {
         delta: Point,
     },
     Remove(Id),
+    /// Take the card off this canvas together with the lines drawn on it.
+    Discard(Id),
     Connect {
         src: Id,
         dst: Id,
@@ -672,6 +674,17 @@ impl Studio {
             Edit::Remove(id) => {
                 // Removing an instance never erases the document, citations or comparison recipe.
                 next.detach(scene, parent, &id, tree);
+                "归档到视图"
+            }
+            Edit::Discard(id) => {
+                // The document and research records stay in the library.
+                next.detach(scene, parent, &id, tree);
+                next.connections.remove(&id);
+                next.connections.values_mut().for_each(|t| { t.remove(&id); });
+                next.connections.retain(|_, t| !t.is_empty());
+                next.connection_labels.remove(&id);
+                next.connection_labels.values_mut().for_each(|t| { t.remove(&id); });
+                next.connection_labels.retain(|_, t| !t.is_empty());
                 "从画布移除"
             }
             Edit::Connect { src, dst, add } if !self.functions.contains_key(&dst) => {

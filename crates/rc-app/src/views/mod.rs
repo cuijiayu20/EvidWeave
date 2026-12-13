@@ -13,6 +13,7 @@ pub(crate) mod image_anomaly;
 pub(crate) mod errors;
 pub mod experiment_scope;
 pub mod project_tree;
+pub mod table;
 pub(crate) mod tree_create;
 pub(crate) mod version_relations;
 pub(crate) mod version_detail;

@@ -1039,18 +1039,19 @@ impl Desk {
                         self.action=Some(Go::Edit(scene,Edit::RemoveSet(self.selection.clone())));
                         ui.close();
                     }
-                } else if ui
-                    .button(if self.is_inside() {
-                        "从本层移除"
-                    } else {
-                        if st.names.contains_key(id) || st.sources.contains_key(id) || db.phenomena.contains_key(id) || db.hypotheses.contains_key(id) || db.anomalies.contains_key(id) {
-                            "归档到视图"
-                        } else {"从画布移除"}
-                    })
-                    .clicked()
-                {
-                    self.action = Some(Go::Edit(scene, Edit::Remove(id.clone())));
-                    ui.close();
+                } else {
+                    let archivable = !self.is_inside() && (st.names.contains_key(id) || st.sources.contains_key(id) || db.phenomena.contains_key(id) || db.hypotheses.contains_key(id) || db.anomalies.contains_key(id));
+                    if archivable && ui.button("归档到视图").on_hover_text("收起卡片，画布上建立的关系保留，可在视图里找到").clicked() {
+                        self.action = Some(Go::Edit(scene, Edit::Remove(id.clone())));
+                        ui.close();
+                    }
+                    if ui.button(if self.is_inside() { "从本层移除" } else { "从画布移除" })
+                        .on_hover_text("移出画布并去掉画布上的连线，卡片内容仍在卡片库，可撤销")
+                        .clicked()
+                    {
+                        self.action = Some(Go::Edit(scene, Edit::Discard(id.clone())));
+                        ui.close();
+                    }
                 }
             });
             hit.on_hover_cursor(if over_title {
