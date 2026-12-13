@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: swatinem/rust-cache@v2
+
+      - name: Setup MSVC environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace --release --locked
+
+      - name: Run Python recorder tests (macOS)
+        if: runner.os == 'macOS'
+        run: PYTHONPATH="$PWD/python" python3 -m unittest discover -s python/rc -p "test_*.py" -v
+
+      - name: Run Python recorder tests (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = "$PWD\python"
+          python -m unittest discover -s python\rc -p "test_*.py" -v

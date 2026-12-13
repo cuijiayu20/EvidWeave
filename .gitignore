@@ -1,6 +1,7 @@
 # Public repository contents; local research spaces may live next to the source.
 /*
 !/.gitignore
+!/.github/
 !/Cargo.toml
 !/Cargo.lock
 !/LICENSE
