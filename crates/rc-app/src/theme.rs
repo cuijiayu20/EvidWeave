@@ -3,7 +3,7 @@ use skrifa::{FontRef, MetadataProvider};
 use std::fs;
 use std::path::PathBuf;
 
-pub const BLUE: Color32 = Color32::from_rgb(47, 84, 235);
+pub const BLUE: Color32 = Color32::from_rgb(40, 85, 218);
 
 pub const CARD_RADIUS: u8 = 12;
 pub const CAPTION: f32 = 11.0;
@@ -115,24 +115,24 @@ impl Palette {
         };
         let subtle = rgb(0x8C98A9, 0x687588);
         Self {
-            bg: rgb(0xF3F5F9, 0x0C1016),
+            bg: rgb(0xF5F7FB, 0x0C1016),
             dot: rgb(0xD5DCE6, 0x222C3A),
             panel: rgb(0xFFFFFF, 0x141A23),
             raised: rgb(0xFFFFFF, 0x1B2330),
             control: rgb(0xFFFFFF, 0x1C2432),
             control_hover: rgb(0xF6F8FC, 0x253042),
             track: rgb(0xEBF0F6, 0x0F141C),
-            line: rgb(0xE2E7F0, 0x242E3D),
-            border_strong: rgb(0xCFD7E4, 0x313E52),
-            ink: rgb(0x111827, 0xECF0F6),
-            muted: rgb(0x526071, 0x9BA7B8),
+            line: rgb(0xDDE4EE, 0x242E3D),
+            border_strong: rgb(0xCAD4E5, 0x313E52),
+            ink: rgb(0x1E293C, 0xECF0F6),
+            muted: rgb(0x60708A, 0x9BA7B8),
             subtle,
             flow: if dark {
                 Color32::from_rgb(0x68, 0x8B, 0xFF)
             } else {
                 BLUE
             },
-            flow_bg: rgb(0xEDF2FF, 0x1B2748),
+            flow_bg: rgb(0xE8EFFF, 0x1B2748),
             hyp: rgb(0x7C3AED, 0xA78BFA),
             hyp_bg: rgb(0xF3EEFF, 0x241B3B),
             warn: rgb(0xD97706, 0xF59E0B),
@@ -153,7 +153,7 @@ pub fn text(value: impl Into<String>, size: f32) -> RichText {
 }
 
 // Keep dialog chrome local: canvas controls and native sidebar sizes stay unchanged.
-fn dialog_frame(ctx: &Context) -> egui::Frame {
+pub(crate) fn dialog_frame(ctx: &Context) -> egui::Frame {
     let dark = ctx.global_style().visuals.dark_mode;
     let palette = Palette::new(dark);
     egui::Frame::new()

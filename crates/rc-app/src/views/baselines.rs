@@ -753,9 +753,7 @@ fn related_details(
             } else {
                 ui.weak("组件记录缺失");
             }
-            if ui.small_button("解除关联").clicked() {
-                action = Some((Link::new(lin, Role::RelatedComponent, other), true));
-            }
+
         });
     }
     for e in rc_core::card_library::relations::component_experiments(db,&ver.id,lin) {
@@ -811,7 +809,7 @@ impl BaselinesState {
         self.drill = DrillLevel::Root;
         self.edit_note_lin = None;
         self.status_hint = None;
-        self.show_right = lineage_id.is_some();
+        self.show_right = false;
         self.camera.request_fit();
     }
 
@@ -891,18 +889,6 @@ impl BaselinesState {
                     if self.show_left && narrow {
                         self.show_right = false;
                     }
-                    self.camera.request_fit();
-                }
-                if ui
-                    .button(if self.show_right {
-                        "收起属性 ▸"
-                    } else {
-                        "◂ 组件属性"
-                    })
-                    .on_hover_text("折叠/展开右侧组件详情、源码与研究链面板")
-                    .clicked()
-                {
-                    self.show_right = !self.show_right;
                     self.camera.request_fit();
                 }
                 if ui
@@ -1377,6 +1363,7 @@ impl BaselinesState {
             let mut rename = None;
             let mut moved_lin: Option<(Id, Pos)> = None;
             let mut connect_pair=None;
+            let mut remove_link=None;
             let mut create_method_map_for_ver = false;
             let mut add_change_bullet: Option<String> = None;
             let mut create_exp_req: Option<(String, Option<Id>)> = None;
@@ -1389,10 +1376,6 @@ impl BaselinesState {
                     if is_tool {
                         if let Some(model) = &ver.baseline_id {
                             ui.strong(baseline_title(db, model));
-                        }
-                        if ui.small_button(if self.show_right { "收起属性" } else { "查看源码" }).clicked() {
-                            self.show_right = !self.show_right;
-                            self.camera.request_fit();
                         }
                     } else {
                     if !restricted {
@@ -1501,14 +1484,6 @@ impl BaselinesState {
                                 show_version_changes(ui, db, base, &ver, diff, &mut jump);
                             });
                         });
-                    }
-                    if restricted {
-                        if ui.small_button(if self.show_right { "收起属性" } else { "组件属性" }).clicked() {
-                            self.show_right = !self.show_right;
-                            self.camera.request_fit();
-                        }
-                    } else if ui.small_button("详情与出处").clicked() {
-                        self.show_right = true;
                     }
                     }
 
@@ -1748,24 +1723,11 @@ impl BaselinesState {
                     }
                     ui.separator();
                     if !matches!(&self.drill,DrillLevel::ComputeGraph{..}) {
-                        let parent=if let DrillLevel::SubComponents(id)=&self.drill {Some(id)}else{None};
-                        let on_layer=||snap.iter().flat_map(|s|s.components.iter()).filter(|c|c.parent_lineage_id.as_ref()==parent);
-                        let start=on_layer().find(|c|Some(&c.lineage_id)==self.selected_lineage.as_ref());
-                        if self.connecting {
-                            if ui.button("取消连接").clicked() || ui.input(|i|i.key_pressed(egui::Key::Escape)){self.connecting=false;}
-                            ui.colored_label(palette.hyp,start.map(|c|format!("从「{}」连接 · 点击另一组件",component_name(&c.title))).unwrap_or_else(||"点击起点组件".into()));
-                        }else{
-                            if ui.add_enabled(on_layer().count()>1,egui::Button::new("连接组件")).on_disabled_hover_text("本层需要两个组件").on_hover_text("点击两个同层组件建立双向关联。虚线跟随同源组件跨版本保留，不改动结构快照。").clicked(){
-                                if start.is_none(){self.selected_lineage=None;}
-                                self.connecting=true;
-                                self.status_hint=None;
-                                self.camera.request_fit();
-                            }
-                            ui.small("单击看属性，双击进入子模块");
-                        }
+                        ui.weak("拖动端口关联组件 · 双击进入子画布");
                     }
                 });
                 if let Some(nd) = next_drill {
+                    super::graph_canvas::request(ui,super::graph_canvas::Inspect::Close);
                     self.connecting=false;
                     self.drill = nd;
                     self.show_right=false;
@@ -1820,6 +1782,7 @@ impl BaselinesState {
                         graph_id,
                         lineage_id,
                     } => {
+                        use super::graph_canvas::{self as canvas,Inspect};
                         let graph = snap
                             .as_ref()
                             .and_then(|s| s.graphs.iter().find(|g| g.id == graph_id));
@@ -1834,6 +1797,10 @@ impl BaselinesState {
                         );
                         let mut op_positions: Vec<(Pos, egui::Vec2)> = Vec::new();
                         if let Some(g) = graph {
+                            bg_resp.context_menu(|ui|{
+                                if ui.button("适配画布").clicked(){self.camera.request_fit();ui.close();}
+                                canvas::related(ui,db,space_db,g.nodes.iter().map(|n|rc_core::card_library::operator_card_id(&g.lineage_id,&g.id,&n.id)).collect());
+                            });
                             for (i, _) in g.nodes.iter().enumerate() {
                                 op_positions.push((Pos::new(50. + i as f32 * 260., 90.), OP_SIZE));
                             }
@@ -1889,11 +1856,15 @@ impl BaselinesState {
                                 let (hint,color)=if traced {("有运行记录",palette.ok)} else {("静态算子",palette.muted)};
                                 let title = component_name(&node.op);
                                 paint_node_text(&painter,draw_r,self.camera.zoom,&title,hint,palette.ink,color);
-                                hit.clone().on_hover_text(format!("{}\n单击查看算子详情",title));
-                                if hit.clicked() {
-                                    self.selected_lineage = Some(lineage_id.clone());
-                                    self.selected_operator = Some(node.id.clone());
-                                    self.show_right = true;
+                                let id=rc_core::card_library::operator_card_id(&g.lineage_id,&g.id,&node.id);
+                                let mut menu=0;
+                                hit.context_menu(|ui|{menu=canvas::node_menu(ui,db,space_db,&id);});
+                                if hit.clicked() || menu!=0 {
+                                    self.selected_lineage=Some(lineage_id.clone());
+                                    self.selected_operator=Some(node.id.clone());
+                                    self.show_right=menu==2;
+                                    if hit.double_clicked() || menu==1{canvas::request(ui,Inspect::Dive(id));}
+                                    else if hit.clicked(){canvas::preview(ui,id);}
                                 }
                             }
                         } else {
@@ -1906,6 +1877,7 @@ impl BaselinesState {
                             );
                         }
                         if bg_resp.clicked() {
+                            super::graph_canvas::request(ui,super::graph_canvas::Inspect::Close);
                             self.selected_lineage = None;
                             self.selected_operator = None;
                             self.show_right = false;
@@ -2018,14 +1990,15 @@ impl BaselinesState {
 
                         // Offset the two ends from data-flow ports so a manual link can
                         // also be seen between components that already have a solid edge.
+                        use super::graph_canvas::{self as canvas,Inspect,Wiring};
+                        let links=db.links.iter().filter(|l|l.role==Role::RelatedComponent && rects.contains_key(&l.from)&&rects.contains_key(&l.to)).cloned().collect::<Vec<_>>();
+                        let sockets=links.iter().enumerate().map(|(i,l)|(i.to_string(),l.from.clone(),l.to.clone())).collect::<Vec<_>>();
                         let dash=Stroke::new(2.0*self.camera.zoom.clamp(0.75,1.5),palette.hyp);
-                        for edge in db.links.iter().filter(|l|l.role==Role::RelatedComponent) {
-                            let (Some(a),Some(b))=(rects.get(&edge.from),rects.get(&edge.to)) else {continue;};
-                            let delta=b.center()-a.center();
-                            let (p,q)=if delta.x.abs()>delta.y.abs()*1.6{
-                                let offset=vec2(0.,a.height()*0.24);
-                                if delta.x>=0.{(a.right_center()+offset,b.left_center()+offset)}else{(a.left_center()+offset,b.right_center()+offset)}
-                            }else if delta.y>=0.{(a.center_bottom(),b.center_top())}else{(a.center_top(),b.center_bottom())};
+                        for (i,edge) in links.iter().enumerate(){
+                            let (a,b)=(rects[&edge.from],rects[&edge.to]);
+                            let idx=links[..i].iter().filter(|l|l.to==edge.to).count();
+                            let p=a.right_center();
+                            let q=canvas::port_at(b,idx,links.iter().filter(|l|l.to==edge.to).count());
                             if p.distance(q)>0.5{
                                 painter.extend(egui::Shape::dashed_line(&[p,q],dash,7.,4.));
                                 for end in [p,q]{painter.circle_filled(end,3.2,palette.hyp);}
@@ -2110,6 +2083,13 @@ impl BaselinesState {
                             else if comp.code_ref.is_some() {("已关联源码".to_owned(),palette.muted)}
                             else {("单击查看详情".to_owned(),palette.muted)};
                             let title = component_name(&comp.title);
+                            let hint=canvas::hint(db,&comp.lineage_id,hint);
+                            let mut menu=0;
+                            hit.context_menu(|ui|{menu=canvas::node_menu(ui,db,space_db,&comp.lineage_id);});
+                            if hit.secondary_clicked() || menu==2{
+                                self.selected_lineage=Some(comp.lineage_id.clone());self.edit_note_lin=None;
+                            }
+                            if menu==2{self.show_right=true;}
                             paint_node_text(&painter,draw_r,self.camera.zoom,&title,&hint,palette.ink,color);
                             if self.connecting {
                                 hit.clone().on_hover_text(if sel{"已选起点，点击另一组件"}else if self.selected_lineage.is_some(){"点击建立手动关联"}else{"选为起点"});
@@ -2124,45 +2104,25 @@ impl BaselinesState {
                                 });
                             }
 
-                            if self.connecting && (hit.clicked() || hit.double_clicked()) {
-                                if let Some(source)=self.selected_lineage.as_ref().filter(|id|rects.contains_key(*id)){
-                                    if source!=&comp.lineage_id {
-                                        connect_pair=Some((source.clone(),comp.lineage_id.clone()));
-                                        self.connecting=false;
-                                        self.show_right=true;
-                                    }
+                            if hit.double_clicked() || menu==1 || (c_cnt>0 && canvas::footer_clicked(&hit,r)) {
+                                self.edit_note_lin=None;
+                                self.status_hint=None;
+                                self.show_right=false;
+                                canvas::request(ui,Inspect::Close);
+                                if c_cnt>0 {
+                                    drill_req=Some(DrillLevel::SubComponents(comp.lineage_id.clone()));
+                                }else if let Some(gid)=&comp.static_graph_id {
+                                    drill_req=Some(DrillLevel::ComputeGraph{graph_id:gid.clone(),lineage_id:comp.lineage_id.clone()});
                                 }else{
-                                    self.selected_lineage=Some(comp.lineage_id.clone());
-                                    self.edit_note_lin=None;
+                                    canvas::request(ui,Inspect::Dive(comp.lineage_id.clone()));
                                 }
-                            }else if hit.double_clicked() || (c_cnt>0 && super::graph_canvas::footer_clicked(&hit,r)) {
-                                self.selected_lineage = Some(comp.lineage_id.clone());
-                                self.edit_note_lin = None;
-                                if c_cnt > 0 {
-                                    drill_req =
-                                        Some(DrillLevel::SubComponents(comp.lineage_id.clone()));
-                                    self.status_hint = None;
-                                } else if let Some(gid) = &comp.static_graph_id {
-                                    drill_req = Some(DrillLevel::ComputeGraph {
-                                        graph_id: gid.clone(),
-                                        lineage_id: comp.lineage_id.clone(),
-                                    });
-                                    self.status_hint = None;
-                                } else {
-                                    self.show_right = true;
-                                    self.status_hint = Some(if restricted {
-                                        format!("「{title}」没有子模块，可在详情中查看关联。")
-                                    } else {
-                                        format!("「{title}」没有子模块。可以创建改进版并添加子模块。")
-                                    });
-                                }
-                            } else if hit.clicked() {
-                                self.selected_lineage = Some(comp.lineage_id.clone());
-                                self.edit_note_lin = None;
-                                self.camera.inspect(ui,c_cnt>0 || comp.static_graph_id.is_some(),&mut self.show_right);
-                                self.status_hint = None;
+                            }else if hit.clicked(){
+                                self.selected_lineage=Some(comp.lineage_id.clone());
+                                self.edit_note_lin=None;
+                                self.show_right=false;
+                                self.status_hint=None;
+                                canvas::preview(ui,comp.lineage_id.clone());
                             }
-
                             if dragging {
                                 let base_pos = db
                                     .lineages
@@ -2185,6 +2145,18 @@ impl BaselinesState {
                             }
                         }
 
+                        if let Some(event)=canvas::wire_handles(ui,rect,&rects,&sockets,true){
+                            match event {
+                                Wiring::New(a,b)=>connect_pair=Some((a,b)),
+                                Wiring::Remove(id)=>remove_link=id.parse::<usize>().ok().and_then(|i|links.get(i)).cloned(),
+                                Wiring::Move(_,_)=>self.status_hint=Some("从输出端拖到另一组件可新建关联，输入端拖到空白处可断开虚线。".into()),
+                            }
+                        }
+                        bg_resp.context_menu(|ui|{
+                            if ui.button("适配画布").clicked(){self.camera.request_fit();ui.close();}
+                            if ui.button("查看版本详情").clicked(){canvas::request(ui,Inspect::Read(ver.id.clone()));ui.close();}
+                            canvas::related(ui,db,space_db,rects.keys().cloned().collect());
+                        });
                         if let Some(req) = drill_req {
                             self.drill = req;
                     self.show_right=false;
@@ -2194,6 +2166,7 @@ impl BaselinesState {
                         }
 
                         if bg_resp.clicked() {
+                            super::graph_canvas::request(ui,super::graph_canvas::Inspect::Close);
                             self.selected_lineage = None;
                             self.selected_operator = None;
                             self.show_right = false;
@@ -2211,6 +2184,7 @@ impl BaselinesState {
                 self.status_hint = Some("名称已更新，历史记录和实验关联保持不变。".into());
                 return Ok(());
             }
+            if let Some(link)=remove_link{component_link(db,submit,link,true)?;}
             if let Some((from,to))=connect_pair {
                 component_link(db,submit,Link::new(from,Role::RelatedComponent,to),false)?;
             }
@@ -2361,7 +2335,7 @@ impl BaselinesState {
                         .show(ui, |ui| -> Result<(), String> {
                         ui.set_width((right_w - 22.0).max(100.0));
                     ui.horizontal(|ui| {
-                        ui.strong("属性");
+                        ui.strong("编辑结构与映射");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                             if ui.small_button("收起").clicked() { self.show_right = false; }
                         });

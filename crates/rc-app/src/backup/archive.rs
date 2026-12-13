@@ -220,6 +220,7 @@ fn inventory(root: &Path) -> Result<(Space, Files)> {
                     .flat_map(|experiment| experiment.figures.iter().map(|f| &f.path)),
             )
             .chain(db.inbox.values().flat_map(|item| item.attachments.iter()))
+            .chain(db.project.iter().flat_map(|p|p.studio.assets()))
             .chain(images.iter());
         for reference in referenced {
             let path = Path::new(reference);

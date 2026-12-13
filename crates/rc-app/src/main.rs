@@ -69,7 +69,13 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
                     Some("board") => StartPage::Work(shell::Page::Board),
                     Some("version_path") => {result.tab=1; StartPage::Work(shell::Page::Statistics)}
                     Some("statistics") => StartPage::Work(shell::Page::Statistics),
-                    Some("overview" | "progress") => StartPage::Work(shell::Page::Overview),
+                    Some("overview") => StartPage::Work(shell::Page::Overview),
+                    Some("notebook") => {result.tab=5; StartPage::Work(shell::Page::Overview)}
+                    Some("subcards") => {result.tab=9; StartPage::Work(shell::Page::Overview)}
+                    Some("experiment_canvas") => {result.tab=6; StartPage::Work(shell::Page::Overview)}
+                    Some("comparison_canvas") => {result.tab=7; StartPage::Work(shell::Page::Overview)}
+                    Some("mixed_canvas") => {result.tab=8; StartPage::Work(shell::Page::Overview)}
+                    Some("progress") => {result.tab=4; StartPage::Work(shell::Page::Overview)}
                     Some("experiment_tree") => {result.tab=2; StartPage::Work(shell::Page::Overview)}
                     Some("components") => {result.tab=3; StartPage::Work(shell::Page::Overview)}
                     Some("version_tree") => {result.tab=1; StartPage::Work(shell::Page::Overview)}
@@ -105,7 +111,7 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
                     Some("splash") => StartPage::Splash,
                     _ => {
                         return Err(
-                            "--page 需要 overview|version_tree|experiment_tree|components|organize_maps|statistics|version_path|guide|settings|backup|today|board|space_domain|inbox|compare|domain|ideal|reasoning|metro|methods|method_maps|baselines|phenomena|observations|error_images|retests|research|predictions|solutions|experiments|comparisons|run_context|claims|evolution|runs_compare|cli|submissions|outputs|splash"
+                            "--page 需要 overview|notebook|subcards|experiment_canvas|comparison_canvas|mixed_canvas|version_tree|experiment_tree|components|organize_maps|statistics|version_path|guide|settings|backup|today|board|space_domain|inbox|compare|domain|ideal|reasoning|metro|methods|method_maps|baselines|phenomena|observations|error_images|retests|research|predictions|solutions|experiments|comparisons|run_context|claims|evolution|runs_compare|cli|submissions|outputs|splash"
                                 .into(),
                         )
                     }

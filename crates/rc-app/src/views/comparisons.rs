@@ -620,7 +620,7 @@ pub(super) fn metric_label(metric: &str) -> &str {
     }
 }
 
-pub(super) fn precise_value(value: f64, unit: &str) -> String {
+pub(crate) fn precise_value(value: f64, unit: &str) -> String {
     match unit {
         "percent" => format!("{value:.4}%"),
         "fraction" => format!("{:.4}%", value * 100.),

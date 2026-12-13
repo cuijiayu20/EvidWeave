@@ -81,6 +81,7 @@ entities!(
 );
 
 pub enum Change {
+    Studio { before:studio::Studio, after:studio::Studio },
     Entity {
         kind: Kind,
         id: Id,
@@ -129,6 +130,7 @@ impl Change {
             Self::Links { before, after } => before != after,
             Self::GapDoc { before, after } => before != after,
             Self::ContributionDoc { before, after } => before != after,
+            Self::Studio {before,after}=>before!=after,
             Self::Space { before, after } => before != after,
         }
     }
@@ -157,6 +159,10 @@ impl Change {
                 let doc = if forward { after } else { before };
                 store.save_contribution_doc(doc)?;
                 db.contribution_doc = doc.clone();
+            }
+            Self::Studio{before,after}=>{
+                let (from,to)=if forward{(before,after)}else{(after,before)};
+                studio::persist(store,db,from,to)?;
             }
             Self::Space { before, after } => {
                 let (from, to) = if forward {

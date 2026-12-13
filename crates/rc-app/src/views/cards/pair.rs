@@ -211,6 +211,7 @@ impl Canvas{
     fn draw_slot(&mut self,ui:&mut Ui,db:&Db,rect:Rect,i:usize,options:&[Outcome],peer:Option<&Outcome>,action:&mut Action){
         let p=Palette::from_ui(ui);
         let selected=self.slots.iter().filter_map(|s|s.experiment.clone()).collect::<BTreeSet<_>>();
+        let can_remove=self.slots.len()>2;
         let slot=&mut self.slots[i];
         let id=slot.experiment.as_deref();
         let mark=match i{0=>"A".to_owned(),1=>"B".to_owned(),_=>format!("{}",i+1)};
@@ -316,6 +317,23 @@ impl Canvas{
         ui.painter().galley(r.min+vec2(0.,if current.is_some(){221.}else{150.}),galley,p.muted);
         ui.painter().hline(r.x_range(),r.bottom()-32.,Stroke::new(1.,p.line));
         cell(ui,Rect::from_min_size(r.left_bottom()-vec2(0.,23.),vec2(w,24.)),"查看实验结果 →",14.,p.flow);
+        if hit.secondary_clicked(){self.selected=Some(eid.into());}
+        hit.context_menu(|menu|{
+            if menu.button("查看实验结果").clicked(){*action=Action::Enter(eid.into());menu.close();}
+            if let Some(row)=current{
+                if let Some(value)=row.value{
+                    if menu.button("复制数值").clicked(){
+                        menu.ctx().copy_text(precise_value(value,&row.unit));
+                        menu.close();
+                    }
+                }
+            }
+            if menu.button("交换左右位置").clicked(){
+                *action=Action::Swap(i,if i==0 {1}else{i-1});
+                menu.close();
+            }
+            if can_remove && menu.button("移出比较").clicked(){*action=Action::Remove(i);menu.close();}
+        });
         if hit.double_clicked() || (hit.clicked() && hit.interact_pointer_pos().is_some_and(|pt|pt.y>r.bottom()-32.)) {
             *action=Action::Enter(eid.into());
         } else if hit.clicked() { self.selected=Some(eid.into()); }
@@ -396,8 +414,8 @@ impl Canvas{
             ui.set_height((size.y-94.).min(if self.deeper.is_some()||self.slots.len()>2{744.}else{502.}));
             ui.horizontal(|ui|{
                 if self.deeper.is_some(){
-                    if ui.button("← 返回比较画布").clicked(){self.deeper=None;}
-                }else{ui.heading("比较画布");}
+                    if ui.button("← 返回指标明细").clicked(){self.deeper=None;}
+                }else{ui.heading("指标明细");}
                 ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
                     if ui.button("关闭").clicked(){close=true;}
                     ui.menu_button("关联记录 ▾",|ui|{

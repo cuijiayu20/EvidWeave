@@ -6,7 +6,7 @@ use crate::{
 use egui::{Align, Button, Context, Frame, Label, Layout, RichText, ScrollArea};
 use std::path::Path;
 
-fn inspect_command(path: &str, src: &str) -> String {
+pub(crate) fn inspect_command(path: &str, src: &str) -> String {
     let quoted = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
     let mut cmd = format!("rc-cli inspect {}", quoted(path));
     if path != src {

@@ -14,6 +14,8 @@ pub mod draft;
 pub mod tools;
 pub mod tree;
 pub use catalog::{version_name, Location};
+pub fn operator_card_id(lineage:&str,graph:&str,node:&str)->Id {catalog::key(&["op",lineage,graph,node])}
+pub fn step_card_id(map:&str,node:&str)->Id {catalog::step(map,node)}
 pub use frameworks::{frameworks, Framework};
 
 pub const TYPES: &[Kind] = &[
@@ -60,6 +62,7 @@ pub struct Entry {
 
 #[derive(Default)]
 pub struct CardLibrary {
+    pub computations: BTreeMap<Id, crate::studio::flow::Flow>,
     pub issue_cards: BTreeMap<Id, Id>,
     issue_details: std::collections::BTreeSet<Id>,
     pub frameworks: BTreeMap<Id, Framework>,

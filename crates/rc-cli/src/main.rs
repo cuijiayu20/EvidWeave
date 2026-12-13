@@ -8,7 +8,10 @@ use std::{
     process::ExitCode,
 };
 
-const USAGE: &str = "rc-cli guide                                    # 查看项目操作示例和命令说明
+const USAGE: &str = "rc-cli ai --help                               # 卡片、计算图与项目总览
+rc-cli ai <项目> list|get <ID>|overview|preview @plan.json|apply @plan.json [--json]
+rc-cli guide                                    # 查看项目操作示例和命令说明
+rc-cli canvas <项目> list|get <卡片ID>|preview @plan.json|apply @plan.json [--space 空间目录] [--json]
 rc-cli inspect <项目或空间目录> [--json]         # 导出项目概览、版本研究链与差异摘要
 rc-cli list <项目或空间目录> <kind> [--json]     # 列出指定类型全部实体或 link
 rc-cli get <项目或空间目录> <id> [--space 空间目录] [--json]  # 读取实体、入出关系（版本附带研究链与父版本 diff）
@@ -116,6 +119,34 @@ fn resolved(path: &Path) -> Result<PathBuf, String> {
     Ok(resolved(parent)?.join(path.file_name().ok_or("无效目标路径")?))
 }
 
+const AI_HELP:&str=r#"研脉 · 仅编辑卡片与项目总览
+  rc-cli ai <项目> list [--search 关键词]  查找卡片
+  rc-cli ai <项目> get <ID>                查看正文、关系、计算图和梯度
+  rc-cli ai <项目> overview                获取项目总览及配置
+  rc-cli ai <项目> example --json           输出含计算图和总览的计划，不写入
+  rc-cli ai <项目> preview @plan.json      预览，校验后不写入
+  rc-cli ai <项目> apply @plan.json        按 revision 原子提交
+  rc-cli overview <项目>                   查看总览
+可加 --json 读取完整数据。ai 子命令可加 --space <目录>。
+计划字段为 revision 和 steps。允许 card、record、computation、overview、reset_overview。
+示例见 skills/evidweave-cli/references/plan.md。"#;
+fn show_ai(v:&serde_json::Value,json:bool){
+    if json {println!("{}",serde_json::to_string_pretty(v).unwrap());return}
+    if let Some(stats)=v.get("stats"){
+        println!("{}   {} 项实验 · 已测 {} · 未测 {}",v["config"]["title"].as_str().unwrap_or_default(),stats["experiments"],stats["measured"],stats["todo"]);
+        if let Some(items)=v["config"]["panels"].as_array(){for p in items{
+            let name=p["title"].as_str().filter(|s|!s.is_empty()).or_else(||p["kind"].as_str()).unwrap_or("");
+            println!("  {name}");
+        }}
+    }else if let Some(changes)=v["changes"].as_array(){
+        println!("{}",if v["saved"]==true{"已保存"}else{"仅预览"});
+        for c in changes{println!("{}  {}",c["action"].as_str().unwrap_or(""),c["id"].as_str().unwrap_or("")); }
+    }else if let Some(cards)=v["cards"].as_array(){
+        for c in cards{println!("{}  {}  {}",c["id"].as_str().unwrap_or(""),c["type"].as_str().unwrap_or(""),c["title"].as_str().unwrap_or("")); }
+    }else{println!("{}",serde_json::to_string_pretty(v).unwrap());return}
+    if let Some(rev)=v["revision"].as_str(){println!("revision  {rev}");}
+}
+
 fn run(args: &[String]) -> Result<bool, String> {
     let as_json = args.iter().any(|a| a == "--json");
     let mut clean: Vec<String> = args
@@ -138,7 +169,7 @@ fn run(args: &[String]) -> Result<bool, String> {
         }
     }
     let mut context = None;
-    if matches!(clean.first().map(String::as_str), Some("get" | "delete")) {
+    if matches!(clean.first().map(String::as_str), Some("get" | "delete" | "canvas" | "ai" | "overview")) {
         if let Some(index) = clean.iter().position(|arg| arg == "--space") {
             let dir = clean
                 .get(index + 1)
@@ -164,6 +195,49 @@ fn run(args: &[String]) -> Result<bool, String> {
         [cmd] if cmd == "guide" => {
             println!("{}", ai_ops::AI_GUIDE);
             Ok(true)
+        }
+        [cmd] if cmd=="ai" || cmd=="overview"=>{println!("{AI_HELP}");Ok(true)}
+        [cmd,flag] if matches!(cmd.as_str(),"ai"|"overview") && matches!(flag.as_str(),"-h"|"--help")=>{println!("{AI_HELP}");Ok(true)}
+        [cmd,root] if cmd=="overview"=>{
+            let db=load_for_export(root,false)?;
+            let st=&db.project.as_ref().ok_or("请选择项目")?.studio;
+            let g=rc_core::studio::Library::new(&db,&Default::default(),st);
+            let data=rc_core::studio::plan::dashboard(&db,&g,st);
+            show_ai(&data,as_json);
+            Ok(true)
+        }
+        [cmd,root,action,rest @ ..] if cmd=="canvas"||cmd=="ai"=>{
+            let store=Store::new(root);
+            let mut db=load_for_export(root,false)?;
+            let space=if let Some(path)=context.as_deref(){
+                let data=load_for_export(&path.to_string_lossy(),true)?;
+                if !data.space.as_ref().unwrap().projects.iter().any(|p|p.id==db.project.as_ref().unwrap().id && path.join(&p.path).canonicalize().is_ok_and(|p| Some(p)==store.root().canonicalize().ok())){return Err("当前项目未在该空间登记".into());}
+                data
+            }else{Default::default()};
+            use rc_core::studio::plan;
+            let st=&db.project.as_ref().unwrap().studio;
+            let result=match (action.as_str(),rest){
+                ("example",[])=>plan::example(&db,st)?,
+                ("overview",[])=>plan::dashboard(&db,&rc_core::studio::Library::new(&db,&space,st),st),
+                ("list",[])=>plan::inspect(&db,&space,st,None)?,
+                ("list", [flag,term]) if flag=="--search"=>{
+                    let mut data=plan::inspect(&db,&space,st,None)?;
+                    let q=term.to_lowercase();
+                    if let Some(cards)=data["cards"].as_array_mut(){
+                        cards.retain(|c|format!("{} {}",c["title"],c["type"]).to_lowercase().contains(&q));
+                    }
+                    data
+                }
+                ("get",[id])=>plan::inspect(&db,&space,st,Some(id))?,
+                ("preview"|"apply",[arg])=>{
+                    let file=arg.strip_prefix('@').ok_or("请使用 @plan.json")?;
+                    let raw=std::fs::read_to_string(file).map_err(|e|e.to_string())?;
+                    if cmd=="ai"{plan::execute_ai(&store,&mut db,&space,&raw,action=="apply")?}
+                    else{plan::execute(&store,&mut db,&space,&raw,action=="apply")?}
+                }
+                _=>return Err(if cmd=="ai"{AI_HELP}else{"用法见 rc-cli guide 中的 canvas"}.into())
+            };
+            show_ai(&result,as_json||cmd=="canvas");Ok(true)
         }
         [cmd, root] if cmd == "inspect" => ai_ops::cmd_inspect(Path::new(root), &source(root), as_json),
         [cmd, root, kind] if cmd == "list" => ai_ops::cmd_list(Path::new(root), kind, as_json),

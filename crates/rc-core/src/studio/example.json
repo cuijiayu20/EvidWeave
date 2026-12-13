@@ -1,0 +1,16 @@
+{
+  "loss": "loss",
+  "nodes": [
+    {"id":"x","label":"输入 x","op":"input","value":3},
+    {"id":"w","label":"权重 w","op":"input","value":2},
+    {"id":"b","label":"偏置 b","op":"input","value":-1},
+    {"id":"wx","label":"乘积 w × x","op":"mul","inputs":["w","x"]},
+    {"id":"y","label":"输出 y","op":"add","inputs":["wx","b"]},
+    {"id":"loss","label":"损失 y²","op":"mul","inputs":["y","y"]}
+  ],
+  "animation":{
+    "step_ms":950,
+    "captions":{"y":"乘积加上偏置，得到预测值。","loss":"将输出平方，作为本例的损失。"},
+    "reverse_captions":{"loss":"从损失出发，初始梯度为 1。","y":"平方运算的两个输入都来自 y，两路梯度相加。","w":"权重梯度等于输出梯度乘以输入 x。"}
+  }
+}

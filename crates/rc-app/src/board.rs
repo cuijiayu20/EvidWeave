@@ -254,18 +254,18 @@ impl BoardState {
                 .filter(|(id, _)| id == &node.id)
                 .map(|(_, p)| *p)
                 .unwrap_or(node.pos);
-            let bounds = |p: Pos| Rect::from_min_size(origin + vec2(p.x, p.y), vec2(206.0, 82.0));
+            let bounds = |p: Pos| Rect::from_min_size(origin + vec2(p.x, p.y), vec2(218.0, 104.0));
             let response = ui
                 .interact(
                     bounds(pos).intersect(surface),
                     ui.scope_id().with(("board-node", &node.id)),
                     Sense::click_and_drag(),
                 )
-                .on_hover_text(if node.question {
+                .on_hover_text(format!("{}\n{}", node.title, if node.question {
                     "点击编辑问题 · 拖动调整位置"
                 } else {
                     "点击打开项目 · 拖动调整位置"
-                });
+                }));
             if response.dragged() {
                 let delta = response.drag_delta();
                 pos = Pos::new(pos.x + delta.x, pos.y + delta.y);
@@ -345,15 +345,16 @@ impl BoardState {
                 FontId::proportional(theme::CAPTION),
                 accent,
             );
-            clip.text(
-                top + vec2(0.0, 18.0),
-                Align2::LEFT_TOP,
-                &node.title,
+            let mut title = egui::text::LayoutJob::simple(
+                node.title.clone(),
                 FontId::proportional(theme::TITLE),
                 ink,
+                rect.width() - 26.0,
             );
+            title.wrap.max_rows = 2;
+            clip.galley(top + vec2(0.0, 19.0), paint.layout_job(title), ink);
             clip.text(
-                top + vec2(0.0, 44.0),
+                top + vec2(0.0, 64.0),
                 Align2::LEFT_TOP,
                 &node.detail,
                 FontId::proportional(theme::CAPTION),
@@ -381,8 +382,13 @@ impl BoardState {
             let summary = match Store::new(&path).load() {
                 Ok((db, _)) if db.project.as_ref().is_some_and(|p| p.id == project.id) => {
                     let title = db.project.as_ref().unwrap().name.clone();
-                    let cards = db.cards.len().saturating_sub(db.models.len());
-                    let detail = format!("{} 个模型  ·  {} 张卡片", db.models.len(), cards);
+                    let models = db.baselines.keys()
+                        .filter(|id| !crate::views::evaluation_tools::is_tool_model(&db, id))
+                        .count();
+                    let detail = format!(
+                        "{} 个模型  ·  {} 项实验  ·  {} 个问题",
+                        models, db.experiments.len(), db.questions.len()
+                    );
                     let questions = db
                         .questions
                         .values()

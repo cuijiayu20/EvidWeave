@@ -1,7 +1,7 @@
 //! Project-local views of a graph. Only the version parent relation is recursive.
 //! The same evidence can be reached from several branches, never copied on disk.
 mod version_actions;
-pub(super) mod desk;
+pub(crate) mod desk;
 pub(crate) mod progress;
 mod versions;
 mod catalog;
@@ -21,7 +21,7 @@ use rc_core::RunRole;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
-enum View {
+pub(crate) enum View {
     #[default]
     Experiments,
     Versions,
@@ -31,6 +31,7 @@ enum View {
 
 pub(crate) struct TreeLocation {
     progress: bool,
+    analysis: bool,
     filter: desk::Filter,
     recent: bool,
     view: Option<View>,
@@ -42,11 +43,13 @@ pub(crate) struct TreeLocation {
 #[derive(Default)]
 pub struct ProjectTree {
     pub(crate) progress: progress::Dashboard,
+    pub(crate) analysis: bool,
     filter: desk::Filter,
     recent: bool,
     show_purpose: bool,
     catalog: catalog::Catalog,
     reveal: Option<Id>,
+    compare_anchor: Option<Id>,
     pub(crate) created_experiment:Option<Id>,
     view: Option<View>,
     model: Option<Id>,
@@ -829,6 +832,7 @@ impl ProjectTree {
     pub(crate) fn location(&self) -> TreeLocation {
         TreeLocation {
             progress:self.progress.open,
+            analysis:self.analysis,
             filter: self.filter, recent: self.recent,
             view: self.view, model: self.model.clone(),
             query: self.query.clone(), context: self.context.clone(),
@@ -836,6 +840,7 @@ impl ProjectTree {
     }
     pub(crate) fn restore(&mut self, location: TreeLocation) {
         self.progress.open = location.progress;
+        self.analysis=location.analysis;
         self.filter = location.filter;
         self.recent = location.recent;
         self.view = location.view;
@@ -856,6 +861,25 @@ impl ProjectTree {
         self.view = Some(View::Experiments);
         self.query.clear();
         self.model = None;
+    }
+
+    pub(crate) fn section(&self,db:&Db)->Option<View>{
+        (!self.progress.open).then(||self.current_view(db))
+    }
+
+    pub(crate) fn select_section(&mut self, next:Option<View>){
+        self.progress.open=next.is_none();
+        self.analysis=false;
+        if let Some(view)=next {
+            if self.view!=Some(view){
+                self.model=None;
+                self.query.clear();
+                self.mini_selection=None;
+            }
+            self.view=Some(view);
+        }
+        self.compare_anchor=None;
+        self.context=None;
     }
 
     pub(crate) fn research_view(&self) -> bool {self.view==Some(View::Questions)}
@@ -1350,144 +1374,85 @@ impl ProjectTree {
         let project = db.project.as_ref()?;
         let p = Palette::from_ui(ui);
         let mut jump = None;
-        let mut view = self.current_view(db);
-        theme::card_frame(&p)
-            .inner_margin(egui::Margin::symmetric(16, 13))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let w = (ui.available_width() - 342.).max(140.);
-                    ui.allocate_ui_with_layout(
-                        vec2(w, 36.),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.add(
-                                egui::Label::new(theme::text(&project.name, 21.).strong())
-                                    .truncate(),
-                            )
-                            .on_hover_text(&project.name);
-                            if ui.available_width() > 195. {
-                                ui.add_space(10.);
-                                badge(
-                                    ui,
-                                    &format!("{} 项实验", db.experiments.len()),
-                                    p.flow,
-                                    p.flow_bg,
-                                );
-                                badge(
-                                    ui,
-                                    &format!("{} 次运行", db.runs.len()),
-                                    p.muted,
-                                    p.bg,
-                                );
-                                badge(
-                                    ui,
-                                    &format!(
-                                        "{} 个模型",
-                                        db.baselines
-                                            .keys()
-                                            .filter(|id| !evaluation_tools::is_tool_model(db, id))
-                                            .count()
-                                    ),
-                                    p.muted,
-                                    p.bg,
-                                );
-                            }
-                        },
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (label, edit) = if !self.progress.open && view == View::Versions {
-                            ("＋ 新建模型", Edit::Model)
-                        } else if self.progress.open {
-                            ("＋ 新建实验", self.progress.new_experiment())
-                        } else {
-                            ("＋ 新建实验", Edit::Experiment(None))
-                        };
-                        if theme::primary_button_sized(ui, label, vec2(108., 33.)).clicked() {
-                            jump = Some(Jump::EditTree(edit));
-                        }
-                        if let Some(target) = super::experiment_scope::compare_button(ui, db, None)
-                        {
-                            jump = Some(target);
-                        }
-                    });
-                });
-                ui.add_space(8.);
-                ui.horizontal_wrapped(|ui| {
-                    theme::segmented_bar(ui, |ui| {
-                        if theme::segment(ui, self.progress.open, "研究进展").clicked() {
-                            self.progress.open = true;
-                            self.context = None;
-                        }
-                        for (mode, label) in [
-                            (View::Experiments, "实验树"),
-                            (View::Versions, "版本树"),
-                            (View::Components, "组件"),
-                            (View::Questions, "研究问题"),
-                        ] {
-                            if theme::segment(ui, !self.progress.open && view == mode, label)
-                                .clicked()
-                            {
-                                view = mode;
-                                self.progress.open = false;
-                                self.view = Some(view);
-                                self.query.clear();
-                                self.model = None;
-                                if view == View::Versions {
-                                    self.expanded.retain(|key, _| !key.starts_with("Versions/"));
-                                }
-                            }
-                        }
-                    });
-                    if self.progress.open {
-                        return;
-                    }
-                    ui.add_space(4.);
-                    if view == View::Versions {
-                        self.model_picker(ui, db);
-                    }
-                    if view == View::Components {
-                        self.catalog.selector(ui, db);
-                    }
-                    let search = ui.add(
-                        egui::TextEdit::singleline(&mut self.query)
-                            .hint_text(match view {
-                                View::Components => "搜索组件、作用或源码",
-                                View::Experiments => "搜索实验、版本或结果",
-                                View::Versions => "搜索模型或版本",
-                                View::Questions => "搜索问题或实验",
-                            })
-                            .desired_width(184.),
-                    );
-                    if ui.memory(|m| m.top_modal_layer().is_none())
-                        && ui
-                            .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
-                    {
-                        search.request_focus();
-                    }
-                    if search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        self.query.clear();
-                    }
-                    search.on_hover_text("⌘F 搜索当前列表，Esc 清空搜索");
-                    if !self.query.is_empty() && theme::chip_button(ui, "清空").clicked() {
-                        self.query.clear();
-                    }
-                    if view == View::Experiments {
-                        self.filter.picker(ui);
-                        if theme::segment(ui, self.recent, "最近更新")
-                            .on_hover_text("按实验记录的更新时间排序，再点一次恢复编号顺序")
-                            .clicked()
-                        {
-                            self.recent = !self.recent;
-                        }
-                    }
-                    if view == View::Components {
-                        return;
-                    }
-                    self.add_menu(ui, db, &mut jump, false);
-                });
+        if self.compare_anchor.is_some() && !egui::Popup::is_any_open(ui.ctx()) && !ui.ctx().text_edit_focused() && ui.memory(|m|m.top_modal_layer().is_none()) &&
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE,egui::Key::Escape)){
+            self.compare_anchor=None;
+        }
+        let view=self.current_view(db);
+        let (label,title)=match self.section(db) {
+            None=>("OVERVIEW","研究进展"),
+            Some(View::Experiments)=>("EXPERIMENTS","项目实验"),
+            Some(View::Versions)=>("VERSIONS","版本树"),
+            Some(View::Questions)=>("QUESTIONS","研究问题"),
+            Some(View::Components)=>("COMPONENTS","组件目录"),
+        };
+        ui.horizontal(|ui|{
+            ui.vertical(|ui|{
+                ui.spacing_mut().item_spacing.y=3.;
+                ui.label(theme::text(label,10.5).monospace().color(p.muted).extra_letter_spacing(1.7));
+                ui.label(theme::text(title,27.).strong().color(p.ink));
             });
-        ui.add_space(10.);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                let (text,edit)=if self.progress.open {
+                    ("＋ 新建实验",self.progress.new_experiment())
+                }else if view==View::Versions {
+                    ("＋ 新建模型",Edit::Model)
+                }else {
+                    ("＋ 新建实验",Edit::Experiment(None))
+                };
+                if theme::primary_button_sized(ui,text,vec2(110.,34.)).clicked() {
+                    jump=Some(Jump::EditTree(edit));
+                }
+                if (self.progress.open||view==View::Experiments) && db.experiments.len()>1 {
+                    if let Some(anchor)=self.compare_anchor.as_ref().and_then(|id|db.experiments.get(id)){
+                        if ui.button("取消比较").on_hover_text("或按 Esc").clicked(){
+                            self.compare_anchor=None;
+                        }else if ui.button("选择另一项实验").on_hover_text(&anchor.title).clicked(){
+                            jump=Some(Jump::CompareExperiments(vec![anchor.id.clone()]));
+                            self.compare_anchor=None;
+                        }
+                    }else if let Some(next)=super::experiment_scope::compare_button(ui,db,None){
+                        jump=Some(next);
+                    }
+                }
+            });
+        });
+        ui.add_space(12.);
+        if !self.progress.open{
+            ui.horizontal_wrapped(|ui|{
+                if view==View::Components {self.catalog.selector(ui,db);}
+                let search=ui.add(egui::TextEdit::singleline(&mut self.query)
+                    .hint_text(match view{
+                        View::Components=>"搜索组件、作用或源码",
+                        View::Experiments=>"搜索实验、版本或结果",
+                        View::Versions=>"搜索模型或版本",
+                        View::Questions=>"搜索问题或实验",
+                    }).desired_width(230.));
+                if ui.memory(|m|m.top_modal_layer().is_none()) &&
+                    ui.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND,egui::Key::F)){
+                    search.request_focus();
+                }
+                if search.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Escape)){self.query.clear();}
+                search.on_hover_text("⌘F 搜索，Esc 清空");
+                if !self.query.is_empty() && ui.link("清空").clicked(){self.query.clear();}
+                if view==View::Versions {self.model_picker(ui,db);}
+                if view==View::Experiments {
+                    self.filter.picker(ui);
+                    egui::ComboBox::from_id_salt("experiment_order").width(99.)
+                        .selected_text(if self.recent {"最近更新"}else{"默认排序"})
+                        .show_ui(ui,|ui|{
+                            ui.selectable_value(&mut self.recent,false,"默认排序");
+                            ui.selectable_value(&mut self.recent,true,"最近更新");
+                        });
+                }
+                if view!=View::Components{
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui|{
+                        self.add_menu(ui,db,&mut jump,false);
+                    });
+                }
+            });
+            ui.add_space(9.);
+        }
         if self.progress.open {return jump;}
         if view == View::Components{
             if let Some(target)=self.catalog.show(ui,db,&mut self.query,root){
@@ -1654,7 +1619,7 @@ impl ProjectTree {
                                 ui.label(label);
                             }
                             if let Some(experiment) = &item.experiment {
-                                if ui.small_button("对比").on_hover_text("将实验放入比较画布").clicked() {
+                                if ui.small_button("对比").on_hover_text("在工作画布添加比较卡").clicked() {
                                     dest=Some(Jump::CompareExperiments(vec![experiment.clone()]));
                                 }
                                 ui.menu_button("···",|ui|desk::more(ui,experiment,&mut dest));
@@ -1875,7 +1840,8 @@ mod tests {
         for mini in [false, true] {
             let ctx = egui::Context::default();
             let label = "v1 · q";
-            assert_eq!(experiment46_click(&ctx, &mut tree, &db, mini, label), architecture(&db, "mv_a1"));
+            let expected=if mini {architecture(&db,"mv_a1")}else{Some(Jump::VersionExperiments("mv_a1".into()))};
+            assert_eq!(experiment46_click(&ctx, &mut tree, &db, mini, label), expected);
         }
     }
 

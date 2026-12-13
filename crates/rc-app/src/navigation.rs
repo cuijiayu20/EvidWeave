@@ -132,7 +132,7 @@ impl Page {
     }
 }
 
-fn related_pages(page: Page) -> &'static [Page] {
+pub(crate) fn related_pages(page: Page) -> &'static [Page] {
     use Page::*;
     match page {
         Compare => &[Phenomena, Ideal],
@@ -158,17 +158,11 @@ pub fn related_work(ui: &mut Ui, page: Page) -> Option<Page> {
         return None;
     }
     let mut open = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.weak("相关工作");
-        for &destination in pages {
-            if crate::theme::chip_button(ui, destination.name())
-                .on_hover_text(destination.help())
-                .clicked()
-            {
-                open = Some(destination);
-            }
+    for &destination in pages {
+        if ui.button(destination.name()).on_hover_text(destination.help()).clicked() {
+            open=Some(destination);
         }
-    });
+    }
     open
 }
 

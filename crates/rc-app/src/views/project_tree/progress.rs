@@ -221,6 +221,22 @@ impl Canvas<'_> {
                 egui::StrokeKind::Inside,
             );
         }
+        if hit.secondary_clicked(){self.pick(id);}
+        hit.context_menu(|menu|{
+            if self.db.experiments.contains_key(id){
+                let mut dest=None;
+                super::desk::more(menu,id,&mut dest);
+                if let Some(jump)=dest {self.action=Some(Next::Open(jump));}
+            }else if target(self.db,id).is_some() && menu.button("打开详情").clicked(){
+                self.go(id);
+                menu.close();
+            }
+            if menu.button("复制内容").clicked(){
+                let text=[title,body].into_iter().filter(|s|!s.trim().is_empty()).collect::<Vec<_>>().join("\n");
+                menu.ctx().copy_text(text);
+                menu.close();
+            }
+        });
         if hit.double_clicked() {
             self.go(id);
         } else if hit.clicked() {

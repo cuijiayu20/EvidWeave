@@ -509,6 +509,8 @@ pub struct DomainRevision {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
+    #[serde(default,skip_serializing_if="crate::studio::Studio::empty")]
+    pub studio:crate::studio::Studio,
     pub id: Id,
     pub name: String,
     pub domain_model_id: Id,

@@ -628,6 +628,7 @@ impl Store {
         let domain = add_model(&mut db, ModelKind::Domain, "领域模型");
         let ideal = add_model(&mut db, ModelKind::Ideal, "理想模型");
         db.project = Some(Project {
+            studio:Default::default(),
             id: new_id(Kind::Project),
             name: name.to_string(),
             domain_model_id: domain,

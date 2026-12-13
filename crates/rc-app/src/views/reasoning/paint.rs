@@ -302,6 +302,7 @@ impl Canvas {
         bg: &egui::Response,
         graph: &Graph,
         db: &Db,
+        space:&Db,
         sides: [&[(Id, String)]; 2],
         p: &Palette,
     ) -> Option<Id> {
@@ -500,14 +501,47 @@ impl Canvas {
                 .interact(r, canvas.scope_id().with(&tile.id), Sense::click_and_drag())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(format!(
-                    "{}\n单击看属性，双击打开详情",
+                    "{}\n单击看属性，双击进子卡，右键查看记录",
                     library::title(&graph.nodes[&tile.id])
                 ));
-            if hit.clicked() || hit.drag_started() {
+            if hit.clicked() || hit.secondary_clicked() || hit.drag_started() {
                 self.select(&tile.id);
             }
+            hit.context_menu(|menu|{
+                menu.set_min_width(152.);
+                let node=&graph.nodes[&tile.id];
+                if menu.button("进入子卡片").clicked(){self.card_request=Some((tile.id.clone(),true));menu.close();}
+                use crate::views::graph_canvas as canvas;
+                if menu.button("查看详情").clicked(){canvas::request(menu,canvas::Inspect::Read(tile.id.clone()));menu.close();}
+                if menu.button("写笔记").clicked(){canvas::request(menu,canvas::Inspect::Edit(tile.id.clone()));menu.close();}
+                canvas::related(menu,db,space,vec![tile.id.clone()]);
+                if menu.button(if node.kind==Kind::Experiment {"查看实验结果"} else {"打开原始资料"}).clicked(){
+                    open=Some(tile.id.clone());menu.close();
+                }
+                if menu.button("以此为中心").on_hover_text("只展开这张卡的直接联系").clicked(){
+                    self.explore(&tile.id);
+                    menu.close();
+                }
+                if edit::can_link(node.kind) && menu.button("连接已有卡片").clicked(){
+                    self.draft=Some(edit::Draft::link(&tile.id));
+                    menu.close();
+                }
+                if menu.button("复制标题").clicked(){
+                    menu.ctx().copy_text(library::title(node).to_string());
+                    menu.close();
+                }
+                if self.center!=tile.id {
+                    menu.separator();
+                    if menu.button("移出画布").on_hover_text("原始卡片及关联仍保存在卡片库").clicked(){
+                        self.select(&tile.id);
+                        self.remove(graph);
+                        menu.close();
+                    }
+                }
+            });
             if hit.double_clicked() {
-                open = Some(tile.id.clone());
+                crate::views::graph_canvas::request(ui,crate::views::graph_canvas::Inspect::Close);
+                self.card_request=Some((tile.id.clone(),true));
             }
             if hit.dragged() {
                 let d = hit.drag_delta() / z;

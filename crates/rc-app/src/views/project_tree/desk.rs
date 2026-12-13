@@ -74,6 +74,8 @@ fn columns(w:f32)->[f32;3]{
 }
 pub(super) fn more(ui:&mut Ui,id:&str,jump:&mut Option<Jump>) {
     for (label,target) in [
+        ("查看结果",Jump::ExperimentResults(id.into())),
+        ("在工作画布比较",Jump::CompareExperiments(vec![id.into()])),
         ("实验详情",Jump::Experiment(id.into())),
         ("编辑记录",Jump::EditTree(Edit::Record(id.into()))),
         ("关联版本和运行",Jump::EditExperimentLinks(id.into())),
@@ -124,7 +126,7 @@ impl ProjectTree {
             .show(ui, |ui| {
         ui.spacing_mut().item_spacing.y=0.;
         let (h,_)=ui.allocate_exact_size(vec2(ui.available_width(),38.),Sense::hover());
-        ui.painter().rect_filled(h,8,p.bg);
+        ui.painter().rect_filled(h,6,p.bg);
         let [question,count,action]=columns(h.width());
         cell(ui,span(h,32.,question-3.),&format!("实验名称   {}",items.len()),13.,p.muted);
         if h.width()>=710. {
@@ -154,7 +156,7 @@ impl ProjectTree {
                 ui.push_id(&e.id,|ui|{
                     let key=format!("Experiments/{}",item.key);
                     let mut open=self.branch_open(&key,item,false);
-                    let (r,_)=ui.allocate_exact_size(vec2(ui.available_width(),48.),Sense::hover());
+                    let (r,_)=ui.allocate_exact_size(vec2(ui.available_width(),54.),Sense::hover());
                     if self.reveal.as_ref()==Some(&e.id){
                         ui.scroll_to_rect(r,Some(Align::Min));
                         self.reveal=None;
@@ -162,7 +164,18 @@ impl ProjectTree {
                     let [q,count,a]=columns(r.width());
                     let button=ui.interact(span(r,30.,a-1.),ui.scope_id().with("open"),Sense::click())
                         .on_hover_cursor(CursorIcon::PointingHand);
-                    let mut dest=button.clicked().then(||Jump::ExperimentResults(e.id.clone()));
+                    let mut dest=None;
+                    let anchor=self.compare_anchor.as_deref()==Some(&e.id);
+                    if button.clicked(){
+                        if let Some(other)=self.compare_anchor.take() {
+                            if other!=e.id { dest=Some(Jump::CompareExperiments(vec![other,e.id.clone()])); }
+                        } else if ui.input(|i|i.modifiers.command) && db.experiments.len()>1 {
+                            self.compare_anchor=Some(e.id.clone());
+                        } else {
+                            dest=Some(Jump::ExperimentResults(e.id.clone()));
+                        }
+                    }
+                    let hover=ui.rect_contains_pointer(r);
                     if !item.children.is_empty() && ui.interact(span(r,0.,30.),ui.scope_id().with("expand"),Sense::click())
                         .on_hover_cursor(CursorIcon::PointingHand).on_hover_text("展开或收起结果指标").clicked(){
                         open=!open;
@@ -172,8 +185,8 @@ impl ProjectTree {
                         e.result.iter().map(|b|b.text.trim()).find(|t|!t.is_empty()).unwrap_or(if counts.evals>0 {"已有评测，点击查看结果"}else{"尚无结果"})
                     }else{e.purpose.trim()};
                     if ui.is_rect_visible(r) {
-                        if open || button.hovered() {
-                            ui.painter().rect_filled(r,7,if open {p.flow_bg}else{p.bg});
+                        if open || hover || anchor {
+                            ui.painter().rect_filled(r,7,if open || anchor {p.flow_bg}else{p.bg});
                         }
                         if !item.children.is_empty() {
                             ui.painter().text(pos2(r.left()+16.,r.center().y),Align2::CENTER_CENTER,if open {"▾"}else{"▸"},FontId::proportional(16.),p.muted);
@@ -183,17 +196,19 @@ impl ProjectTree {
                             cell(ui,span(r,q,count-18.),if summary.is_empty(){"—"}else{summary},13.5,p.muted);
                         }
                         cell(ui,span(r,count,a-4.),&item.children.len().to_string(),14.,p.muted);
-                        if db.experiments.len()>1 && slot(ui,span(r,a,a+62.),"compare")
-                        .add(egui::Button::new(theme::text("对比",13.).color(p.flow).strong()).corner_radius(6).min_size(vec2(52.,26.)))
-                        .on_hover_text("放入比较画布，再选择另一项实验").clicked(){
-                            dest=Some(Jump::CompareExperiments(vec![e.id.clone()]));
+                        if (hover || anchor) && db.experiments.len()>1 && slot(ui,span(r,a,a+62.),"compare")
+                        .add(egui::Button::new(theme::text(if anchor {"取消"}else{"对比"},13.).color(p.flow).strong()).corner_radius(6).min_size(vec2(52.,26.)))
+                        .on_hover_text("创建比较卡，继续拖入其他实验").clicked(){
+                            if let Some(other)=self.compare_anchor.take(){
+                                if other!=e.id {dest=Some(Jump::CompareExperiments(vec![other,e.id.clone()]));}
+                            }else{dest=Some(Jump::CompareExperiments(vec![e.id.clone()]));}
                         }
                         slot(ui,span(r,a+62.,r.width()),"more").menu_button("···",|ui|more(ui,&e.id,&mut dest))
                             .response.on_hover_text("实验详情、编辑记录和关联运行");
                         button.context_menu(|ui|more(ui,&e.id,&mut dest));
-                        button.on_hover_text(format!("点击查看实验结果\n{}\n{}",item.title,summary));
+                        button.on_hover_text(format!("{}\n{}\n单击看结果，⌘ 单击选为比较起点，右键查看更多",item.title,summary));
                     }
-                    if let Some(target)=dest{self.context=Some(e.id.clone());*jump=Some(target);}
+                    if let Some(target)=dest{self.compare_anchor=None;self.context=Some(e.id.clone());*jump=Some(target);}
                     if open {
                         Self::metric_rows(ui,item,jump);
                     }

@@ -140,6 +140,9 @@ impl Board {
         ui.spacing_mut().item_spacing.y = 8.;
         ui.horizontal(|ui| {
             ui.strong("属性");
+            if ui.add(egui::Button::new("×").frame(false)).on_hover_text("收起属性").clicked(){
+                self.hide_properties=true;
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 open = ui.small_button(match &card {
                     Card::Metric(_) | Card::Evaluation(..) => "原始记录 →", Card::Run(_) => "运行详情 →",
@@ -198,6 +201,9 @@ impl Board {
 
     fn grid(&mut self, ui: &mut Ui, db: &Db, marking: bool) {
         let p = Palette::from_ui(ui);
+        // A context menu handles Escape while drawing the card. Capture
+        // its initial state so that closing it cannot also clear the card.
+        let had_popup=egui::Popup::is_any_open(ui.ctx());
         let mut show = !self.hide_properties;
         self.inspector_delay.update_inspector(ui, &mut show);
         self.hide_properties = !show;
@@ -232,11 +238,43 @@ impl Board {
                 body.max.y -= 34.;
                 let hit = ui.interact(body, id, Sense::click_and_drag())
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(format!("{}\n单击看属性，双击深入，拖动交换位置", card.title(db)));
+                    .on_hover_text(format!("{}\n单击看属性，双击打开原始记录，右键查看更多", card.title(db)));
                 if hit.clicked() {
                     self.selected = Some(card.clone());
                     if self.hide_properties { self.inspector_delay.inspect(ui, true, &mut show); }
                 }
+                if hit.secondary_clicked() {
+                    self.selected=Some(card.clone());
+                    self.inspector_delay=GraphCamera::default();
+                }
+                hit.context_menu(|menu|{
+                    menu.set_min_width(152.);
+                    if menu.button("查看原始记录").clicked(){
+                        enter=Some(card.clone());
+                        menu.close();
+                    }
+                    if menu.button("查看属性").clicked(){
+                        self.selected=Some(card.clone());
+                        self.hide_properties=false;
+                        menu.close();
+                    }
+                    if let Card::Evaluation(run,ev)=card {
+                        if let Some(e)=db.runs[run].evals.iter().find(|e|e.eval_id==*ev){
+                            menu.separator();
+                            if menu.button("复制数值").clicked(){
+                                menu.ctx().copy_text(results::raw_value(db,e));
+                                menu.close();
+                            }
+                            if menu.button("复制带条件的结果").clicked(){
+                                let v=version_title(db,&db.runs[run].version_id);
+                                let mut fields=vec![v,card.title(db),results::raw_value(db,e),results::samples(e.sample_count)];
+                                if !e.protocol.trim().is_empty() {fields.push(e.protocol.clone());}
+                                menu.ctx().copy_text(fields.join("\t"));
+                                menu.close();
+                            }
+                        }
+                    }
+                });
                 if hit.drag_started() { self.drag = Some(i); }
                 let drop = self.drag.is_some_and(|n| n != i)
                     && ui.input(|s|s.pointer.interact_pos().is_some_and(|pos| r.contains(pos)));
@@ -270,7 +308,13 @@ impl Board {
                 });
             }
         });
-        if !over_card && ui.rect_contains_pointer(area) && ui.input(|i|i.pointer.primary_clicked()) {
+        let idle=!had_popup && !egui::Popup::is_any_open(ui.ctx()) && ui.memory(|m|m.top_modal_layer().is_none())
+            && !ui.ctx().egui_wants_keyboard_input();
+        if idle && self.selected.is_some() && ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Enter)){
+            enter=self.selected.clone();
+        }
+        let escape=idle && self.selected.is_some() && ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape));
+        if escape || (!had_popup && !over_card && ui.rect_contains_pointer(area) && ui.input(|i|i.pointer.primary_clicked())) {
             self.selected = None;
             self.hide_properties = true;
             self.inspector_delay = GraphCamera::default();

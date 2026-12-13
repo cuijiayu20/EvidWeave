@@ -260,7 +260,7 @@ fn navigator44_startup_and_mini_tree_switch_from_shared_pages() {
 }
 
 #[test]
-fn home45_overview_shows_only_tree_and_shared_navigation_then_opens_experiment_results() {
+fn project_navigation_opens_the_experiment_desk_and_results() {
     let root = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = App::new(
@@ -276,6 +276,7 @@ fn home45_overview_shows_only_tree_and_shared_navigation_then_opens_experiment_r
     .unwrap();
     assert_eq!(app.page, Page::Overview);
     assert!(app.on_tree_home());
+    app.desk.mode=super::studio::Mode::Book;
 
     let frame = |app: &mut App, events| {
         ctx.run_ui(
@@ -287,7 +288,10 @@ fn home45_overview_shows_only_tree_and_shared_navigation_then_opens_experiment_r
                 events,
                 ..Default::default()
             },
-            |ui| app.content(ui),
+            |ui| {
+                egui::Panel::left("rail").default_size(234.).show(ui,|ui|app.sidebar(ui));
+                egui::CentralPanel::default().show(ui,|ui|app.content(ui));
+            },
         )
     };
     frame(&mut app, vec![]);
@@ -303,7 +307,7 @@ fn home45_overview_shows_only_tree_and_shared_navigation_then_opens_experiment_r
             rect.is_positive().then(|| (t.galley.text(), rect))
         })
         .collect();
-    for label in ["总览", "统计", "研究推理", "设置", "实验", "版本树", "研究问题", "＋ 新建实验"] {
+    for label in ["实验笔记","视图","版本树","推理画布","更多","复制汇报","观察记录"] {
         assert!(
             labels.iter().any(|(text, _)| text.trim().starts_with(label)),
             "首页缺少入口「{label}」"
@@ -323,7 +327,16 @@ fn home45_overview_shows_only_tree_and_shared_navigation_then_opens_experiment_r
         );
     }
 
-    let pos = row_action(&home,"固定切分");
+    let experiment_list=row_action(&home,"固定切分");
+    for pressed in [true,false] {
+        frame(&mut app,vec![egui::Event::PointerMoved(experiment_list),egui::Event::PointerButton{
+            pos:experiment_list,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::default()
+        }]);
+    }
+    assert!(app.in_notebook());
+    assert_eq!(app.book.selected.as_deref(), Some("exp_distinguish"));
+    let desk=frame(&mut app,vec![]);
+    let pos = row_action(&desk,"固定切分");
     for pressed in [true, false] {
         frame(
             &mut app,
@@ -451,4 +464,38 @@ fn scoped_menu_click_to_cards() {
     let actual=crate::views::cards::metric_groups(db,exp,Some(version)).values().sum::<usize>();
     assert!(actual>0);
     assert_eq!(result.iter().filter(|(t,_)|t=="原始记录 →").count(),actual);
+}
+
+#[test]
+fn compare_two_rows_without_visiting_the_editor() {
+    let root=tempfile::tempdir().unwrap();
+    let ctx=egui::Context::default();
+    let mut app=App::new(&ctx,Options{
+        space:Some(root.path().to_owned()),demo:true,
+        page:Some(crate::StartPage::Work(Page::Overview)),tab:2,..Default::default()
+    }).unwrap();
+    let frame=|app:&mut App,mut events:Vec<egui::Event>,modifiers|{
+        events.insert(0,egui::Event::ModifiersChanged(modifiers));
+        let db=&app.project.as_ref().unwrap().1;
+        let mut dest=None;
+        let out=ctx.run_ui(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO,vec2(1050.,750.))),
+            events,..Default::default()
+        },|ui|{dest=app.tree.show(ui,db);});
+        (out,dest)
+    };
+    frame(&mut app,vec![],Modifiers::NONE);
+    let mut click=|name,mods|{
+        let (out,_)=frame(&mut app,vec![],mods);
+        let pos=row_action(&out,name);
+        let mut dest=None;
+        for pressed in [true,false] {
+            let events=vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{
+                pos,button:egui::PointerButton::Primary,pressed,modifiers:mods}];
+            dest=frame(&mut app,events,mods).1;
+        }
+        dest
+    };
+    assert!(click("固定切分",Modifiers::COMMAND).is_none());
+    assert!(matches!(click("方案 S1",Modifiers::NONE),Some(JumpTarget::CompareExperiments(ids)) if ids==["exp_distinguish","exp_verify"]));
 }

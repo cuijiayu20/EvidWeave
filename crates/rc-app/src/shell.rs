@@ -1,4 +1,8 @@
+mod preferences;
 mod navigator;
+mod notebook;
+mod studio;
+mod rail;
 mod records;
 use navigator::{Choices, Location};
 use crate::{
@@ -59,6 +63,7 @@ pub enum Action {
     Paragraph(String),
     Question(String),
     NewQuestion,
+    OrganizeMaps,
     NewCard(ModelKind),
     NewGap,
     Jump(JumpTarget),
@@ -77,13 +82,18 @@ pub struct App {
     pub page: Page,
     pub board: BoardState,
     tree: ProjectTree,
+    book: notebook::Notebook,
+    desk:studio::Desk,
+    sheet:Option<(Page,String)>,
     focus: Option<Focus>,
     choices: Choices,
     tree_collapsed: bool,
+    rail_hidden: bool,
     comparisons: ComparisonWindows,
     cards: crate::views::cards::Workspace,
     statistics: Statistics,
     backup: BackupPage,
+    preferences: preferences::Window,
     compare: CompareState,
     compare_tab: CompareTab,
     canvas: CanvasState,
@@ -210,13 +220,18 @@ impl App {
             page: Page::Board,
             board: BoardState::default(),
             tree: ProjectTree::default(),
+            book: notebook::Notebook::default(),
+            desk:Default::default(),
+            sheet:None,
             focus: None,
             choices: Choices::default(),
             tree_collapsed: false,
+            rail_hidden: false,
             comparisons: ComparisonWindows::default(),
             cards: Default::default(),
             statistics: Statistics::default(),
             backup: BackupPage::default(),
+            preferences: Default::default(),
             compare: CompareState::default(),
             compare_tab: CompareTab::ThreePane,
             canvas: CanvasState::default(),
@@ -282,6 +297,11 @@ impl App {
                 Page::Overview if opts.tab == 1 => app.tree.show_versions(),
                 Page::Overview if opts.tab == 2 => app.tree.show_experiments(),
                 Page::Overview if opts.tab == 3 => app.tree.show_components(None),
+                Page::Overview if opts.tab == 4 => app.tree.analysis=true,
+                Page::Overview if opts.tab == 5 => app.desk.mode=studio::Mode::Book,
+                Page::Overview if opts.tab == 6 => app.initial_canvas(studio::Mode::Lab),
+                Page::Overview if opts.tab == 7 => app.initial_canvas(studio::Mode::Compare),
+                Page::Overview if opts.tab == 8 => app.desk.mode=studio::Mode::Mixed,
                 Page::MethodMaps if opts.tab == 1 => {
                     if let Some((_,db)) = &app.project { app.method_maps.organize(db); }
                 }
@@ -296,7 +316,13 @@ impl App {
         if let Some(id) = opts.focus {
             let expand=opts.tab==2 && app.page==Page::Overview
                 && app.project.as_ref().is_some_and(|(_,db)|db.experiments.contains_key(&id));
-            if opts.tab==3 && app.page==Page::Overview{
+            if app.in_studio()&&app.project.as_ref().is_some_and(|(_,db)|db.contains(&id)||db.project.as_ref().is_some_and(|p|p.studio.names.contains_key(&id))){
+                if opts.tab==9{app.desk.descend(id);}else{app.desk.reader=Some(id);}
+            }else if app.in_notebook() && app.project.as_ref().is_some_and(|(_,db)|db.experiments.contains_key(&id)){
+                app.book.select(id);
+            }else if app.page==Page::Overview && opts.tab==1 && app.project.as_ref().is_some_and(|(_,db)|db.versions.contains_key(&id)){
+                app.book.version=Some(id);
+            }else if opts.tab==3 && app.page==Page::Overview{
                 if !app.project.as_ref().is_some_and(|(_,db)|db.snapshot_of_version(&id).is_some_and(|s|!s.components.is_empty())
                     && !crate::views::evaluation_tools::is_tool(db,&id)){return Err("该版本没有可查看的组件".into());}
                 app.tree.show_components(Some(id));
@@ -350,6 +376,9 @@ impl App {
         Ok(())
     }
     pub fn activate_space(&mut self, s: Store) -> Result<()> {
+        self.flush_articles(None)?;
+        self.desk=Default::default();
+        self.sheet=None;
         self.trail.clear();
         let (db, issues) = space_db(&s)?;
         self.titles = names(&s, &db);
@@ -384,6 +413,7 @@ impl App {
         self.activate_space(create_space(path, name)?)
     }
     pub fn set_project(&mut self, p: (Store, Db)) {
+        if let Err(e)=self.flush_articles(None) { self.error=Some(e); return; }
         self.trail.clear();
         self.history = History::default();
         let (store, db) = p;
@@ -394,12 +424,13 @@ impl App {
         }
         self.choices = Choices::default();
         self.tree_collapsed = false;
+        self.book.switch(&root);
+        self.desk=Default::default();
+        self.sheet=None;
         self.project = Some((Store::new(root), db));
         self.page = Page::Overview;
         self.tree = ProjectTree::default();
-        self.tree.progress.open = self.project.as_ref().is_some_and(|(_, db)| {
-            !db.experiments.is_empty() || !db.questions.is_empty() || !db.hypotheses.is_empty()
-        });
+        self.tree.progress.open = true;
         self.statistics = Statistics::default();
         self.focus = None;
         self.comparisons = ComparisonWindows::default();
@@ -442,6 +473,10 @@ impl App {
                 self.error = issue_text(&issues);
                 self.set_project((s, db));
             }
+            Action::Page(page @ (Page::Settings | Page::Backup)) => {
+                self.palette = None;
+                self.preferences.open(page);
+            }
             Action::Page(page) => {
                 if !page.is_space_page() && self.project.is_none() {
                     return Err("请先打开一个项目".into());
@@ -470,6 +505,10 @@ impl App {
                     }
                 }
                 self.page = page;
+            }
+            Action::OrganizeMaps => {
+                if let Some((_,db))=&self.project {self.method_maps.organize(db);}
+                self.run(Action::Page(Page::MethodMaps))?;
             }
             Action::Dialog(kind) => self.dialog = Some(Dialog::new(kind)),
             Action::Demo => {
@@ -578,6 +617,19 @@ impl App {
     }
 
     fn jump_from_tree(&mut self, target: JumpTarget) {
+        if self.page==Page::Overview && !self.in_notebook() {
+            let card=match &target {
+                JumpTarget::LibraryCard(id)|JumpTarget::Question(id)|JumpTarget::Hypothesis(id)
+                |JumpTarget::Phenomenon(id)|JumpTarget::Observation(id)|JumpTarget::Claim(id)
+                |JumpTarget::Solution(id)|JumpTarget::Gap(id)|JumpTarget::ModelTree(id)
+                |JumpTarget::ExperimentResults(id)=>Some(id.clone()),
+                _=>None
+            };
+            if let Some(id)=card.filter(|id|self.project.as_ref().is_some_and(|(_,db)|db.contains(id))){
+                self.browse_tree_card(id);
+                return;
+            }
+        }
         self.follow(target,true);
     }
     fn apply_jump(&mut self, target: JumpTarget) {
@@ -676,6 +728,10 @@ impl App {
                 return;
             }
             JumpTarget::CompareExperiments(ids) => {
+                if from_tree && self.page==Page::Overview && !self.in_studio() && self.focus.is_none() {
+                    self.compare_on_board(ids.clone());
+                    return;
+                }
                 if let Some((_, db)) = &self.project {
                     self.cards.open_experiments(db, ids);
                     if let (Page::Experiments,Some(Focus::Version{id,..}),Some(eid))=
@@ -901,7 +957,7 @@ impl App {
     fn capture(&mut self, ui: &Ui) {
         if self.screenshot.is_some() {
             self.ready_frames += 1;
-            if self.ready_frames < 4 {
+            if self.ready_frames < (if self.book.version.is_some(){22}else{4}) {
                 ui.ctx().request_repaint();
             } else if let Some(path) = self.screenshot.take() {
                 let ctx = ui.ctx().clone();
@@ -955,103 +1011,6 @@ impl App {
         }
     }
 
-    fn show_settings(&mut self, ui: &mut Ui) -> Result<()> {
-        theme::segmented_bar(ui, |ui| {
-            ui.horizontal(|ui| {
-                for (target, label) in [(Page::Settings, "通用"), (Page::Backup, "备份与恢复")] {
-                    if theme::segment(ui, self.page == target, label).clicked() {
-                        self.page = target;
-                    }
-                }
-            });
-        });
-        ui.add_space(12.);
-        if self.page == Page::Backup {
-            if let Some(restored) = self.backup.show(ui, self.space.root(), self.space_db.space.as_ref()) {
-                self.activate_space(Store::new(restored))?;
-            }
-            return Ok(());
-        }
-        let mut changed = false;
-        let mut project_choice = None;
-        let palette = theme::Palette::from_ui(ui);
-        let section = || theme::card_frame(&palette).inner_margin(16);
-        egui::ScrollArea::vertical().id_salt("general_settings").show(ui, |ui| -> Result<()> {
-            ui.set_max_width(ui.available_width().min(720.));
-            section().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong("外观");
-                    ui.add_space(12.);
-                    theme::segmented_bar(ui, |ui| {
-                        for (mode, label) in [(Appearance::System,"跟随系统"), (Appearance::Light,"浅色"), (Appearance::Dark,"深色")] {
-                            if theme::segment(ui, self.prefs.appearance == mode, label).clicked() && self.prefs.appearance != mode {
-                                self.prefs.appearance = mode;
-                                ui.ctx().set_theme(mode.preference());
-                                changed = true;
-                            }
-                        }
-                    });
-                });
-                ui.add_space(4.);
-                ui.weak("动画跟随系统的「减少动态效果」设置。更改系统选项后重新打开研脉即可生效。");
-            });
-            ui.add_space(8.);
-            section().show(ui, |ui| -> Result<()> {
-                ui.set_width(ui.available_width());
-                ui.strong("项目源码位置");
-                if let Some((store, db)) = &self.project {
-                    let project = store.root();
-                    let src = self.prefs.source_root(project);
-                    let custom = src != project;
-                    ui.label(format!("当前项目 · {}", db.project.as_ref().map(|p|p.name.as_str()).unwrap_or("未命名")));
-                    ui.weak(format!("项目目录  {}", project.display()));
-                    ui.add_space(4.);
-                    ui.label(if custom { "源码根目录" } else { "源码根目录 · 默认使用项目目录" });
-                    ui.add(egui::Label::new(theme::text(src.display().to_string(),theme::BODY).color(palette.flow)).wrap().selectable(true));
-                    if !src.is_dir() { ui.colored_label(palette.warn, "找不到源码目录。请选择移动后的位置。"); }
-                    ui.weak("例如模块指向 src/encoder.py 的第 42 行，研脉会从此目录查找该文件。切换目录不会移动源码或改写历史版本。");
-                    ui.add_space(5.);
-                    ui.horizontal_wrapped(|ui| -> Result<()> {
-                        if ui.button("选择源码目录…").clicked() {
-                            if let Some(path) = settings::pick_folder() {
-                                self.prefs.set_source_root(project, Some(path))?;
-                                changed = true;
-                            }
-                        }
-                        if ui.add_enabled(custom, Button::new("使用项目目录")).clicked() {
-                            self.prefs.set_source_root(project, None)?;
-                            changed = true;
-                        }
-                        Ok(())
-                    }).inner?;
-                } else {
-                    ui.weak("先打开需要设置源码位置的项目。每个项目可以选择不同的本机目录。");
-                    for (id,name) in &self.titles {
-                        if ui.link(name).clicked() { project_choice=Some(id.clone()); }
-                    }
-                }
-                Ok(())
-            }).inner?;
-            ui.add_space(8.);
-            section().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.strong("高级工具");
-                if ui.add_enabled(self.project.is_some(), Button::new("查看项目命令")).clicked() {
-                    self.cli_open = true;
-                }
-                ui.weak(format!("研脉 {}", env!("CARGO_PKG_VERSION")));
-            });
-            Ok(())
-        }).inner?;
-        if let Some(id) = project_choice {
-            self.run(Action::Project(id))?;
-            self.page = Page::Settings;
-        }
-        if changed { self.save_prefs()?; }
-        Ok(())
-    }
-
     fn current_is_model(&self) -> bool {
         self.focus.as_ref().and_then(Focus::version).is_some_and(|id|
             self.project.as_ref().is_some_and(|(_, db)| crate::views::tree_names::is_model_root(db, id)))
@@ -1062,7 +1021,15 @@ impl App {
     }
 
     fn content(&mut self, ui: &mut Ui) {
-        self.page_content(ui);
+        if self.in_studio(){self.studio_page(ui);}else if self.in_notebook() {
+            self.book_page(ui);
+        } else {
+            self.nav_path(ui);
+            self.page_content(ui);
+        }
+        if self.on_tree_home() && self.book.version.is_some() {
+            self.version_peek(ui);
+        }
         if let (Some(view), Some((store, db))) = (&mut self.errors, &mut self.project) {
             let (closed, action) = view.show(ui.ctx(), store, db, &mut |db, cmd| self.history.submit(store, db, cmd));
             if closed || action.is_some() { self.errors = None; }
@@ -1075,42 +1042,14 @@ impl App {
             self.tree_home(ui);
             return;
         }
-        let header_palette = theme::Palette::from_ui(ui);
         let mut related_action = None;
         let mut focus_aborted = false;
         let mut related_destination = None;
 
-        theme::card_frame(&header_palette)
-            .inner_margin(egui::Margin::symmetric(16, 12))
-            .show(ui, |ui| {
+        Frame::NONE.show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    if let Some(prev) = self.trail.last() {
-                        let name = if prev.page == Page::VersionDetails
-                            && prev
-                                .focus
-                                .as_ref()
-                                .and_then(Focus::version)
-                                .is_some_and(|id| {
-                                    self.project.as_ref().is_some_and(|(_, db)| {
-                                        crate::views::tree_names::is_model_root(db, id)
-                                    })
-                                })
-                        {
-                            "模型详情"
-                        } else if prev.page == Page::Experiments
-                            && prev.focus.as_ref().and_then(Focus::version).is_some()
-                        {
-                            "本版结果"
-                        } else {
-                            prev.page.name()
-                        };
-                        if theme::chip_button(ui, format!("← 返回{name}")).clicked() {
-                            self.return_to_previous();
-                        }
-                    }
                     let title = match self.page {
-                        Page::Backup => "设置",
                         Page::Statistics if self.statistics.path => "模型版本线",
                         Page::VersionDetails if self.current_is_model() => "模型详情",
                         Page::Experiments
@@ -1120,7 +1059,7 @@ impl App {
                         }
                         page => page.name(),
                     };
-                    ui.heading(theme::text(title, theme::HEADING).strong());
+                    ui.heading(theme::text(title, 25.).strong()).on_hover_text(self.page.help());
                     if self.page == Page::Compare && self.project.is_some() {
                         ui.add_space(10.0);
                         theme::segmented_bar(ui, |ui| {
@@ -1136,6 +1075,12 @@ impl App {
                         });
                     }
                     ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self.focus.is_none() && self.page != Page::Metro && !navigation::related_pages(self.page).is_empty() {
+                            ui.menu_button("相关页面", |ui| {
+                                related_destination = navigation::related_work(ui, self.page);
+                                if related_destination.is_some(){ui.close();}
+                            });
+                        }
                         if let Some((_, db)) = &self.project {
                             if matches!(
                                 self.page,
@@ -1148,6 +1093,7 @@ impl App {
                                 && self.compare_tab == CompareTab::ThreePane)
                                 || (self.focus.is_some() && tree_focus::local(self.page))
                             {
+                                if !matches!(self.page,Page::Baselines|Page::MethodMaps|Page::Metro) {
                                 ui.menu_button("关联记录 ▾", |ui| {
                                     related_action = self.records_menu(ui, db);
                                     if related_action.is_some() {
@@ -1155,10 +1101,17 @@ impl App {
                                     }
                                 })
                                 .response
-                                .on_hover_text("选中卡片只看该卡的关联，点画布空白处查看全部");
+                                .on_hover_text("选中卡片只看该卡的关联，点画布空白处查看全部"); }
                             }
                         }
-                        if matches!(self.page, Page::Board | Page::Today)
+                        if self.page == Page::Board && !self.titles.is_empty() {
+                            if theme::primary_button(ui, "＋ 新建项目").clicked() {
+                                self.dispatch(Action::Dialog(DialogKind::NewProject));
+                            }
+                            if ui.button("添加已有项目").clicked() {
+                                self.dispatch(Action::Dialog(DialogKind::Register));
+                            }
+                        } else if matches!(self.page, Page::Board | Page::Today)
                             && theme::primary_button(ui, "打开长文本推理示例").clicked()
                         {
                             self.dispatch(Action::Demo);
@@ -1178,16 +1131,6 @@ impl App {
                 if !self.show_focus(ui) {
                     focus_aborted = true;
                     return;
-                }
-                let focused = self.focus.is_some() && tree_focus::local(self.page);
-                if !focused && !(self.page == Page::Statistics && self.statistics.path) {
-                    ui.add_space(2.0);
-                    ui.weak(self.page.help());
-                }
-                if !focused && self.page != Page::Metro {
-                    if let Some(dest) = navigation::related_work(ui, self.page) {
-                        related_destination = Some(dest);
-                    }
                 }
             });
 
@@ -1233,14 +1176,14 @@ impl App {
             return;
         }
         ui.add_space(10.0);
-        if !self.cli_open { self.clipboard.show_feedback(ui); }
+        if !self.cli_open && !self.preferences.visible { self.clipboard.show_feedback(ui); }
         let mut jump: Option<JumpTarget> = None;
         let result = match self.page {
             Page::Guide => {
                 if let Some(next) = navigation::guide(ui) { self.page = next; }
                 Ok(())
             }
-            Page::Settings | Page::Backup => self.show_settings(ui),
+            Page::Settings | Page::Backup => unreachable!("settings open over the active page"),
             Page::Today => {
                 let proj_db = self.project.as_ref().map(|(_, db)| db);
                 jump = self.today.show(ui, &self.space_db, proj_db);
@@ -1570,34 +1513,6 @@ fn history_actions(
     actions
 }
 
-fn nav(ui: &mut Ui, label: &str, on: bool) -> bool {
-    let p = theme::Palette::from_ui(ui);
-    ui.scope(|ui| {
-        let w = &mut ui.visuals_mut().widgets;
-        if on {
-            w.inactive.weak_bg_fill = p.flow_bg;
-            w.inactive.bg_fill = p.flow_bg;
-            w.inactive.bg_stroke = egui::Stroke::new(1.0, p.flow.gamma_multiply(0.45));
-        } else {
-            w.inactive.weak_bg_fill = p.control;
-            w.inactive.bg_fill = p.control;
-            w.inactive.bg_stroke = egui::Stroke::new(1.0, p.line);
-        }
-        let text = if on {
-            egui::RichText::new(label).color(p.flow).strong()
-        } else {
-            egui::RichText::new(label).color(p.ink)
-        };
-        ui.add(
-            Button::new(text)
-                .corner_radius(7)
-                .truncate()
-                .min_size(vec2(ui.available_width(), 29.0)),
-        )
-    })
-    .inner
-    .clicked()
-}
 impl eframe::App for App {
     #[cfg(target_os = "macos")]
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -1645,6 +1560,16 @@ impl eframe::App for App {
         if self.splash.show(ui) {
             return;
         }
+        if !modal_open && self.dialog.is_none() && self.palette.is_none()
+            && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
+            self.dispatch(Action::Page(Page::Settings));
+        }
+        let modal_open = modal_open || self.preferences.visible;
+        self.preferences.handle_keys(ui);
+        let refresh=ui.data_mut(|d|d.remove_temp::<bool>(egui::Id::unique("refresh-cards"))).unwrap_or(false);
+        if refresh || ui.input(|i|i.events.iter().any(|e|matches!(e,egui::Event::WindowFocused(true)))) {
+            self.refresh_cards(ui);
+        }
         let enabled = !modal_open && self.dialog.is_none() && self.palette.is_none();
         for redo in history_actions(ui, enabled, &self.board, &self.compare, native_history) {
             self.replay(redo);
@@ -1659,6 +1584,13 @@ impl eframe::App for App {
             }
         }
         if !modal_open && self.dialog.is_none() && self.palette.is_none() {
+            self.book_keys(ui);
+            if !ui.ctx().text_edit_focused() && ui.input_mut(|i|i.consume_key(Modifiers::COMMAND, Key::B)){
+                self.rail_hidden=!self.rail_hidden;
+            }
+            if !self.trail.is_empty() && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::OpenBracket)) {
+                self.return_to_previous();
+            }
             for (k, p) in [
                 (Key::Num1, Page::Board),
                 (Key::Num2, Page::Compare),
@@ -1670,13 +1602,13 @@ impl eframe::App for App {
                 }
             }
         }
-        if self.on_tree_home() {
+        if self.rail_hidden {
             #[cfg(target_os = "macos")]
-            if let Some(native) = &mut self.native_sidebar {
-                native.sync(0., ui.max_rect().width(), ui.visuals().dark_mode);
+            if let Some(native)=&mut self.native_sidebar {
+                native.sync(0.,ui.max_rect().width(),ui.visuals().dark_mode);
             }
         } else {
-            let side = ui.visuals().faint_bg_color;
+            let side=if ui.visuals().dark_mode { egui::Color32::from_rgb(19,26,38) } else {egui::Color32::from_rgb(239,243,251)};
             #[cfg(target_os = "macos")]
             let side = {
                 if self.native_sidebar.is_none() {
@@ -1693,10 +1625,10 @@ impl eframe::App for App {
             let viewport_width = ui.max_rect().width();
             let _sidebar = Panel::left("sidebar")
                 .resizable(true)
-                .default_size(265.0)
-                .min_size(238.0)
+                .default_size(278.0)
+                .min_size(215.0)
                 .max_size(395.0)
-                .frame(Frame::NONE.fill(side).inner_margin(12))
+                .frame(Frame::NONE.fill(side).inner_margin(14))
                 .show(ui, |ui| self.sidebar(ui));
             #[cfg(target_os = "macos")]
             if let Some(native) = &mut self.native_sidebar {
@@ -1731,16 +1663,20 @@ impl eframe::App for App {
                     });
                 });
         }
-        let margin = egui::Margin::same(14);
+        let margin = egui::Margin::symmetric(22, 14);
         // The macOS content view extends behind the native title bar.
         #[cfg(target_os = "macos")]
         let margin = egui::Margin {
             top: margin.top + (24.0 / ui.ctx().zoom_factor()).ceil() as i8,
             ..margin
         };
+        let colors = theme::Palette::from_ui(ui);
+        let surface = if self.in_notebook() && (!self.in_studio()||self.desk.reader.is_some()) { colors.panel } else { colors.bg };
         egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(theme::Palette::from_ui(ui).bg).inner_margin(margin))
+            .frame(Frame::NONE.fill(surface).inner_margin(margin))
             .show(ui, |ui| self.content(ui));
+        self.node_sheet(ui);
+        self.save_articles(ui);
         if let Some((store, db)) = &self.project {
             let root = self.prefs.source_root(store.root());
             let action = self.comparisons.show(ui.ctx(), store, db, root)
@@ -1761,8 +1697,17 @@ impl eframe::App for App {
         if let Some((store, db)) = &mut self.project {
             self.tree.show_editor(ui.ctx(), db, store, &mut self.history);
         }
+        if let Some((id,deep))=self.reasoning.card_request.take(){
+            self.desk.change(studio::Mode::Home);
+            self.desk.reason_origin=true;
+            self.go_section(None);
+            if deep{self.desk.descend(id);}else{self.desk.reader=Some(id);}
+        }
         if let Some(eid)=self.tree.created_experiment.take(){
-            if let (Some(v),Some((_,db))) = (self.focus.as_ref().and_then(Focus::version), &self.project) {
+            if self.in_studio(){self.desk.reader=Some(eid);}else if self.in_notebook() {
+                self.book.filter.clear();
+                self.book.select(eid);
+            } else if let (Some(v),Some((_,db))) = (self.focus.as_ref().and_then(Focus::version), &self.project) {
                 if crate::views::cards::participation(db,v,&eid).is_some() {
                     self.jump_from_tree(JumpTarget::VersionExperiments(v.into()));
                     self.choices.experiment=Some(eid);
@@ -1771,6 +1716,7 @@ impl eframe::App for App {
         }
         self.show_dialog(ui.ctx());
         self.show_palette(ui.ctx());
+        self.preferences_window(ui.ctx());
         if self.cli_open {
             self.cli_open = self.project.as_ref().is_some_and(|(store, _)|
                 crate::cli_panel::show(ui.ctx(), store.root(), self.prefs.source_root(store.root()), &mut self.clipboard));

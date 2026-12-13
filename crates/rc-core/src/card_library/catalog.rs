@@ -56,7 +56,7 @@ fn run_name(db: &Db, r: &crate::Run) -> String {
 }
 
 impl CardLibrary {
-    fn add(
+    pub(crate) fn add(
         &mut self,
         id: &Id,
         kind: Kind,
@@ -223,6 +223,12 @@ impl CardLibrary {
     }
 
     fn methods(&mut self, db: &Db) {
+        for graph in db.graphs.values() {
+            let owner=self.nodes.get(&graph.card_id).map(|c|c.title.clone()).unwrap_or_else(||"历史结构".into());
+            self.add(&graph.id,Kind::ComputeGraph,"计算图",&owner,"","历史记录");
+            self.connect(&graph.card_id,&graph.id,"计算图");
+            self.computations.insert(graph.id.clone(),crate::studio::flow::Flow::snapshot(&graph.nodes,&graph.edges));
+        }
         let mut versions = db.versions.values().collect::<Vec<_>>();
         versions.sort_by_key(|v| v.created_at);
         for v in versions {
@@ -280,7 +286,12 @@ impl CardLibrary {
                 self.in_version(&e.from_lin, &e.to_lin, "组件信息流", &v.id);
             }
             for graph in &snapshot.graphs {
-                let id = key(&["graph", &graph.lineage_id, &graph.id]);
+                let flow=crate::studio::flow::Flow::snapshot(&graph.nodes,&graph.edges);
+                let mut id = key(&["graph", &graph.lineage_id, &graph.id]);
+                // Keep existing ids for unchanged graphs. Separate reused keys when topology changed.
+                if self.computations.get(&id).is_some_and(|prior|prior!=&flow){
+                    id=key(&["graph",&graph.lineage_id,&graph.id,&snapshot.id]);
+                }
                 let part_id = graph.lineage_id.clone();
                 let name = self
                     .nodes
@@ -288,7 +299,9 @@ impl CardLibrary {
                     .map(|n| n.title.clone())
                     .unwrap_or_else(|| "计算图".into());
                 self.add(&id, Kind::ComputeGraph, "计算图", &name, "", "");
+                self.computations.insert(id.clone(),flow);
                 self.in_version(&part_id, &id, "计算图", &v.id);
+                self.in_version(&v.id,&id,"版本计算图",&v.id);
                 let op = |n: &str| key(&["op", &graph.lineage_id, &graph.id, n]);
                 for n in &graph.nodes {
                     let node = op(&n.id);

@@ -274,8 +274,11 @@ pub(super) fn column_widths(ui: &Ui, left: bool, right: bool) -> (f32, f32, f32)
     (list, (total - list - details - gaps).max(145.0), details)
 }
 
-pub(super) fn footer_clicked(hit:&Response,r:Rect)->bool{
-    hit.clicked() && hit.interact_pointer_pos().is_some_and(|pos|pos.y>=r.bottom()-r.height()*0.36)
+pub(super) fn footer_clicked(hit: &Response, r: Rect) -> bool {
+    hit.clicked()
+        && hit
+            .interact_pointer_pos()
+            .is_some_and(|pos| pos.y >= r.bottom() - r.height() * 0.36)
 }
 
 /// 只绘制名称与操作提示。两行名称和单行说明使用独立的裁切范围。
@@ -350,4 +353,245 @@ mod tests {
             assert_eq!(count, 2);
         }
     }
+}
+
+/// Graph clicks never change the canvas geometry during the double-click interval.
+#[derive(Clone)]
+pub(crate) enum Inspect {
+    Read(String),
+    Edit(String),
+    Dive(String),
+    Close,
+}
+fn inspect_id() -> egui::Id {
+    egui::Id::unique("graph-article")
+}
+fn timer_id() -> egui::Id {
+    egui::Id::unique("graph-article-timer")
+}
+pub(crate) fn request(ui: &Ui, action: Inspect) {
+    ui.ctx().data_mut(|d| {
+        d.remove::<(String, f64)>(timer_id());
+        d.insert_temp(inspect_id(), action);
+    });
+    ui.ctx().request_repaint();
+}
+pub(crate) fn preview(ui: &Ui, id: String) {
+    let delay = ui.ctx().options(|o| o.input_options.max_double_click_delay);
+    let until = ui.input(|i| i.time) + delay;
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(timer_id(), (id, until)));
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_secs_f64(delay));
+}
+pub(crate) fn take_request(ui: &Ui) -> Option<Inspect> {
+    let (time, pressed) =
+        ui.input(|i| (i.time, i.pointer.any_pressed() && !i.pointer.any_released()));
+    ui.ctx().data_mut(|d| {
+        let x = d.get_temp::<Inspect>(inspect_id());
+        d.remove::<Inspect>(inspect_id());
+        if pressed {
+            d.remove::<(String, f64)>(timer_id());
+        }
+        if x.is_some() {
+            return x;
+        }
+        if let Some((id, until)) = d.get_temp::<(String, f64)>(timer_id()) {
+            if time >= until {
+                d.remove::<(String, f64)>(timer_id());
+                return Some(Inspect::Read(id));
+            }
+        }
+        None
+    })
+}
+pub(crate) fn related(ui: &mut Ui, db: &rc_core::Db, space: &rc_core::Db, ids: Vec<String>) {
+    ui.menu_button("关联记录", |ui| {
+        let Some(project) = db.project.as_ref() else {
+            return;
+        };
+        let graph = rc_core::studio::Library::new(db, space, &project.studio);
+        let rows = graph.linked(db, &ids);
+        ui.set_width(300.);
+        if rows.is_empty() {
+            ui.weak("暂无直接关联");
+        }
+        egui::ScrollArea::vertical()
+            .max_height(340.)
+            .show(ui, |ui| {
+                for (id, links) in rows {
+                    let Some(c) = graph.find(&id) else { continue };
+                    if ui
+                        .add(
+                            egui::Button::new(format!("{} · {}", c.label, c.title))
+                                .frame(false)
+                                .truncate(),
+                        )
+                        .on_hover_text(format!(
+                            "{}\n{}",
+                            c.title,
+                            links.into_iter().collect::<Vec<_>>().join(" · ")
+                        ))
+                        .clicked()
+                    {
+                        request(ui, Inspect::Read(id));
+                        ui.close();
+                    }
+                }
+            });
+    });
+}
+pub(crate) fn node_menu(ui: &mut Ui, db: &rc_core::Db, space: &rc_core::Db, id: &str) -> u8 {
+    let mut choice = 0;
+    if ui.button("查看详情").clicked() {
+        request(ui, Inspect::Read(id.into()));
+        ui.close();
+    }
+    if ui.button("写笔记").clicked() {
+        request(ui, Inspect::Edit(id.into()));
+        ui.close();
+    }
+    if ui.button("进入子画布").clicked() {
+        choice = 1;
+        ui.close();
+    }
+    related(ui, db, space, vec![id.into()]);
+    ui.separator();
+    if ui.button("编辑结构与映射…").clicked() {
+        choice = 2;
+        request(ui, Inspect::Close);
+        ui.close();
+    }
+    choice
+}
+pub(crate) fn hint(db: &rc_core::Db, id: &str, base: String) -> String {
+    if let Some((k, v)) = db
+        .project
+        .as_ref()
+        .and_then(|p| p.studio.documents.get(id))
+        .and_then(|d| d.properties.iter().find(|(_, v)| !v.is_empty()))
+    {
+        return format!("{base} · {k} {v}");
+    }
+    base
+}
+
+#[derive(Clone)]
+pub(crate) enum Wiring {
+    New(String, String),
+    Remove(String),
+    Move(String, String),
+}
+pub(crate) fn port_at(r: Rect, index: usize, count: usize) -> Pos2 {
+    pos2(
+        r.left(),
+        r.center().y
+            + (index as f32 - (count as f32 - 1.) / 2.)
+                * (r.height() / (count + 1) as f32).min(22.),
+    )
+}
+/// Each input has its own stable handle, even when several lines share a target.
+/// Dragging off the graph or pressing Esc cancels without touching the model.
+pub(crate) fn wire_handles(
+    ui: &Ui,
+    area: Rect,
+    boxes: &std::collections::BTreeMap<String, Rect>,
+    links: &[(String, String, String)],
+    outputs: bool,
+) -> Option<Wiring> {
+    let mut change = None;
+    let p = Palette::from_ui(ui);
+    let painter = ui.painter_at(area);
+    let mouse = ui.input(|i| i.pointer.interact_pos());
+    let cancel = ui.make_persistent_id("port-drag-cancel");
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui.data_mut(|d| d.insert_temp(cancel, true));
+    }
+    for (key, r) in boxes {
+        let inputs = links
+            .iter()
+            .filter(|(_, _, dst)| dst == key)
+            .collect::<Vec<_>>();
+        let mut draw = |at: Pos2, edge: Option<&(String, String, String)>| {
+            if !area.contains(at) {
+                return;
+            }
+            let id = ui.scope_id().with(("socket", key, edge.map(|e| &e.0)));
+            let h = ui.interact(
+                Rect::from_center_size(at, vec2(17., 17.)).intersect(area),
+                id,
+                egui::Sense::click_and_drag(),
+            );
+            let hot = h.hovered() || h.dragged();
+            let color = if edge.is_some() { p.hyp } else { p.flow };
+            painter.circle_filled(at, if hot { 7. } else { 5. }, color);
+            painter.circle_filled(at, 2.5, p.panel);
+            if h.drag_started() {
+                ui.data_mut(|d| d.insert_temp(cancel, false));
+            }
+            if let Some(e) = edge {
+                if h.clicked()
+                    && ui.input(|i| {
+                        (i.modifiers.command || i.modifiers.ctrl)
+                            && i.modifiers.alt
+                            && !i.modifiers.shift
+                    })
+                {
+                    change = Some(Wiring::Remove(e.0.clone()));
+                }
+                h.context_menu(|ui| {
+                    if ui.button("断开这条线").clicked() {
+                        change = Some(Wiring::Remove(e.0.clone()));
+                        ui.close();
+                    }
+                });
+            }
+            if !ui.data(|d| d.get_temp::<bool>(cancel).unwrap_or(false)) {
+                if let Some(m) = mouse.filter(|m| area.contains(*m)) {
+                    let target = boxes.iter().find(|(_, b)| b.expand(6.).contains(m));
+                    if h.dragged() {
+                        let origin = edge
+                            .and_then(|e| boxes.get(&e.1))
+                            .map(Rect::right_center)
+                            .unwrap_or(at);
+                        painter.line_segment([origin, m], Stroke::new(2., color));
+                        if edge.is_some() && target.is_none() {
+                            painter.text(
+                                m + vec2(0., -14.),
+                                egui::Align2::CENTER_BOTTOM,
+                                "松开断线 · Esc 取消",
+                                FontId::proportional(13.),
+                                p.warn,
+                            );
+                        }
+                    }
+                    if h.drag_stopped() {
+                        match (edge, target) {
+                            (None, Some((to, _))) if to != key => {
+                                change = Some(Wiring::New(key.clone(), to.clone()))
+                            }
+                            (Some(e), None) => change = Some(Wiring::Remove(e.0.clone())),
+                            (Some(e), Some((to, _))) if outputs && to != key && to != &e.1 => {
+                                change = Some(Wiring::Move(e.0.clone(), to.clone()))
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            h.on_hover_cursor(egui::CursorIcon::Crosshair)
+                .on_hover_text(if edge.is_some() {
+                    "拖到空白处断线 · ⌘⌥ 单击断线"
+                } else {
+                    "拖到另一张卡片连接"
+                });
+        };
+        if outputs {
+            draw(r.right_center(), None);
+        }
+        for (i, e) in inputs.iter().enumerate() {
+            draw(port_at(*r, i, inputs.len()), Some(*e));
+        }
+    }
+    change
 }

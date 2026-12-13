@@ -33,6 +33,7 @@ struct Visit {
 
 #[derive(Default)]
 pub(crate) struct Canvas {
+    pub(crate) card_request: Option<(Id,bool)>,
     center: Id,
     selected: Id,
     picked: bool,
@@ -331,10 +332,19 @@ impl Canvas {
             vec2(size.x.max(1.), (size.y - detail - 8.).max(80.)),
             Sense::click_and_drag(),
         );
-        if response.clicked() {
+        let idle=!egui::Popup::is_any_open(ui.ctx()) && ui.memory(|m|m.top_modal_layer().is_none())
+            && !ui.ctx().egui_wants_keyboard_input() && self.draft.is_none();
+        if idle && self.picked && ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Enter)){
+            self.card_request=Some((self.selected.clone(),true));
+        }
+        if response.clicked() || (idle && self.picked && ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape))) {
             self.deselect();
         }
-        if let Some(id) = self.paint(ui, rect, &response, &graph, db, visible, &p) {
+        response.context_menu(|ui|{
+            let ids=self.members(&graph).into_iter().map(|k|k.to_owned()).collect();
+            super::graph_canvas::related(ui,db,space,ids);
+        });
+        if let Some(id) = self.paint(ui, rect, &response, &graph, db, space,visible, &p) {
             jump = self.open(db, &graph, &id);
         }
         if let Some(n) = graph.nodes.get(&self.selected).filter(|_| detail > 40.) {
@@ -386,6 +396,7 @@ impl Canvas {
                             } else {
                                 "打开详情 →"
                             };
+                            if ui.button("查看记录").clicked(){self.card_request=Some((self.selected.clone(),false));}
                             if ui.button(title).clicked() {
                                 jump = self.open(db, &graph, &self.selected);
                             }

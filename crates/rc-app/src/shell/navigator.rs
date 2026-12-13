@@ -108,6 +108,12 @@ impl App {
             action = Some(Action::Dialog(DialogKind::NewProject));
         }
         if self.project.is_some() {
+            if let Some((_, db)) = &self.project {
+                let count=db.method_maps.values().filter(|m|!crate::views::tree_names::has_parent(db,m)).count();
+                if count>0 && ui.button(format!("整理归属（{count} 张图）")).clicked() {
+                    action=Some(Action::OrganizeMaps);
+                }
+            }
             for (title, page) in [
                 (Page::MethodMaps.name(), Page::MethodMaps),
                 (Page::Baselines.name(), Page::Baselines),
@@ -139,151 +145,39 @@ impl App {
         action
     }
 
-    fn project_picker(&mut self, ui: &mut Ui) {
+    fn project_picker(&mut self, ui:&mut Ui) {
         let name = self.project.as_ref().and_then(|(_, db)| db.project.as_ref())
-            .map(|p| p.name.as_str()).unwrap_or("选择项目");
+            .map(|p| p.name.as_str()).unwrap_or("选择或创建项目").to_owned();
         let mut action = None;
-        ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(29., 29.), egui::Sense::hover());
-            theme::logo(ui.painter(), r.center(), 28.);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.;
-                ui.small("当前项目");
-                egui::ComboBox::from_id_salt("project_picker")
-                    .width(ui.available_width() - 1.)
-                    .truncate()
-                    .selected_text(theme::text(name, theme::TITLE).strong())
-                    .show_ui(ui, |ui| action = self.project_entries(ui));
-            });
+        ui.horizontal(|ui|{
+            let (r,hit) = ui.allocate_exact_size(vec2(30.,34.),egui::Sense::click());
+            theme::logo(ui.painter(),r.center(),29.);
+            if hit.on_hover_text("研脉 · 回到总览").clicked() && self.project.is_some() {
+                action=Some(Action::Page(Page::Overview));
+                self.desk.change(super::studio::Mode::Home);
+                self.tree.select_section(None);
+            }
+            ui.spacing_mut().interact_size.y=34.;
+            egui::ComboBox::from_id_salt("project_picker")
+                .width(ui.available_width()-1.)
+                .truncate()
+                .selected_text(theme::text(&name,13.5).strong())
+                .show_ui(ui, |ui| if let Some(target)=self.project_entries(ui) {action=Some(target);})
+                .response.on_hover_text(format!("{name}\n切换项目、管理空间"));
         });
-        if let Some(action) = action { self.dispatch(action); }
-    }
-
-    fn quick_navigation(&mut self, ui: &mut Ui) {
-        let mut page = None;
-        let mut methods = false;
-        theme::segmented_bar(ui, |ui| {
-            for (target, label) in [(Page::Overview, "总览"), (Page::Statistics, "统计")] {
-                if theme::compact_segment(ui, self.page == target, label)
-                    .on_hover_text(target.name())
-                    .clicked()
-                {
-                    page = Some(target);
-                }
-            }
-        });
-        ui.menu_button("研究推理 ▾", |ui| {
-            for target in [Page::Metro, Page::Compare, Page::Domain, Page::Ideal] {
-                if ui.selectable_label(self.page == target, target.name()).clicked() {
-                    page = Some(target);
-                    ui.close();
-                }
-            }
-            if ui.button("方法框架").on_hover_text("按整体框架浏览，双击查看各版流程图").clicked() {
-                page=Some(Page::Metro);
-                methods=true;
-                ui.close();
-            }
-            ui.separator();
-            if self.project.is_some() && ui.button("实验错误").clicked() {
-                self.errors = Some(crate::views::errors::Browser::new(""));
-                ui.close();
-            }
-            if ui.button("错误图像").clicked() {
-                self.research.phen_tab = 3;
-                self.research.selected_phenomenon = None;
-                page = Some(Page::Phenomena);
-                ui.close();
-            }
-            ui.menu_button("记录与编辑", |ui| {
-                for target in [Page::Phenomena,Page::Research,Page::Experiments,Page::Claims] {
-                    if ui.button(target.name()).clicked() {
-                        if target == Page::Phenomena { self.research.phen_tab = 0; }
-                        page = Some(target);
-                        ui.close();
-                    }
-                }
-            });
-            if ui.button(Page::Guide.name()).clicked() {
-                page = Some(Page::Guide);
-                ui.close();
-            }
-        });
-
-        if let Some(page) = page {
-            if page == Page::Statistics { self.statistics.path = false; }
-
-            self.dispatch(Action::Page(page));
-            if methods {
-                if let Some((_,db))=&self.project {self.reasoning.methods(db,&self.space_db);}
-            }
-        }
+        if let Some(action) = action {self.dispatch(action);}
     }
 
     pub(super) fn tree_home(&mut self, ui: &mut Ui) {
-        let mut action = None;
-        let mut organize = false;
-        let p = theme::Palette::from_ui(ui);
-        theme::toolbar_card(&p)
-            .inner_margin(egui::Margin::symmetric(12, 8))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(30., 30.), egui::Sense::hover());
-                    theme::logo(ui.painter(), r.center(), 28.);
-                    ui.menu_button("项目 ▾", |ui| {
-                        action = self.project_entries(ui);
-                        if let Some((_, db)) = &self.project {
-                            ui.separator();
-                            let orphan_count = db
-                                .method_maps
-                                .values()
-                                .filter(|m| !crate::views::tree_names::has_parent(db, m))
-                                .count();
-                            if orphan_count > 0
-                                && ui
-                                    .button(format!("整理归属（{orphan_count} 张图）"))
-                                    .clicked()
-                            {
-                                organize = true;
-                                ui.close();
-                            }
-                        }
-                    });
-                    if !self.trail.is_empty() && theme::chip_button(ui, "← 返回").clicked() {
-                        self.return_to_previous();
-                    }
-                    self.quick_navigation(ui);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("设置").clicked() {
-                            action = Some(Action::Page(Page::Settings));
-                        }
-                        if ui.button("搜索  ⌘K").clicked() {
-                            self.open_palette();
-                        }
-                        let (_, drag) = ui.allocate_exact_size(
-                            vec2(ui.available_width().max(0.), 30.),
-                            egui::Sense::drag(),
-                        );
-                        if drag.drag_started() {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                        }
-                    });
-                });
-            });
-        if organize {
-            if let Some((_, db)) = &self.project { self.method_maps.organize(db); }
-            action = Some(Action::Page(Page::MethodMaps));
-        }
-        if let Some(action) = action { self.dispatch(action); }
-        if !self.on_tree_home() {
-            ui.ctx().request_repaint();
-            return;
-        }
-        ui.add_space(10.);
         if let Some((store, db)) = &self.project {
             if let Some(target) = self.tree.home(ui, db,Some(self.prefs.source_root(store.root()))) {
-                self.jump_from_tree(target);
+                if let JumpTarget::VersionDetails(id)=target {
+                    crate::views::graph_canvas::request(ui,crate::views::graph_canvas::Inspect::Read(id));
+                } else if let JumpTarget::VersionExperiments(id)=target {
+                    self.book.version=Some(id);
+                }else{
+                    self.jump_from_tree(target);
+                }
                 ui.ctx().request_repaint();
                 return;
             }
@@ -333,24 +227,23 @@ impl App {
         let p = theme::Palette::from_ui(ui);
         let mut pending = None;
         let model = self.current_is_model();
-        let extra = if self.focus.is_some() && !tree_focus::local(self.page) { 185. } else { 157. };
-        let h = (ui.available_height() - extra).max(135.);
-        theme::sub_card_frame(&p)
-            .inner_margin(8)
+        let extra = if self.focus.is_some() && !tree_focus::local(self.page) { 180. } else { 155. };
+        let h = (ui.available_height() - extra).max(100.);
+        Frame::NONE
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
                     if ui
-                        .button(if self.tree_collapsed {
+                        .add(Button::new(if self.tree_collapsed {
                             "▸ 项目树"
                         } else {
                             "▾ 项目树"
-                        })
+                        }).frame(false))
                         .clicked()
                     {
                         self.tree_collapsed = !self.tree_collapsed;
                     }
-                    if self.focus.is_some() && theme::chip_button(ui, "查看全部").clicked() {
+                    if self.focus.is_some() && ui.link("查看全部").on_hover_text("清除当前卡片的范围限制").clicked() {
                         pending = Some(Go::Clear);
                     }
                 });
@@ -464,13 +357,15 @@ impl App {
             }
         }
         self.project_picker(ui);
-        ui.add_space(7.);
-        if self.project.is_some() {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.;
-                self.quick_navigation(ui);
-            });
-            ui.add_space(6.);
+        ui.add_space(9.);
+        if self.project.is_some() && (self.page==Page::Metro||self.in_notebook()&&(!self.in_studio()||self.desk.has_catalog())) {
+            if let Some(view)=self.tracking_shortcuts(ui){self.go_section(Some(view));ui.ctx().request_repaint();return;}
+        }
+        if self.in_studio(){self.studio_side(ui);return;}
+        if self.in_notebook() {
+            self.book_side(ui);
+            return;
+        }
             if self.page == Page::Metro {
                 if let Some((_,db)) = &self.project { self.reasoning.sidebar(ui,db,&self.space_db); }
             } else if self.page==Page::MethodMaps && self.choices.framework.is_some() && matches!(self.focus,Some(Focus::Map{..})) {
@@ -481,39 +376,14 @@ impl App {
                         self.focus=Some(Focus::Map{id:map,node});
                     }
                 }
-            } else {
+            } else if self.focus.is_some() {
                 self.mini_tree(ui);
+            } else {
+                let h=(ui.available_height()-51.).max(72.);
+                egui::ScrollArea::vertical().id_salt("workspace_rail").max_height(h).auto_shrink([false,true])
+                    .show(ui, |ui|self.rail(ui));
             }
-            ui.add_space(5.);
-        }
-        // The project picker is the only space switcher. Keep the remaining
-        // height for the tree rather than duplicating every destination below.
-        if self.project.is_none() {
-            for page in [Page::Board, Page::SpaceDomain, Page::Inbox] {
-                if nav(ui, page.name(), self.page == page) { self.dispatch(Action::Page(page)); }
-            }
-        }
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            if nav(
-                ui,
-                "设置",
-                matches!(self.page, Page::Settings | Page::Backup),
-            ) {
-                self.dispatch(Action::Page(Page::Settings));
-            }
-            ui.add_space(4.);
-            if ui
-                .add(
-                    Button::new("搜索页面或记录　⌘K")
-                        .corner_radius(7)
-                        .truncate()
-                        .min_size(vec2(ui.available_width(), 29.0)),
-                )
-                .clicked()
-            {
-                self.open_palette();
-            }
-        });
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui|self.rail_footer(ui));
     }
 
     pub(super) fn clear_focus(&mut self) {

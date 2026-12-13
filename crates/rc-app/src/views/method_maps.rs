@@ -383,7 +383,7 @@ impl MethodMapsState {
             self.current_parent = None;
         } else {
             self.selected_node = Some(node_id.to_owned());
-            self.show_right = true;
+            self.show_right = false;
         }
         self.status_hint = None;
         self.camera.request_fit();
@@ -434,14 +434,9 @@ impl MethodMapsState {
 
     fn diagram_controls(&mut self,ui:&mut Ui,db:&Db,space_db:&Db,mm:&MethodMap,restricted:bool,jump:&mut Option<JumpTarget>){
         let palette=Palette::from_ui(ui);
-        let framework_mode=self.framework_mode && restricted;
         if !restricted {ui.strong(tree_names::map_title(db, mm));
             badge(ui, map_style(mm.kind), palette.flow, palette.flow_bg);}
         if restricted && ui.small_button("图名与归属").clicked(){self.draft=Some(MapDraft::edit(mm));}
-        if restricted && !framework_mode && ui.small_button(if self.show_right { "收起属性" } else { "节点属性" }).clicked() {
-            self.show_right = !self.show_right;
-            self.camera.request_fit();
-        }
         if let Some(vid) = mm.version_id.as_ref().filter(|id| db.versions.contains_key(*id)) {
             if super::evaluation_tools::is_tool(db, vid) {
                 if ui.small_button("评测工具 · 查看实现与源码").clicked() {
@@ -554,19 +549,6 @@ impl MethodMapsState {
                     if self.show_left && narrow {
                         self.show_right = false;
                     }
-                    self.camera.request_fit();
-                }
-                let right_btn = if self.show_right {
-                    "收起属性 ▸"
-                } else {
-                    "◂ 节点属性"
-                };
-                if ui
-                    .button(right_btn)
-                    .on_hover_text("查看节点说明与对应实现")
-                    .clicked()
-                {
-                    self.show_right = !self.show_right;
                     self.camera.request_fit();
                 }
                 if ui
@@ -700,10 +682,6 @@ impl MethodMapsState {
                             ui.set_width(196.);
                             self.diagram_controls(ui,db,space_db,&mm,restricted,&mut jump);
                         });
-                        if ui.small_button(if self.show_right{"收起属性"}else{"节点属性"}).clicked(){
-                            self.show_right=!self.show_right;
-                            self.camera.request_fit();
-                        }
                         ui.separator();
                     } else {ui.label(
                         RichText::new("层级：")
@@ -733,22 +711,10 @@ impl MethodMapsState {
                         }
                     }
                     ui.separator();
-                    let nodes=||mm.nodes.iter().filter(|n|n.parent_id==self.current_parent);
-                    let start=nodes().find(|n|Some(&n.id)==self.selected_node.as_ref());
-                    if self.connecting {
-                        if ui.button("取消连线").clicked() || ui.input(|i|i.key_pressed(egui::Key::Escape)){self.connecting=false;}
-                        ui.colored_label(palette.flow,start.map(|n|format!("从「{}」出发 · 点击终点",component_name(&n.title))).unwrap_or_else(||"点击起点模块".into()));
-                    }else{
-                        if ui.add_enabled(nodes().count()>1,egui::Button::new("连接模块")).on_disabled_hover_text("本层需要两个模块").on_hover_text("依次选择起点与终点，在当前层创建有向连线。带条件的分支或回路可在详情添加。").clicked(){
-                            if start.is_none(){self.selected_node=None;}
-                            self.connecting=true;
-                            self.status_hint=None;
-                            self.camera.request_fit();
-                        }
-                        ui.small("单击看属性，双击进入子模块");
-                    }
+                    ui.weak("拖动端口连线 · 双击进入子画布");
                 });
                 if let Some(target_p) = next_parent {
+                    super::graph_canvas::request(ui,super::graph_canvas::Inspect::Close);
                     self.connecting=false;
                     self.current_parent = target_p;
                     self.show_right=false;
@@ -898,6 +864,9 @@ impl MethodMapsState {
                     );
                 }
 
+                use super::graph_canvas::{self as canvas,Inspect,Wiring};
+                let sockets=mm.edges.iter().filter(|e|node_rects.contains_key(&e.from)&&node_rects.contains_key(&e.to))
+                    .map(|e|(e.id.clone(),e.from.clone(),e.to.clone())).collect::<Vec<_>>();
                 // 绘制连线（含条件分支与回路退出标注）
                 for e in &mm.edges {
                     let (Some(&a), Some(&b)) = (node_rects.get(&e.from), node_rects.get(&e.to))
@@ -920,11 +889,9 @@ impl MethodMapsState {
                     } else {
                         a.right_center()
                     };
-                    let p3 = if e.is_loop {
-                        b.center_bottom()
-                    } else {
-                        b.left_center()
-                    };
+                    let incoming=sockets.iter().filter(|wire|wire.2==e.to).collect::<Vec<_>>();
+                    let port=incoming.iter().position(|edge|edge.0==e.id).unwrap_or(0);
+                    let p3=canvas::port_at(b,port,incoming.len());
                     let (p1, p2) = if e.is_loop {
                         let y = p0.y.max(p3.y) + 56.0 * self.camera.zoom;
                         (pos2(p0.x, y), pos2(p3.x, y))
@@ -1044,6 +1011,12 @@ impl MethodMapsState {
                         (mm.nodes[idx].kind.label().to_owned(),palette.muted)
                     };
                     let title = component_name(&mm.nodes[idx].title);
+                    let card_id=rc_core::card_library::step_card_id(&mm.id,&nid);
+                    let hint=canvas::hint(db,&card_id,hint);
+                    let mut menu=0;
+                    hit.context_menu(|ui|{menu=canvas::node_menu(ui,db,space_db,&card_id);});
+                    if hit.secondary_clicked() {self.selected_node=Some(nid.clone());}
+                    if menu==2{self.selected_node=Some(nid.clone());self.show_right=true;}
                     paint_node_text(&painter,draw_r,self.camera.zoom,&title,&hint,palette.ink,color);
                     if self.connecting {
                         hit.clone().on_hover_text(if selected{"已选起点，点击另一模块"}else if self.selected_node.is_some(){"选为终点"}else{"选为起点"});
@@ -1056,31 +1029,14 @@ impl MethodMapsState {
                         });
                     }
 
-                    if self.connecting && (hit.clicked() || hit.double_clicked()) {
-                        if let Some(from)=self.selected_node.as_ref().filter(|id|node_rects.contains_key(*id)){
-                            if from!=&nid {
-                                let new=MethodEdge{id:format!("me_{}",now_ms()),from:from.clone(),to:nid.clone(),label:None,condition:None,
-                                    is_loop:false,exit_condition:None,origin:ProvenanceOrigin::Inferred};
-                                dirty|=add_edge(&mut mm,new,true);
-                                self.connecting=false;
-                                self.show_right=true;
-                            }
-                        }else{self.selected_node=Some(nid.clone());}
-                    }else if hit.double_clicked() || (c_cnt>0 && super::graph_canvas::footer_clicked(&hit,r)) {
-                        self.selected_node = Some(nid.clone());
-                        if c_cnt > 0 {
-                            drill_into = Some(nid.clone());
-                            self.status_hint = None;
-                        } else {
-                            self.show_right = true;
-                            self.status_hint = Some(format!(
-                                "「{title}」没有子模块，可在详情中添加。"
-                            ));
-                        }
-                    } else if hit.clicked() {
-                        self.selected_node = Some(nid.clone());
-                        self.camera.inspect(ui,c_cnt>0,&mut self.show_right);
-                        self.status_hint = None;
+                    if hit.double_clicked() || menu==1 || (c_cnt>0 && canvas::footer_clicked(&hit,r)) {
+                        drill_into=Some(nid.clone());
+                        self.status_hint=None;
+                        canvas::request(ui,Inspect::Close);
+                    }else if hit.clicked(){
+                        self.selected_node=Some(nid.clone());
+                        self.show_right=false;
+                        canvas::preview(ui,card_id);
                     }
                     if dragging {
                         let d = hit.total_drag_delta().unwrap_or_default() / self.camera.zoom.max(0.1);
@@ -1099,6 +1055,27 @@ impl MethodMapsState {
                     }
                 }
 
+                if let Some(change)=canvas::wire_handles(ui,rect,&node_rects,&sockets,true){
+                    match change {
+                        Wiring::New(from,to)=>{
+                            let edge=MethodEdge{id:format!("me_{}",now_ms()),from,to,label:None,condition:None,is_loop:false,exit_condition:None,origin:ProvenanceOrigin::Inferred};
+                            dirty|=add_edge(&mut mm,edge,true);
+                        }
+                        Wiring::Remove(key)=>{mm.edges.retain(|e|e.id!=key);dirty=true;}
+                        Wiring::Move(key,to)=>{
+                            let duplicate=mm.edges.iter().find(|e|e.id==key).is_some_and(|src|mm.edges.iter().any(|e|e.from==src.from&&e.to==to));
+                            if !duplicate { if let Some(edge)=mm.edges.iter_mut().find(|e|e.id==key){edge.to=to;dirty=true;} }
+                        }
+                    }
+                    if dirty{mm.updated_at=now_ms();}
+                }
+                bg_resp.context_menu(|ui|{
+                    if ui.button("适配画布").clicked(){self.camera.request_fit();ui.close();}
+                    if let Some(id)=self.current_parent.as_ref(){
+                        if ui.button("上层节点详情").clicked(){canvas::request(ui,Inspect::Read(rc_core::card_library::step_card_id(&mm.id,id)));ui.close();}
+                    }
+                    canvas::related(ui,db,space_db,node_rects.keys().map(|n|rc_core::card_library::step_card_id(&mm.id,n)).collect());
+                });
                 if let Some(target_id) = drill_into {
                     self.current_parent = Some(target_id);
                     self.show_right=false;
@@ -1107,6 +1084,7 @@ impl MethodMapsState {
                 }
 
                 if bg_resp.clicked() {
+                    canvas::request(ui,Inspect::Close);
                     self.selected_node = None;
                     self.show_right = false;
                     self.camera.request_fit();
@@ -1161,7 +1139,8 @@ impl MethodMapsState {
                             ),
                         };
                         self.selected_node = Some(n.id.clone());
-                        self.show_right = true;
+                        self.show_right = false;
+                        super::graph_canvas::request(ui,super::graph_canvas::Inspect::Edit(rc_core::card_library::step_card_id(&mm.id,&n.id)));
                         mm.nodes.push(n);
                         mm.updated_at = now_ms();
                         self.new_node_title.clear();
@@ -1181,7 +1160,7 @@ impl MethodMapsState {
                         .show(ui, |ui| {
                         ui.set_width((right_w - 22.0).max(100.0));
                     ui.horizontal(|ui| {
-                        ui.strong("属性");
+                        ui.strong("编辑结构与映射");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                             if ui.small_button("收起").clicked() { self.show_right = false; }
                         });
@@ -1430,7 +1409,7 @@ impl MethodMapsState {
                             });
 
                             ui.separator();
-                            let mut remove_edge=None;
+
                             for edge in mm.edges.iter().filter(|e|e.from==sel_id || e.to==sel_id) {
                                 let target=if edge.from==sel_id {&edge.to}else{&edge.from};
                                 let Some(other)=mm.nodes.iter().find(|n| &n.id==target) else{continue};
@@ -1439,13 +1418,10 @@ impl MethodMapsState {
                                     ui.label(format!("{direction} · {}",component_name(&other.title)));
                                     if let Some(label)=edge.label.as_deref().or(edge.condition.as_deref()){ui.small(label);}
                                     if edge.is_loop {ui.small("回路");}
-                                    if ui.small_button("解除连线").clicked(){remove_edge=Some(edge.id.clone());}
+
                                 });
                             }
-                            if let Some(id)=remove_edge{
-                                mm.edges.retain(|edge|edge.id!=id);
-                                dirty=true;
-                            }
+
                             ui.collapsing("添加同层连线 / 回路", |ui| {
                                 let siblings: Vec<&MethodNode> = mm
                                     .nodes

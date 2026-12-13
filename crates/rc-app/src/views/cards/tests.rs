@@ -73,3 +73,33 @@ fn click_drag_and_double_click_do_not_mutate_project_records() {
     assert!(matches!(board.stack.first(),Some(Card::Metric(id)) if id=="cmp_budget"));
     assert_eq!(db.experiments, before);
 }
+
+#[test]
+fn right_click_result_and_enter_stay_on_one_evaluation() {
+    let dir=tempfile::tempdir().unwrap();
+    let (space,_)=Store::init_space(dir.path(),"卡片").unwrap();
+    let (_,db)=rc_core::workspace::create_demo(&space).unwrap();
+    let ctx=egui::Context::default();
+    let exact=Card::Evaluation("run_a0".into(),"eval_a0_v1".into());
+    let mut board=Board{cards:vec![exact.clone(),Card::Evaluation("run_a0".into(),"eval_a0_lat".into())],hide_properties:true,..Default::default()};
+    let frame=|board:&mut Board,events|ctx.run_ui(egui::RawInput{
+        screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,vec2(900.,560.))),
+        events,..Default::default()
+    },|ui|board.grid(ui,&db,false));
+    frame(&mut board,vec![]);
+    let pos=pos2(110.,67.);
+    for pressed in [true,false]{
+        frame(&mut board,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{
+            pos,button:egui::PointerButton::Secondary,pressed,modifiers:egui::Modifiers::NONE}]);
+    }
+    let out=frame(&mut board,vec![]);
+    assert_eq!(board.selected.as_ref(),Some(&exact));
+    assert!(out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="复制数值")));
+    let key=|key|egui::Event::Key{key,physical_key:None,pressed:true,repeat:false,modifiers:egui::Modifiers::NONE};
+    frame(&mut board,vec![key(egui::Key::Escape)]);
+    assert_eq!(board.selected.as_ref(),Some(&exact));
+    frame(&mut board,vec![]);
+    assert!(!egui::Popup::is_any_open(&ctx));
+    frame(&mut board,vec![key(egui::Key::Enter)]);
+    assert_eq!(board.stack,vec![exact]);
+}

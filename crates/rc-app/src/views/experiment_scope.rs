@@ -5,24 +5,7 @@ pub fn owners(db: &Db, c: &Comparison) -> Vec<Id> {
     c.experiment_ids(db)
 }
 
-pub fn experiment_name(db: &Db, id: &str) -> String {
-    let Some(e) = db.experiments.get(id) else {
-        return "实验记录缺失".into();
-    };
-    let title = e.title.trim();
-    if title.is_empty() {
-        return format!("未命名实验 · {}", e.seq);
-    }
-    if db
-        .experiments
-        .values()
-        .any(|other| other.id != e.id && other.title.trim() == title)
-    {
-        format!("{} · 实验 {}", title, e.seq)
-    } else {
-        title.into()
-    }
-}
+pub use rc_core::notebook::experiment_name;
 
 pub(super) use rc_core::card_library::relations::role_name;
 
