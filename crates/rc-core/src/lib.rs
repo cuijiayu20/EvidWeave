@@ -47,16 +47,12 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// 将毫秒时间戳格式化为人类可读的本地时间（UTC+8，无外部 chrono 依赖）。
-pub fn format_timestamp_ms(ms: i64) -> String {
-    if ms <= 0 {
-        return "未记录时间".into();
-    }
-    let secs = ms / 1000 + 8 * 3600;
+fn civil_datetime_from_secs(secs: i64) -> (i64, u64, u64, i64, i64, i64) {
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
     let hour = rem / 3600;
     let minute = (rem % 3600) / 60;
+    let second = rem % 60;
     // Civil date from days since 1970-01-01 (Howard Hinnant algorithm)
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -68,7 +64,56 @@ pub fn format_timestamp_ms(ms: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = y + i64::from(m <= 2);
+    (year, m, d, hour, minute, second)
+}
+
+/// 将毫秒时间戳格式化为人类可读的本地时间（UTC+8，无外部 chrono 依赖）。
+pub fn format_timestamp_ms(ms: i64) -> String {
+    if ms <= 0 {
+        return "未记录时间".into();
+    }
+    let (year, m, d, hour, minute, _) = civil_datetime_from_secs(ms / 1000 + 8 * 3600);
     format!("{year:04}-{m:02}-{d:02} {hour:02}:{minute:02}")
+}
+
+/// 将毫秒时间戳格式化为跨平台 UTC 文件名时间戳（例如 `2026-12-13_11-30-05Z`）。
+pub fn format_utc_filename_stamp(ms: i64) -> String {
+    let (year, m, d, hour, minute, second) = civil_datetime_from_secs(ms / 1000);
+    format!("{year:04}-{m:02}-{d:02}_{hour:02}-{minute:02}-{second:02}Z")
+}
+
+/// 跨平台删除目录树：在 Windows 上先清除只读文件属性，避免因只读快照导致删除失败。
+pub fn remove_dir_all_force(path: &std::path::Path) -> std::io::Result<()> {
+    fn clear_readonly(dir: &std::path::Path) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if meta.permissions().readonly() {
+                let mut perms = meta.permissions();
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(&p, perms);
+            }
+            if meta.is_dir() && !meta.is_symlink() {
+                clear_readonly(&p);
+            }
+        }
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.permissions().readonly() {
+            let mut perms = meta.permissions();
+            perms.set_readonly(false);
+            let _ = std::fs::set_permissions(path, perms);
+        }
+        if meta.is_dir() && !meta.is_symlink() {
+            clear_readonly(path);
+        }
+    }
+    std::fs::remove_dir_all(path)
 }
 
 /// 生成新 ID：`<前缀>_<10 位 hex>`。时间、进程号和计数器混合后取 blake3，
@@ -90,14 +135,111 @@ pub fn new_id(kind: Kind) -> Id {
 
 #[cfg(any(test, feature = "test-utils"))]
 pub mod testutil {
-    use std::path::PathBuf;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
 
     /// 每次调用给一个新的空临时目录。
     pub fn tmpdir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("rc-test-{}-{}", name, crate::new_id(crate::Kind::Space)));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = crate::remove_dir_all_force(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// 跨平台纯 Rust 创建标准 ZIP 文件（供测试使用，不依赖外部 `zip` 命令）。
+    pub fn write_zip_entries(zip_path: &Path, entries: &[(&str, &[u8], u32)]) -> std::io::Result<()> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for &(name, data, external_attrs) in entries {
+            let name_bytes = name.as_bytes();
+            let crc = crc32fast::hash(data);
+            let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+            enc.write_all(data)?;
+            let compressed = enc.finish()?;
+            let (method, body) = if compressed.len() < data.len() {
+                (8u16, compressed)
+            } else {
+                (0u16, data.to_vec())
+            };
+            let local_offset = out.len() as u32;
+            // Local file header
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            out.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 flag
+            out.extend_from_slice(&method.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+            out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(&body);
+
+            // Central directory header
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&((3u16 << 8) | 20u16).to_le_bytes()); // Unix + 2.0
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0x0800u16.to_le_bytes());
+            central.extend_from_slice(&method.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            central.extend_from_slice(&0u16.to_le_bytes()); // comment len
+            central.extend_from_slice(&0u16.to_le_bytes()); // disk number
+            central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+            central.extend_from_slice(&external_attrs.to_le_bytes());
+            central.extend_from_slice(&local_offset.to_le_bytes());
+            central.extend_from_slice(name_bytes);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = central.len() as u32;
+        let count = entries.len() as u16;
+        out.extend_from_slice(&central);
+        // End of central directory
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        std::fs::write(zip_path, out)
+    }
+
+    /// 递归打包目录为标准 ZIP 文件（供测试使用）。
+    pub fn write_zip_from_dir(src_dir: &Path, zip_path: &Path) -> std::io::Result<()> {
+        fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> std::io::Result<()> {
+            for entry in std::fs::read_dir(dir)? {
+                let entry = entry?;
+                let p = entry.path();
+                if entry.file_type()?.is_dir() {
+                    walk(root, &p, out)?;
+                } else if entry.file_type()?.is_file() {
+                    let rel = p
+                        .strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    out.push((rel, std::fs::read(&p)?));
+                }
+            }
+            Ok(())
+        }
+        let mut owned = Vec::new();
+        walk(src_dir, src_dir, &mut owned)?;
+        owned.sort_by(|a, b| a.0.cmp(&b.0));
+        let refs: Vec<(&str, &[u8], u32)> = owned
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice(), 0o100644u32 << 16))
+            .collect();
+        write_zip_entries(zip_path, &refs)
     }
 }
 

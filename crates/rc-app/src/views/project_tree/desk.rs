@@ -206,7 +206,12 @@ impl ProjectTree {
                         slot(ui,span(r,a+62.,r.width()),"more").menu_button("···",|ui|more(ui,&e.id,&mut dest))
                             .response.on_hover_text("实验详情、编辑记录和关联运行");
                         button.context_menu(|ui|more(ui,&e.id,&mut dest));
-                        button.on_hover_text(format!("{}\n{}\n单击看结果，⌘ 单击选为比较起点，右键查看更多",item.title,summary));
+                        button.on_hover_text(format!(
+                            "{}\n{}\n单击看结果，{} 单击选为比较起点，右键查看更多",
+                            item.title,
+                            summary,
+                            theme::CMD_KEY
+                        ));
                     }
                     if let Some(target)=dest{self.compare_anchor=None;self.context=Some(e.id.clone());*jump=Some(target);}
                     if open {

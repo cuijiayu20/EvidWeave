@@ -7,7 +7,14 @@ use egui::{Align, Button, Context, Frame, Label, Layout, RichText, ScrollArea};
 use std::path::Path;
 
 pub(crate) fn inspect_command(path: &str, src: &str) -> String {
-    let quoted = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
+    let quoted = |value: &str| {
+        if cfg!(windows) {
+            // PowerShell single-quoted literals preserve `$`, spaces, and backslashes verbatim.
+            format!("'{}'", value.replace('\'', "''"))
+        } else {
+            format!("'{}'", value.replace('\'', "'\\''"))
+        }
+    };
     let mut cmd = format!("rc-cli inspect {}", quoted(path));
     if path != src {
         cmd.push_str(&format!(" --source-root {}", quoted(src)));
@@ -70,6 +77,12 @@ mod tests {
             "rc-cli inspect '/项目' --source-root '/源码 目录' --json"
         );
         let path = "/项目/Lee's study $1";
+        #[cfg(windows)]
+        assert_eq!(
+            inspect_command(path, path),
+            "rc-cli inspect '/项目/Lee''s study $1' --json"
+        );
+        #[cfg(not(windows))]
         assert_eq!(
             inspect_command(path, path),
             "rc-cli inspect '/项目/Lee'\\''s study $1' --json"

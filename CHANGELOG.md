@@ -1,5 +1,12 @@
 # 研脉更新记录
 
+## 2.0.10 · Windows 原生版与双平台发布 · 2026-12-13
+
+- 新增 Windows x64 原生桌面端、内置 `rc-cli.exe`、多分辨率应用图标及无控制台启动支持。
+- 补齐 Windows 原生系统集成：微软雅黑 / Segoe UI 中文字体渲染、Win32 COM 文件与文件夹选择对话框、`%LOCALAPPDATA%\EvidWeave` 数据目录、资源管理器定位文件、系统减弱动画偏好、`Ctrl+`/`Alt+` 快捷键与 `Ctrl+Y`/`Ctrl+O` 支持。
+- 核心层改用纯 Rust ZIP 安全提取与 FIPS 180-4 SHA-256，去除对外部 `unzip`/`zip`/`date`/`shasum` 命令的依赖；修复 Windows 备份恢复目录重命名、只读快照清理、盘符源码路径、`rc-cli` 兼容 PowerShell UTF-8/UTF-16 BOM 以及 Python 记录器 UTF-8 编码。
+- 新增 `scripts/package-windows.ps1`、`scripts/install-skill.ps1` 与 GitHub Actions 双平台 CI / 自动发布工作流，同步发布 macOS Apple Silicon 与 Windows x64 安装包。
+
 ## 2.0.9 · 实验文章与关系卡 · 2026-12-13
 
 - 实验文章直接展示模型、对照和分切片的评测表，正文不再跳转。外部评测与比较卡标明实验来源。

@@ -8,6 +8,35 @@ use std::{
     process::ExitCode,
 };
 
+/// 读取计划或 JSON 文件：兼容 Windows PowerShell 5.1 常见的 UTF-8 BOM 与 UTF-16 LE/BE BOM。
+pub(crate) fn read_text_file_strip_bom(path: &str) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("读取 {path} 失败：{e}"))?;
+    let text = if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        String::from_utf8(rest.to_vec()).map_err(|e| format!("文件不是有效 UTF-8：{e}"))?
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        if rest.len() % 2 != 0 {
+            return Err("UTF-16 LE 文件长度无效".into());
+        }
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16(&units).map_err(|e| format!("UTF-16 LE 解码失败：{e}"))?
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        if rest.len() % 2 != 0 {
+            return Err("UTF-16 BE 文件长度无效".into());
+        }
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16(&units).map_err(|e| format!("UTF-16 BE 解码失败：{e}"))?
+    } else {
+        String::from_utf8(bytes).map_err(|e| format!("文件不是有效 UTF-8：{e}"))?
+    };
+    Ok(text.trim_start_matches('\u{feff}').to_owned())
+}
+
 const USAGE: &str = "rc-cli ai --help                               # 卡片、计算图与项目总览
 rc-cli ai <项目> list|get <ID>|overview|preview @plan.json|apply @plan.json [--json]
 rc-cli guide                                    # 查看项目操作示例和命令说明
@@ -232,7 +261,7 @@ fn run(args: &[String]) -> Result<bool, String> {
                 ("get",[id])=>plan::inspect(&db,&space,st,Some(id))?,
                 ("preview"|"apply",[arg])=>{
                     let file=arg.strip_prefix('@').ok_or("请使用 @plan.json")?;
-                    let raw=std::fs::read_to_string(file).map_err(|e|e.to_string())?;
+                    let raw=read_text_file_strip_bom(file)?;
                     if cmd=="ai"{plan::execute_ai(&store,&mut db,&space,&raw,action=="apply")?}
                     else{plan::execute(&store,&mut db,&space,&raw,action=="apply")?}
                 }
@@ -622,5 +651,48 @@ mod tests {
         // 5. 最终全项目校验通过（0 Error）
         assert!(validate(space.root()).unwrap());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reads_json_plan_files_with_utf8_and_utf16_bom() {
+        let dir = std::env::temp_dir().join(format!(
+            "rc-cli-bom-{}",
+            rc_core::new_id(rc_core::Kind::Space)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sample = "{\"标题\":\"研脉测试\"}";
+
+        let utf8_bom = dir.join("utf8_bom.json");
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(sample.as_bytes());
+        std::fs::write(&utf8_bom, bytes).unwrap();
+        assert_eq!(
+            read_text_file_strip_bom(utf8_bom.to_str().unwrap()).unwrap(),
+            sample
+        );
+
+        let utf16_le = dir.join("utf16_le.json");
+        let mut le = vec![0xFF, 0xFE];
+        for u in sample.encode_utf16() {
+            le.extend_from_slice(&u.to_le_bytes());
+        }
+        std::fs::write(&utf16_le, le).unwrap();
+        assert_eq!(
+            read_text_file_strip_bom(utf16_le.to_str().unwrap()).unwrap(),
+            sample
+        );
+
+        let utf16_be = dir.join("utf16_be.json");
+        let mut be = vec![0xFE, 0xFF];
+        for u in sample.encode_utf16() {
+            be.extend_from_slice(&u.to_be_bytes());
+        }
+        std::fs::write(&utf16_be, be).unwrap();
+        assert_eq!(
+            read_text_file_strip_bom(utf16_be.to_str().unwrap()).unwrap(),
+            sample
+        );
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

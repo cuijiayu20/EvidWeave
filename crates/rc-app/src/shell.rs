@@ -1463,14 +1463,21 @@ fn history_actions(
             .iter()
             .filter_map(|e| {
                 if let egui::Event::Key {
-                    key: Key::Z,
+                    key,
                     pressed: true,
                     modifiers,
                     ..
                 } = e
                 {
-                    if modifiers.matches_logically(Modifiers::COMMAND) {
+                    if *key == Key::Z && modifiers.matches_logically(Modifiers::COMMAND) {
                         return Some(modifiers.shift);
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    if *key == Key::Y
+                        && modifiers.matches_logically(Modifiers::COMMAND)
+                        && !modifiers.shift
+                    {
+                        return Some(true);
                     }
                 }
                 None
@@ -1506,6 +1513,8 @@ fn history_actions(
     ui.input_mut(|input| {
         input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
         input.consume_key(Modifiers::COMMAND, Key::Z);
+        #[cfg(not(target_os = "macos"))]
+        input.consume_key(Modifiers::COMMAND, Key::Y);
     });
     let mut actions = menu;
     actions.extend(keyboard);
@@ -1583,6 +1592,12 @@ impl eframe::App for App {
             }
         }
         if !modal_open && self.dialog.is_none() && self.palette.is_none() {
+            #[cfg(not(target_os = "macos"))]
+            if !ui.ctx().text_edit_focused()
+                && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O))
+            {
+                self.dispatch(Action::Dialog(DialogKind::OpenSpace));
+            }
             self.book_keys(ui);
             if !ui.ctx().text_edit_focused() && ui.input_mut(|i|i.consume_key(Modifiers::COMMAND, Key::B)){
                 self.rail_hidden=!self.rail_hidden;
@@ -1945,5 +1960,35 @@ mod history_input_tests {
         assert_eq!(frame(5., vec![shortcut(true)], vec![true], true), edited);
         assert_eq!(frame(6., vec![shortcut(false)], vec![], true), "原文");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn windows_ctrl_y_triggers_redo_when_no_text_is_focused() {
+        let ctx = Context::default();
+        let mut got = Vec::new();
+        let mut output = ctx.run_ui(
+            RawInput {
+                events: vec![Event::Key {
+                    key: Key::Y,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                got = history_actions(
+                    ui,
+                    true,
+                    &BoardState::default(),
+                    &CompareState::default(),
+                    vec![],
+                );
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(got, vec![true]);
     }
 }

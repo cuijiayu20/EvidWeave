@@ -59,8 +59,10 @@ impl Dialog {
         if path.is_empty() {
             return Err("请选择文件夹或填写绝对路径".into());
         }
-        let p = if let Some(rest) = path.strip_prefix("~/") {
-            PathBuf::from(std::env::var_os("HOME").ok_or("找不到用户目录")?).join(rest)
+        let p = if path == "~" {
+            settings::user_home_dir().ok_or("找不到用户目录")?
+        } else if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+            settings::user_home_dir().ok_or("找不到用户目录")?.join(rest)
         } else {
             PathBuf::from(path)
         };
@@ -79,12 +81,44 @@ impl Dialog {
         if name.is_empty() {
             return Err("请填写名称".into());
         }
+        let windows_reserved = cfg!(windows) && {
+            let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+            matches!(
+                stem.as_str(),
+                "CON"
+                    | "PRN"
+                    | "AUX"
+                    | "NUL"
+                    | "COM1"
+                    | "COM2"
+                    | "COM3"
+                    | "COM4"
+                    | "COM5"
+                    | "COM6"
+                    | "COM7"
+                    | "COM8"
+                    | "COM9"
+                    | "LPT1"
+                    | "LPT2"
+                    | "LPT3"
+                    | "LPT4"
+                    | "LPT5"
+                    | "LPT6"
+                    | "LPT7"
+                    | "LPT8"
+                    | "LPT9"
+            )
+        };
         if matches!(name, "." | "..")
             || name.contains(['/', '\\'])
+            || (cfg!(windows)
+                && (windows_reserved
+                    || name.contains(['<', '>', ':', '"', '|', '?', '*'])
+                    || name.ends_with(['.', ' '])))
             || name.chars().any(char::is_control)
             || Path::new(name).file_name() != Some(std::ffi::OsStr::new(name))
         {
-            return Err("名称只能是一个文件夹名，不能包含路径。".into());
+            return Err("名称只能是一个文件夹名，不能包含路径或非法字符。".into());
         }
         if self.kind == DialogKind::NewProject {
             if !self.path.trim().is_empty() {
@@ -193,7 +227,11 @@ impl App {
                             } else {
                                 "选择文件夹或粘贴路径"
                             };
-                            let reserve = if cfg!(target_os = "macos") { 93. } else { 20. };
+                            let reserve = if cfg!(any(target_os = "macos", target_os = "windows")) {
+                                93.
+                            } else {
+                                20.
+                            };
                             let r = ui.add(
                                 TextEdit::singleline(&mut d.path)
                                     .hint_text(placeholder)
@@ -206,7 +244,7 @@ impl App {
                             if r.changed() {
                                 d.problem = None;
                             }
-                            #[cfg(target_os = "macos")]
+                            #[cfg(any(target_os = "macos", target_os = "windows"))]
                             if ui.button("选择…").clicked() {
                                 if let Some(path) = settings::pick_folder() {
                                     d.path = path.display().to_string();
@@ -569,5 +607,29 @@ mod tests {
         symlink(outside.join("尚不存在"), projects.join("检索")).unwrap();
         assert!(project.apply(&mut app).is_err());
         assert!(projects.join("检索").is_symlink());
+    }
+
+    #[test]
+    fn tilde_expansion_and_windows_folder_name_validation() {
+        let mut open = Dialog::new(DialogKind::OpenSpace);
+        open.path = "~/EvidWeaveDemo".into();
+        let expanded = open.selected_path().unwrap();
+        assert!(expanded.is_absolute());
+        assert!(expanded.ends_with("EvidWeaveDemo"));
+
+        let mut open_win = Dialog::new(DialogKind::OpenSpace);
+        open_win.path = r"~\EvidWeaveDemo".into();
+        let expanded_win = open_win.selected_path().unwrap();
+        assert!(expanded_win.is_absolute());
+        assert!(expanded_win.ends_with("EvidWeaveDemo"));
+
+        #[cfg(windows)]
+        {
+            let mut bad = Dialog::new(DialogKind::NewProject);
+            for invalid in ["a:b", "a?b", "a*b", "bad.", "CON", "nul.txt"] {
+                bad.name = invalid.into();
+                assert!(bad.destination(Path::new(r"C:\space")).is_err(), "{invalid}");
+            }
+        }
     }
 }

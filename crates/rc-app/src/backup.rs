@@ -160,14 +160,7 @@ mod tests {
         fs::write(external.join("raw-document.txt"), "external-only bytes").unwrap();
         rc_core::materials::link_folder_material(&store, &mut db, &external).unwrap();
         let zip = root.join("material.zip");
-        assert!(std::process::Command::new("zip")
-            .current_dir(&external)
-            .arg("-q")
-            .arg(&zip)
-            .arg("raw-document.txt")
-            .status()
-            .unwrap()
-            .success());
+        rc_core::testutil::write_zip_from_dir(&external, &zip).unwrap();
         rc_core::materials::import_zip_material(&store, &mut db, &zip).unwrap();
         workspace::create_project(&space, &root.join("two/project"), "第二个外部项目").unwrap();
         let private = root.join("one/project");
@@ -447,6 +440,10 @@ mod tests {
         };
         let json = serde_json::to_string(&config).unwrap();
         assert!(!json.contains("password"));
+        let name = dav::filename("研究空间");
+        assert!(name.starts_with("evidweave-") && name.ends_with(".tar.gz"));
+        let display = dav::display_name(&name);
+        assert!(display.contains("研究空间") && display.contains("世界时"), "{display}");
     }
 
     #[test]

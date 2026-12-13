@@ -172,16 +172,24 @@ pub(super) fn save_picture(store: &Store, anomaly_id: &str, pic: &Picture) -> Re
     Ok(format!("{FOLDER}/{anomaly_id}/{}", pic.filename))
 }
 
+fn join_rel(base: &Path, rel: &str) -> PathBuf {
+    let mut out = base.to_path_buf();
+    for part in Path::new(rel).iter() {
+        out.push(part);
+    }
+    out
+}
+
 pub(super) fn reopen_picture(store:&Store, reference:&str) -> Result<Picture,String> {
     let [image, labels] = attachment_paths(reference).ok_or("该记录没有项目内的错误图像。")?;
     let base = image_root(store,false)?;
-    let dir = store.root().join(&image);
+    let dir = join_rel(store.root(), &image);
     let parent = dir.parent().ok_or("无效的样本目录。")?;
     if !parent.symlink_metadata().is_ok_and(|m| m.is_dir())
         || parent.canonicalize().map_err(|_| "样本目录缺失。")?.parent() != Some(base.as_path()) {
         return Err("样本目录缺失或不在项目内。".into());
     }
-    let saved: Annotations = serde_json::from_slice(&read_file(&store.root().join(labels), MARK_LIMIT)?)
+    let saved: Annotations = serde_json::from_slice(&read_file(&join_rel(store.root(), &labels), MARK_LIMIT)?)
         .map_err(|_| "标注文件无法读取。")?;
     if saved.marks.len() > MAX_MARKS || !saved.marks.iter().all(Mark::valid) {
         return Err("保存的检测框无效。".into());

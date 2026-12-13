@@ -33,15 +33,79 @@ pub(super) fn checked_db(path: &Path) -> Result<Db> {
     Ok(db)
 }
 
-fn relative(path: &Path) -> bool {
+fn relative_local(path: &Path) -> bool {
+    let bad_sep = if cfg!(windows) {
+        false
+    } else {
+        path.to_string_lossy().contains('\\')
+    };
+    path.components().next().is_some()
+        && path.components().all(|c| matches!(c, Component::Normal(_)))
+        && !bad_sep
+}
+
+fn relative_archive(path: &Path) -> bool {
     path.components().next().is_some()
         && path.components().all(|c| matches!(c, Component::Normal(_)))
         && !path.to_string_lossy().contains('\\')
 }
 
+fn join_rel(base: &Path, rel: &Path) -> PathBuf {
+    let mut out = base.to_path_buf();
+    for c in rel.components() {
+        if let Component::Normal(seg) = c {
+            out.push(seg);
+        }
+    }
+    out
+}
+
+fn posix_tar_path(path: &Path) -> Result<String> {
+    let mut parts = Vec::new();
+    for c in path.components() {
+        match c {
+            Component::Normal(seg) => {
+                let s = seg
+                    .to_str()
+                    .ok_or("备份文件路径须使用 UTF-8 编码")?;
+                parts.push(s);
+            }
+            _ => return Err("备份路径必须为规范相对路径".into()),
+        }
+    }
+    if parts.is_empty() {
+        return Err("备份路径不能为空".into());
+    }
+    Ok(parts.join("/"))
+}
+
+struct StagingDir(Option<PathBuf>);
+impl StagingDir {
+    fn new_in(parent: &Path) -> Result<Self> {
+        let dir = tempfile::Builder::new()
+            .prefix(".evidweave-restore-")
+            .tempdir_in(parent)?
+            .keep();
+        Ok(Self(Some(dir)))
+    }
+    fn path(&self) -> &Path {
+        self.0.as_deref().expect("staging dir active")
+    }
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+impl Drop for StagingDir {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = rc_core::remove_dir_all_force(&dir);
+        }
+    }
+}
+
 fn add_file(files: &mut Files, at: &Path, file: &Path) -> Result<()> {
     let meta = file.symlink_metadata()?;
-    if !meta.is_file() || !relative(at) {
+    if !meta.is_file() || !relative_local(at) {
         return Err(format!("备份项不是普通文件：{}", file.display()).into());
     }
     files.insert(
@@ -112,8 +176,8 @@ fn managed(files: &mut Files, base: &Path, prefix: &Path, project: bool) -> Resu
     }
     optional_file(
         files,
-        &prefix.join("links/links.jsonl"),
-        &base.join("links/links.jsonl"),
+        &join_rel(prefix, Path::new("links/links.jsonl")),
+        &join_rel(base, Path::new("links/links.jsonl")),
     )?;
     for (dir, json_only) in [
         ("materials/snapshots", false),
@@ -121,7 +185,12 @@ fn managed(files: &mut Files, base: &Path, prefix: &Path, project: bool) -> Resu
         ("submissions", true),
         (".rc/history", true),
     ] {
-        collect_dir(files, &prefix.join(dir), &base.join(dir), json_only)?;
+        collect_dir(
+            files,
+            &join_rel(prefix, Path::new(dir)),
+            &join_rel(base, Path::new(dir)),
+            json_only,
+        )?;
     }
     if project {
         add_file(
@@ -176,7 +245,12 @@ fn inventory(root: &Path) -> Result<(Space, Files)> {
     managed(&mut files, root, Path::new(""), false)?;
     let mut ids = BTreeSet::new();
     for (i, member) in space.projects.iter_mut().enumerate() {
-        let folder = root.join(&member.path).canonicalize()?;
+        let member_path = Path::new(&member.path);
+        let folder = if member_path.is_absolute() {
+            member_path.canonicalize()?
+        } else {
+            join_rel(root, member_path).canonicalize()?
+        };
         let db = checked_db(&folder)?;
         if db.project.as_ref().map(|p| &p.id) != Some(&member.id) || !ids.insert(member.id.clone())
         {
@@ -187,7 +261,7 @@ fn inventory(root: &Path) -> Result<(Space, Files)> {
         managed(&mut files, &folder, prefix, true)?;
         if let Some(file) = layout_source(&crate::settings::data_dir(), &folder, &member.id)? {
             validate_layout(&file)?;
-            add_file(&mut files, &prefix.join(PORTABLE_LAYOUT), &file)?;
+            add_file(&mut files, &join_rel(prefix, Path::new(PORTABLE_LAYOUT)), &file)?;
         }
         // Some importers keep the provenance manifest next to the referenced
         // validation curve. Only take that manifest and explicitly used files.
@@ -197,7 +271,7 @@ fn inventory(root: &Path) -> Result<(Space, Files)> {
         }
         optional_file(
             &mut files,
-            &prefix.join("evidence/sources.json"),
+            &join_rel(prefix, Path::new("evidence/sources.json")),
             &evidence.join("sources.json"),
         )?;
         let images = db
@@ -239,16 +313,16 @@ fn inventory(root: &Path) -> Result<(Space, Files)> {
                         | "pdf"
                 )
             });
+            let src = join_rel(&folder, path);
             if chart
-                && relative(path)
+                && relative_archive(path)
                 && (path.starts_with("artifacts") || path.starts_with("evidence"))
-                && folder.join(path).try_exists()?
+                && src.try_exists()?
             {
-                let src = folder.join(path);
                 if src.canonicalize()? != src {
                     return Err(format!("项目图表使用符号链接：{reference}").into());
                 }
-                add_file(&mut files, &prefix.join(path), &src)?;
+                add_file(&mut files, &join_rel(prefix, path), &src)?;
             }
         }
     }
@@ -261,11 +335,12 @@ fn append(
     size: u64,
     data: impl Read,
 ) -> Result<()> {
+    let tar_name = posix_tar_path(name)?;
     let mut header = Header::new_gnu();
     header.set_size(size);
     header.set_mode(0o600);
     header.set_cksum();
-    builder.append_data(&mut header, name, data)?;
+    builder.append_data(&mut header, tar_name, data)?;
     Ok(())
 }
 
@@ -306,14 +381,15 @@ fn check_restored(root: &Path) -> Result<()> {
     let mut ids = BTreeSet::new();
     for member in &manifest.projects {
         let path = Path::new(&member.path);
-        if !relative(path) || !path.starts_with("projects") || !ids.insert(member.id.clone()) {
+        if !relative_archive(path) || !path.starts_with("projects") || !ids.insert(member.id.clone()) {
             return Err("备份的项目清单含无效路径或重复项目".into());
         }
-        let layout = root.join(path).join(PORTABLE_LAYOUT);
+        let proj_dir = join_rel(root, path);
+        let layout = join_rel(&proj_dir, Path::new(PORTABLE_LAYOUT));
         if layout.try_exists()? {
             validate_layout(&layout)?;
         }
-        let db = checked_db(&root.join(path))?;
+        let db = checked_db(&proj_dir)?;
         if db.project.as_ref().map(|v| &v.id) != Some(&member.id) {
             return Err("备份的项目 ID 与空间清单不符".into());
         }
@@ -325,7 +401,7 @@ fn check_restored(root: &Path) -> Result<()> {
 }
 
 pub(super) fn export_local(root: &Path, parent: &Path) -> Result<PathBuf> {
-    // Never expose a partial backup in Finder, or clobber an older copy.
+    // Never expose a partial backup in Finder/Explorer, or clobber an older copy.
     let temp = tempfile::NamedTempFile::new_in(parent)?;
     let space = pack(root, temp.path())?;
     let output = parent.join(super::dav::filename(&space));
@@ -336,17 +412,15 @@ pub(super) fn export_local(root: &Path, parent: &Path) -> Result<PathBuf> {
     Ok(output)
 }
 
-fn unpack(backup: &Path, parent: &Path) -> Result<tempfile::TempDir> {
-    let staging = tempfile::Builder::new()
-        .prefix(".evidweave-restore-")
-        .tempdir_in(parent)?;
+fn unpack(backup: &Path, parent: &Path) -> Result<StagingDir> {
+    let staging = StagingDir::new_in(parent)?;
     let mut tar = Archive::new(MultiGzDecoder::new(File::open(backup)?));
     let mut count = 0;
     let mut total = 0_u64;
     for item in tar.entries()? {
         let mut item = item?;
         let path = item.path()?.into_owned();
-        if !relative(&path) || !item.header().entry_type().is_file()
+        if !relative_archive(&path) || !item.header().entry_type().is_file()
             || path.components().any(|c| matches!(c,Component::Normal(n) if n.to_string_lossy().starts_with('.') && n!=".rc"))
             || path.components().any(|c| matches!(c,Component::Normal(n) if n==".rc")) && !path.ancestors().any(|d| d.ends_with(".rc/history")) {
             return Err("备份含无效或不支持的条目".into());
@@ -357,7 +431,7 @@ fn unpack(backup: &Path, parent: &Path) -> Result<tempfile::TempDir> {
             return Err("备份超过可恢复的大小上限（128 GiB 或一百万项）".into());
         }
         let is_snapshot = path.ancestors().any(|p| p.ends_with("materials/snapshots"));
-        let target = staging.path().join(path);
+        let target = join_rel(staging.path(), &path);
         fs::create_dir_all(target.parent().ok_or("缺少上级目录")?)?;
         let mut file = OpenOptions::new()
             .create_new(true)
@@ -384,12 +458,36 @@ fn unpack(backup: &Path, parent: &Path) -> Result<tempfile::TempDir> {
 }
 
 pub(super) fn restore(backup: &Path, parent: &Path, stem: &str) -> Result<PathBuf> {
-    let staging = unpack(backup, parent)?;
-    // Reserve a fresh directory atomically. Never rename over a pre-existing empty folder.
-    let destination = tempfile::Builder::new()
-        .prefix(&format!("研脉恢复-{stem}-"))
-        .rand_bytes(6)
-        .tempdir_in(parent)?;
-    fs::rename(staging.path(), destination.path())?;
-    Ok(destination.keep())
+    let mut staging = unpack(backup, parent)?;
+    #[cfg(windows)]
+    {
+        for _ in 0..32 {
+            let id = rc_core::new_id(Kind::Space);
+            let suffix = id.trim_start_matches("sp_");
+            let destination = parent.join(format!("研脉恢复-{stem}-{suffix}"));
+            if destination.symlink_metadata().is_ok() {
+                continue;
+            }
+            match fs::rename(staging.path(), &destination) {
+                Ok(()) => {
+                    staging.disarm();
+                    return Ok(destination);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        return Err("无法创建唯一的恢复目录".into());
+    }
+    #[cfg(not(windows))]
+    {
+        // Reserve a fresh directory atomically. Never rename over a pre-existing empty folder.
+        let destination = tempfile::Builder::new()
+            .prefix(&format!("研脉恢复-{stem}-"))
+            .rand_bytes(6)
+            .tempdir_in(parent)?;
+        fs::rename(staging.path(), destination.path())?;
+        staging.disarm();
+        Ok(destination.keep())
+    }
 }

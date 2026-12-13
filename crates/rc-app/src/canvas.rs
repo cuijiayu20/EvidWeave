@@ -540,7 +540,7 @@ impl CanvasState {
             }
             if ui
                 .add_enabled(self.selected.len() >= 2, Button::new("组合"))
-                .on_hover_text("按住 Shift 或 ⌘ 多选同层卡片")
+                .on_hover_text(format!("按住 Shift 或 {} 多选同层卡片", theme::CMD_KEY))
                 .clicked()
             {
                 let c = data::group(submit, db, parent, &self.selected)?;

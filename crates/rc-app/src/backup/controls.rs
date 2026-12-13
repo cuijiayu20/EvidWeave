@@ -63,14 +63,17 @@ impl BackupPage {
                         .wrap()
                         .selectable(true),
                 );
-                #[cfg(target_os = "macos")]
-                if ui.link("在访达中显示").clicked() {
-                    if let Err(e) = std::process::Command::new("open")
-                        .arg("-R")
-                        .arg(path)
-                        .spawn()
-                    {
-                        self.note = format!("无法在访达中显示文件。{e}");
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                if ui
+                    .link(if cfg!(target_os = "macos") {
+                        "在访达中显示"
+                    } else {
+                        "在文件资源管理器中显示"
+                    })
+                    .clicked()
+                {
+                    if let Err(e) = settings::reveal_in_file_manager(path) {
+                        self.note = e;
                     }
                 }
             }

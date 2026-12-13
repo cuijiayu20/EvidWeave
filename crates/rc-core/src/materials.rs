@@ -8,9 +8,9 @@ use crate::submission::FileBatch;
 use crate::{new_id, now_ms};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MaterialManifest {
@@ -147,6 +147,267 @@ pub fn load_manifest(store: &Store, mat_id: &str) -> Option<MaterialManifest> {
     serde_json::from_slice(&bytes).ok()
 }
 
+struct ZipEntry {
+    rel: PathBuf,
+    is_dir: bool,
+    method: u16,
+    crc32: u32,
+    compressed_size: u64,
+    uncompressed_size: u64,
+    local_offset: u64,
+}
+
+fn read_u16_le(buf: &[u8], off: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(buf.get(off..off + 2)?.try_into().ok()?))
+}
+fn read_u32_le(buf: &[u8], off: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(buf.get(off..off + 4)?.try_into().ok()?))
+}
+fn read_u64_le(buf: &[u8], off: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(buf.get(off..off + 8)?.try_into().ok()?))
+}
+
+fn parse_zip_entries(file: &mut File) -> Result<Vec<ZipEntry>, StoreError> {
+    let invalid = |msg: &str| StoreError::Invalid(msg.into());
+    let file_len = file
+        .metadata()
+        .map_err(|e| StoreError::Invalid(format!("无法读取 ZIP 大小：{e}")))?
+        .len();
+    if file_len < 22 {
+        return Err(invalid("ZIP 清单无效或含符号链接"));
+    }
+    let tail_len = file_len.min(65_557) as usize;
+    let tail_start = file_len - tail_len as u64;
+    file.seek(SeekFrom::Start(tail_start))
+        .map_err(|e| StoreError::Invalid(format!("无法定位 ZIP 目录：{e}")))?;
+    let mut tail = vec![0u8; tail_len];
+    file.read_exact(&mut tail)
+        .map_err(|e| StoreError::Invalid(format!("无法读取 ZIP 目录：{e}")))?;
+
+    let mut eocd_pos = None;
+    let mut i = tail.len() - 22;
+    loop {
+        if read_u32_le(&tail, i) == Some(0x0605_4b50) {
+            let comment_len = read_u16_le(&tail, i + 20).unwrap_or(u16::MAX) as usize;
+            if i + 22 + comment_len == tail.len() {
+                eocd_pos = Some(i);
+                break;
+            }
+        }
+        if i == 0 {
+            break;
+        }
+        i -= 1;
+    }
+    let eocd_rel = eocd_pos.ok_or_else(|| invalid("ZIP 清单无效或含符号链接"))?;
+    let eocd_abs = tail_start + eocd_rel as u64;
+    let mut entry_count = u64::from(read_u16_le(&tail, eocd_rel + 10).unwrap());
+    let mut cd_size = u64::from(read_u32_le(&tail, eocd_rel + 12).unwrap());
+    let mut cd_offset = u64::from(read_u32_le(&tail, eocd_rel + 16).unwrap());
+
+    if entry_count == 0xFFFF || cd_size == 0xFFFF_FFFF || cd_offset == 0xFFFF_FFFF {
+        if eocd_abs < 20 {
+            return Err(invalid("ZIP64 目录无效"));
+        }
+        let mut loc = [0u8; 20];
+        file.seek(SeekFrom::Start(eocd_abs - 20))
+            .and_then(|_| file.read_exact(&mut loc))
+            .map_err(|_| invalid("ZIP64 目录无效"))?;
+        if read_u32_le(&loc, 0) != Some(0x0706_4b50) {
+            return Err(invalid("ZIP64 目录无效"));
+        }
+        let z64_off = read_u64_le(&loc, 8).unwrap();
+        let mut z64 = [0u8; 56];
+        file.seek(SeekFrom::Start(z64_off))
+            .and_then(|_| file.read_exact(&mut z64))
+            .map_err(|_| invalid("ZIP64 目录无效"))?;
+        if read_u32_le(&z64, 0) != Some(0x0606_4b50) {
+            return Err(invalid("ZIP64 目录无效"));
+        }
+        entry_count = read_u64_le(&z64, 32).unwrap();
+        cd_size = read_u64_le(&z64, 40).unwrap();
+        cd_offset = read_u64_le(&z64, 48).unwrap();
+    }
+
+    if entry_count > 100_000 || cd_size > 64 * 1024 * 1024 || cd_offset.saturating_add(cd_size) > file_len {
+        return Err(invalid("ZIP 清单无效或超出大小限制"));
+    }
+    file.seek(SeekFrom::Start(cd_offset))
+        .map_err(|e| StoreError::Invalid(format!("无法读取 ZIP 中央目录：{e}")))?;
+    let mut cd = vec![0u8; cd_size as usize];
+    file.read_exact(&mut cd)
+        .map_err(|e| StoreError::Invalid(format!("无法读取 ZIP 中央目录：{e}")))?;
+
+    let mut entries = Vec::with_capacity(entry_count as usize);
+    let mut off = 0usize;
+    let mut total_uncompressed = 0u64;
+    for _ in 0..entry_count {
+        if off + 46 > cd.len() || read_u32_le(&cd, off) != Some(0x0201_4b50) {
+            return Err(invalid("ZIP 清单无效或含符号链接"));
+        }
+        let version_made = read_u16_le(&cd, off + 4).unwrap();
+        let flags = read_u16_le(&cd, off + 8).unwrap();
+        let method = read_u16_le(&cd, off + 10).unwrap();
+        let crc32 = read_u32_le(&cd, off + 16).unwrap();
+        let mut comp_size = u64::from(read_u32_le(&cd, off + 20).unwrap());
+        let mut uncomp_size = u64::from(read_u32_le(&cd, off + 24).unwrap());
+        let name_len = read_u16_le(&cd, off + 28).unwrap() as usize;
+        let extra_len = read_u16_le(&cd, off + 30).unwrap() as usize;
+        let comment_len = read_u16_le(&cd, off + 32).unwrap() as usize;
+        let ext_attrs = read_u32_le(&cd, off + 38).unwrap();
+        let mut local_offset = u64::from(read_u32_le(&cd, off + 42).unwrap());
+
+        if flags & 0x0001 != 0 {
+            return Err(invalid("不支持加密的 ZIP 文件"));
+        }
+        let name_end = off + 46 + name_len;
+        let extra_end = name_end + extra_len;
+        let next_off = extra_end + comment_len;
+        if next_off > cd.len() {
+            return Err(invalid("ZIP 清单无效或含符号链接"));
+        }
+        let name = std::str::from_utf8(&cd[off + 46..name_end])
+            .map_err(|_| invalid("ZIP 文件名须使用 UTF-8 编码"))?;
+
+        // Unix 文件类型检查：拒绝符号链接与特殊设备文件
+        if (version_made >> 8) == 3 {
+            let mode_type = (ext_attrs >> 16) & 0o170000;
+            if mode_type == 0o120000 || (mode_type != 0 && mode_type != 0o100000 && mode_type != 0o040000) {
+                return Err(invalid("ZIP 清单无效或含符号链接"));
+            }
+        }
+
+        // 解析 ZIP64 扩展字段
+        if uncomp_size == 0xFFFF_FFFF || comp_size == 0xFFFF_FFFF || local_offset == 0xFFFF_FFFF {
+            let extra = &cd[name_end..extra_end];
+            let mut p = 0usize;
+            while p + 4 <= extra.len() {
+                let tag = read_u16_le(extra, p).unwrap();
+                let sz = read_u16_le(extra, p + 2).unwrap() as usize;
+                let data = extra.get(p + 4..p + 4 + sz).ok_or_else(|| invalid("ZIP64 扩展无效"))?;
+                if tag == 0x0001 {
+                    let mut q = 0usize;
+                    if uncomp_size == 0xFFFF_FFFF {
+                        uncomp_size = read_u64_le(data, q).ok_or_else(|| invalid("ZIP64 扩展无效"))?;
+                        q += 8;
+                    }
+                    if comp_size == 0xFFFF_FFFF {
+                        comp_size = read_u64_le(data, q).ok_or_else(|| invalid("ZIP64 扩展无效"))?;
+                        q += 8;
+                    }
+                    if local_offset == 0xFFFF_FFFF {
+                        local_offset = read_u64_le(data, q).ok_or_else(|| invalid("ZIP64 扩展无效"))?;
+                    }
+                    break;
+                }
+                p += 4 + sz;
+            }
+        }
+
+        if name.contains('\\')
+            || name.contains('\0')
+            || Path::new(name)
+                .components()
+                .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(invalid("ZIP 清单含无效相对路径"));
+        }
+        let rel: PathBuf = Path::new(name)
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(seg) => Some(seg),
+                _ => None,
+            })
+            .collect();
+        let is_dir = name.ends_with('/')
+            || ((version_made >> 8) == 3 && ((ext_attrs >> 16) & 0o170000) == 0o040000)
+            || ((version_made >> 8) == 0 && (ext_attrs & 0x10) != 0);
+        if !is_dir && !matches!(method, 0 | 8) {
+            return Err(StoreError::Invalid(format!("ZIP 含不支持的压缩方式：{method}")));
+        }
+        total_uncompressed = total_uncompressed
+            .checked_add(uncomp_size)
+            .ok_or_else(|| invalid("ZIP 解压大小溢出"))?;
+        if total_uncompressed > 8u64 * 1024 * 1024 * 1024 {
+            return Err(invalid("ZIP 解压总大小超过限制（8 GiB）"));
+        }
+        entries.push(ZipEntry {
+            rel,
+            is_dir,
+            method,
+            crc32,
+            compressed_size: comp_size,
+            uncompressed_size: uncomp_size,
+            local_offset,
+        });
+        off = next_off;
+    }
+    Ok(entries)
+}
+
+fn extract_zip_entries(file: &mut File, entries: &[ZipEntry], dest: &Path) -> Result<(), StoreError> {
+    let invalid = |msg: &str| StoreError::Invalid(msg.into());
+    for entry in entries {
+        if entry.rel.as_os_str().is_empty() {
+            continue;
+        }
+        let target = dest.join(&entry.rel);
+        if entry.is_dir {
+            fs::create_dir_all(&target).map_err(|e| io_err(&target, e))?;
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
+        }
+        file.seek(SeekFrom::Start(entry.local_offset))
+            .map_err(|e| StoreError::Invalid(format!("ZIP 本地文件头定位失败：{e}")))?;
+        let mut lfh = [0u8; 30];
+        file.read_exact(&mut lfh)
+            .map_err(|_| invalid("ZIP 本地文件头损坏"))?;
+        if read_u32_le(&lfh, 0) != Some(0x0403_4b50) {
+            return Err(invalid("ZIP 本地文件头损坏"));
+        }
+        let local_name_len = u64::from(read_u16_le(&lfh, 26).unwrap());
+        let local_extra_len = u64::from(read_u16_le(&lfh, 28).unwrap());
+        file.seek(SeekFrom::Current((local_name_len + local_extra_len) as i64))
+            .map_err(|_| invalid("ZIP 数据区定位失败"))?;
+
+        let mut out = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&target)
+            .map_err(|e| io_err(&target, e))?;
+        let mut hasher = crc32fast::Hasher::new();
+        let mut written = 0u64;
+        let mut buf = [0u8; 32 * 1024];
+
+        let limited = file.take(entry.compressed_size);
+        let mut reader: Box<dyn Read> = match entry.method {
+            0 => Box::new(limited),
+            8 => Box::new(flate2::read::DeflateDecoder::new(limited)),
+            _ => return Err(invalid("ZIP 含不支持的压缩方式")),
+        };
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| StoreError::Invalid(format!("ZIP 解压失败：{e}")))?;
+            if n == 0 {
+                break;
+            }
+            written += n as u64;
+            if written > entry.uncompressed_size {
+                return Err(invalid("ZIP 条目解压长度超出清单声明"));
+            }
+            hasher.update(&buf[..n]);
+            out.write_all(&buf[..n]).map_err(|e| io_err(&target, e))?;
+        }
+        if written != entry.uncompressed_size || hasher.finalize() != entry.crc32 {
+            return Err(invalid("ZIP 内容校验失败（CRC32 或长度不匹配）"));
+        }
+    }
+    Ok(())
+}
+
 /// 将外部 ZIP 材料解压为只读快照，记下 blake3 哈希，原样保留目录结构，不改原 ZIP。
 pub fn import_zip_material(
     store: &Store,
@@ -161,36 +422,9 @@ pub fn import_zip_material(
     }
     let zip = zip_path.canonicalize().map_err(|e| io_err(zip_path, e))?;
     // 先检查清单，只接受普通目录、文件。解压和只读权限更改均限定在新建快照中。
-    let list = Command::new("unzip")
-        .args(["-Z", "-l"])
-        .arg(&zip)
-        .output()
-        .map_err(|e| io_err(&zip, e))?;
-    if !list.status.success()
-        || String::from_utf8_lossy(&list.stdout)
-            .lines()
-            .any(|line| line.starts_with('l'))
-    {
-        return Err(StoreError::Invalid("ZIP 清单无效或含符号链接".into()));
-    }
-    let entries = Command::new("unzip")
-        .arg("-Z1")
-        .arg(&zip)
-        .output()
-        .map_err(|e| io_err(&zip, e))?;
-    if !entries.status.success()
-        || String::from_utf8_lossy(&entries.stdout).lines().any(|s| {
-            s.contains('\\')
-                || Path::new(s).components().any(|c| {
-                    !matches!(
-                        c,
-                        std::path::Component::Normal(_) | std::path::Component::CurDir
-                    )
-                })
-        })
-    {
-        return Err(StoreError::Invalid("ZIP 清单含无效相对路径".into()));
-    }
+    let mut zip_file = File::open(&zip).map_err(|e| io_err(&zip, e))?;
+    let entries = parse_zip_entries(&mut zip_file)?;
+
     let mut batch = FileBatch::open(store)?;
     let mat_id = new_id(Kind::Material);
     let dest = snapshots_dir(store, &mat_id);
@@ -200,19 +434,7 @@ pub fn import_zip_material(
     fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
     fs::create_dir(&dest).map_err(|e| io_err(&dest, e))?;
     let imported = (|| {
-        let status = Command::new("unzip")
-            .arg("-q")
-            .arg(&zip)
-            .arg("-d")
-            .arg(&dest)
-            .status()
-            .map_err(|e| io_err(&zip, e))?;
-        if !status.success() {
-            return Err(StoreError::Invalid(format!(
-                "ZIP 解压失败：{}",
-                zip.display()
-            )));
-        }
+        extract_zip_entries(&mut zip_file, &entries, &dest)?;
         let (hash, files) = scan_directory(&dest)?;
         set_files_readonly(&dest)?;
         let mat = Material {
@@ -233,7 +455,7 @@ pub fn import_zip_material(
             Ok(mat)
         }
         Err(e) => {
-            fs::remove_dir_all(&dest).map_err(|cleanup| io_err(&dest, cleanup))?;
+            crate::remove_dir_all_force(&dest).map_err(|cleanup| io_err(&dest, cleanup))?;
             Err(e)
         }
     }
@@ -526,16 +748,7 @@ mod tests {
         fs::create_dir_all(zip_src.join("sub")).unwrap();
         fs::write(zip_src.join("sub/paper.txt"), "hello paper v1").unwrap();
         let zip_file = dir.join("paper_pack.zip");
-        let ok = Command::new("zip")
-            .arg("-q")
-            .arg("-r")
-            .arg(&zip_file)
-            .arg(".")
-            .current_dir(&zip_src)
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok);
+        crate::testutil::write_zip_from_dir(&zip_src, &zip_file).unwrap();
         let zmat = import_zip_material(&store, &mut db, &zip_file).unwrap();
         assert_eq!(zmat.kind, MaterialKind::Zip);
         let extracted = store.root().join(&zmat.path).join("sub/paper.txt");
@@ -579,5 +792,37 @@ mod tests {
             db.cards["card_d1"].fields["chunk_size"].status,
             FieldStatus::Unverified
         );
+    }
+
+    #[test]
+    fn zip_import_rejects_symlinks_traversal_backslashes_and_crc_mismatch() {
+        let dir = tmpdir("m3-zip-security");
+        let (space, _) = Store::init_space(dir.join("space"), "空间").unwrap();
+        let (store, mut db) = workspace::create_demo(&space).unwrap();
+
+        let symlink_zip = dir.join("symlink.zip");
+        crate::testutil::write_zip_entries(&symlink_zip, &[("link.txt", b"target", 0o120777 << 16)])
+            .unwrap();
+        assert!(import_zip_material(&store, &mut db, &symlink_zip).is_err());
+
+        for (name, entry) in [
+            ("traversal.zip", "../escape.txt"),
+            ("backslash.zip", r"sub\escape.txt"),
+            ("absolute.zip", "/etc/passwd"),
+        ] {
+            let p = dir.join(name);
+            crate::testutil::write_zip_entries(&p, &[(entry, b"bad", 0o100644 << 16)]).unwrap();
+            assert!(import_zip_material(&store, &mut db, &p).is_err(), "{name}");
+        }
+
+        let bad_crc = dir.join("bad_crc.zip");
+        crate::testutil::write_zip_entries(&bad_crc, &[("ok.txt", b"hello world", 0o100644 << 16)])
+            .unwrap();
+        let mut bytes = fs::read(&bad_crc).unwrap();
+        // Flip one byte in stored file payload right after local file header (30 + 6 = 36).
+        bytes[36] ^= 0xff;
+        fs::write(&bad_crc, &bytes).unwrap();
+        assert!(import_zip_material(&store, &mut db, &bad_crc).is_err());
+        assert!(db.materials.is_empty());
     }
 }

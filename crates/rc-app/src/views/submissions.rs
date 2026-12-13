@@ -465,7 +465,13 @@ impl SubmissionsState {
                     .hint_text("粘贴 .zip 文件或文件夹绝对路径")
                     .desired_width(320.0),
             );
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            if ui.small_button("选择 ZIP…").clicked() {
+                if let Some(p) = crate::settings::pick_file("选择 ZIP 材料文件") {
+                    self.material_path_input = p.display().to_string();
+                }
+            }
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             if ui.small_button("选择文件夹…").clicked() {
                 if let Some(p) = crate::settings::pick_folder() {
                     self.material_path_input = p.display().to_string();

@@ -140,13 +140,19 @@ fn member(
     project_path: &Path,
     project_id: &str,
 ) -> Result<ProjectRef, StoreError> {
-    let relative = project_path.strip_prefix(space_dir).unwrap_or(project_path);
-    let path = relative
-        .to_str()
-        .ok_or_else(|| invalid("项目路径无法用 UTF-8 表示"))?;
+    let path = match project_path.strip_prefix(space_dir) {
+        Ok(relative) => relative
+            .to_str()
+            .ok_or_else(|| invalid("项目路径无法用 UTF-8 表示"))?
+            .replace('\\', "/"),
+        Err(_) => project_path
+            .to_str()
+            .ok_or_else(|| invalid("项目路径无法用 UTF-8 表示"))?
+            .to_string(),
+    };
     Ok(ProjectRef {
         id: project_id.to_string(),
-        path: path.to_string(),
+        path,
     })
 }
 

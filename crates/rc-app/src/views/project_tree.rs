@@ -1429,7 +1429,7 @@ impl ProjectTree {
                     search.request_focus();
                 }
                 if search.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Escape)){self.query.clear();}
-                search.on_hover_text("⌘F 搜索，Esc 清空");
+                search.on_hover_text(format!("{} 搜索，Esc 清空", theme::shortcut("F")));
                 if !self.query.is_empty() && ui.link("清空").clicked(){self.query.clear();}
                 if view==View::Versions {self.model_picker(ui,db);}
                 if view==View::Experiments {

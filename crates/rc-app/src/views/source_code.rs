@@ -31,7 +31,7 @@ fn resolve(root: Option<&Path>, file: &str) -> Result<(String, PathBuf), &'stati
         .components()
         .filter(|c| *c != Component::CurDir)
         .collect();
-    if clean.as_os_str().is_empty() || clean.is_absolute() {
+    if clean.as_os_str().is_empty() || clean.is_absolute() || clean.has_root() {
         return Err("请填写源码文件的相对路径。");
     }
     let path = real.join(&clean);
@@ -55,7 +55,7 @@ fn resolve(root: Option<&Path>, file: &str) -> Result<(String, PathBuf), &'stati
             Err(_) => return Err("无法访问源码文件，请检查路径。"),
         }
     }
-    Ok((clean.to_string_lossy().into_owned(), resolved))
+    Ok((clean.to_string_lossy().replace('\\', "/"), resolved))
 }
 pub(super) fn relative(root: Option<&Path>, file: &str) -> Result<String, &'static str> {
     resolve(root, file).map(|(s, _)| s)

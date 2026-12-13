@@ -58,6 +58,41 @@ class TestRecorder(unittest.TestCase):
             self.assertEqual(len(data["artifacts"]), 1)
             self.assertNotEqual(data["artifacts"][0]["hash"], "missing")
 
+    def test_utf8_git_diff_and_chinese_paths_on_windows(self) -> None:
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "中文 仓库"
+            repo.mkdir()
+            git = lambda *args: subprocess.run(
+                ["git", *args],
+                cwd=str(repo),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
+            git("init")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Tester")
+            tracked = repo / "说明.txt"
+            tracked.write_text("初始内容\n", encoding="utf-8")
+            git("add", "说明.txt")
+            git("commit", "-m", "init")
+            tracked.write_text("修改后的中文差异内容 🚀\n", encoding="utf-8")
+
+            run = rc.start(
+                project=str(repo / "项目 目录"),
+                repo_dir=repo,
+                params={"note": "中文参数"},
+            )
+            self.assertTrue(run.dirty)
+            self.assertIsNotNone(run.diff_hash)
+            diff_file = run.run_dir / "uncommitted.diff"
+            self.assertTrue(diff_file.is_file())
+            self.assertIn("修改后的中文差异内容", diff_file.read_text(encoding="utf-8"))
+            run.finish()
+
 
 if __name__ == "__main__":
     unittest.main()

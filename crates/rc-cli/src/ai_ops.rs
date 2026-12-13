@@ -20,7 +20,6 @@ use rc_core::{
 use rc_core::{Comparison, Observation, Prediction, Revision, RunContext};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 pub const AI_GUIDE: &str = r#"# 研脉 EvidWeave CLI (`rc-cli`) — 项目操作指南
@@ -183,19 +182,28 @@ pub fn parse_role(s: &str) -> Result<Role, String> {
 fn relative_source(root: &Path, raw: &str) -> Result<String, String> {
     use std::path::Component;
     let path = Path::new(raw);
+    let bad_sep = if cfg!(windows) { false } else { raw.contains('\\') };
     if raw.trim().is_empty()
-        || raw.contains(['\\', '\0'])
+        || raw.contains('\0')
+        || bad_sep
         || path.components().any(|c| matches!(c, Component::ParentDir))
     {
         return Err("请用源码根目录内的文件路径，不要使用上级目录".into());
+    }
+    if path.has_root() && !path.is_absolute() {
+        return Err("请选择源码根目录内的文件，外部仓库请用 --source-root 指定".into());
     }
     let base = root
         .canonicalize()
         .map_err(|e| format!("源码根目录不可用：{e}"))?;
     let file = if path.is_absolute() {
-        path.to_owned()
+        path.components().collect::<std::path::PathBuf>()
     } else {
-        base.join(path)
+        let clean_rel: std::path::PathBuf = path
+            .components()
+            .filter(|c| *c != std::path::Component::CurDir)
+            .collect();
+        base.join(clean_rel)
     };
     let mut ancestor = file.as_path();
     while let Err(err) = ancestor.symlink_metadata() {
@@ -218,13 +226,24 @@ fn relative_source(root: &Path, raw: &str) -> Result<String, String> {
     let result = relative.components().collect::<std::path::PathBuf>();
     result
         .to_str()
-        .map(str::to_owned)
+        .map(|s| s.replace('\\', "/"))
         .ok_or_else(|| "源码路径需使用 UTF-8".to_owned())
 }
 
 fn parse_code_ref(root: &Path, spec: &str, commit: &str) -> Result<CodeRef, String> {
-    let mut parts = spec.splitn(3, ':');
-    let file = relative_source(root, parts.next().unwrap_or_default().trim())?;
+    let trimmed = spec.trim();
+    let split_start = if trimmed.len() >= 3
+        && trimmed.as_bytes()[0].is_ascii_alphabetic()
+        && trimmed.as_bytes()[1] == b':'
+        && matches!(trimmed.as_bytes()[2], b'\\' | b'/')
+    {
+        2
+    } else {
+        0
+    };
+    let mut parts = trimmed[split_start..].splitn(3, ':');
+    let raw_file = format!("{}{}", &trimmed[..split_start], parts.next().unwrap_or_default());
+    let file = relative_source(root, raw_file.trim())?;
     let line = parts
         .next()
         .unwrap_or("1")
@@ -760,9 +779,9 @@ pub fn cmd_put(
     let (mut db, _) = store.load().map_err(|e| e.to_string())?;
     let kind = parse_kind(kind_str)?;
     let raw = if let Some(path) = raw_arg.strip_prefix('@') {
-        fs::read_to_string(path).map_err(|e| format!("读取 {path} 失败：{e}"))?
+        crate::read_text_file_strip_bom(path)?
     } else {
-        raw_arg.to_owned()
+        raw_arg.trim_start_matches('\u{feff}').to_owned()
     };
     let mut val: Value = serde_json::from_str(&raw).map_err(|e| format!("JSON 格式错误：{e}"))?;
     if let Some(obj) = val.as_object_mut() {

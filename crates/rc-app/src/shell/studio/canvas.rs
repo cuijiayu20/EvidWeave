@@ -1225,7 +1225,11 @@ impl Desk {
                 self.fit = true;
                 ui.close();
             }
-            if self.selection.len() >= 2 && ui.button("归纳 / 组卡   ⌘G").clicked() {
+            if self.selection.len() >= 2
+                && ui
+                    .button(format!("归纳 / 组卡   {}", crate::theme::shortcut("G")))
+                    .clicked()
+            {
                 self.action = Some(Go::Group);
                 ui.close();
             }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import math
@@ -28,13 +29,19 @@ def _short_id(prefix: str, seed_text: str) -> str:
 def _git_info(cwd: Path) -> tuple[str, bool, str | None, str | None]:
     def _run(args: list[str]) -> str | None:
         try:
+            kwargs: dict[str, Any] = {}
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             res = subprocess.run(
                 ["git", *args],
                 cwd=str(cwd),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=5,
                 check=False,
+                **kwargs,
             )
             if res.returncode == 0:
                 return res.stdout
@@ -209,7 +216,19 @@ class RunRecorder:
         try:
             tmp.write_text(content, encoding="utf-8")
             if create:
-                os.link(tmp, target)
+                try:
+                    os.link(tmp, target)
+                except OSError as exc:
+                    if exc.errno in (errno.EEXIST,) or getattr(exc, "winerror", None) == 183:
+                        raise FileExistsError(f"运行记录已存在：{target}") from exc
+                    if exc.errno in (errno.EXDEV, errno.EPERM, errno.ENOTSUP, errno.EACCES) or getattr(exc, "winerror", None) in (1, 5, 50):
+                        fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                        try:
+                            os.write(fd, content.encode("utf-8"))
+                        finally:
+                            os.close(fd)
+                    else:
+                        raise
             else:
                 os.replace(tmp, target)
         finally:

@@ -46,8 +46,9 @@ fn new_experiment() -> Jump {
 
 fn actions(ui: &mut Ui, id: &str, jump: &mut Option<Jump>) {
     ui.set_min_width(140.);
+    let new_label = format!("新建实验    {}", theme::shortcut("N"));
     for (label, action) in [
-        ("新建实验    ⌘N", new_experiment()),
+        (new_label.as_str(), new_experiment()),
         ("查看全部结果", Jump::ExperimentResults(id.into())),
         ("比较实验…", Jump::CompareExperiments(vec![id.into()])),
         ("记录指标比较", Jump::NewComparison(Some(id.into()))),
@@ -169,7 +170,7 @@ impl Notebook {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add(Button::new(text("＋", 19.).color(p.ink)).frame(false))
-                    .on_hover_text("新建实验   ⌘N")
+                    .on_hover_text(format!("新建实验   {}", theme::shortcut("N")))
                     .clicked()
                 {
                     jump = Some(new_experiment());
@@ -255,14 +256,15 @@ impl Notebook {
                     hit.context_menu(|ui| actions(ui, &id, &mut jump));
                     hit.on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text(format!(
-                            "{name}{}\n双击查看全部结果 · ⌘ 单击开始比较",
+                            "{name}{}\n双击查看全部结果 · {} 单击开始比较",
                             if pending {
                                 " · 观察待保存"
                             } else if !measured {
                                 " · 暂无实测指标"
                             } else {
                                 ""
-                            }
+                            },
+                            theme::CMD_KEY
                         ));
                 }
             });
@@ -969,7 +971,11 @@ fn journal(
         if !draft.text.trim().is_empty() {
             ui.horizontal(|ui| {
                 save = theme::primary_button(ui, "保存观察").clicked() || key;
-                ui.weak("⌘ Enter");
+                ui.weak(if cfg!(target_os = "macos") {
+                    "⌘ Enter"
+                } else {
+                    "Ctrl+Enter"
+                });
                 if let Some(error) = &draft.error {
                     ui.colored_label(p.bad, error);
                 }
@@ -1110,7 +1116,11 @@ impl Destination {
             Self::Page(Page::Statistics)=>"统计分析",
             Self::Page(p)=>p.name(),
             Self::Progress=>"研究进展",
-            Self::Search=>"搜索卡片    ⌘K",
+            Self::Search => if cfg!(target_os = "macos") {
+                "搜索卡片    ⌘K"
+            } else {
+                "搜索卡片    Ctrl+K"
+            },
         }
     }
 }

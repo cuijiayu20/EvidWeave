@@ -387,7 +387,7 @@ impl App {
                 .vline(glyph.left() + 6., glyph.y_range(), stroke);
             if toggle
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("显示或收起侧栏   ⌘B")
+                .on_hover_text(format!("显示或收起侧栏   {}", theme::shortcut("B")))
                 .clicked()
             {
                 self.rail_hidden = !self.rail_hidden;
@@ -397,7 +397,7 @@ impl App {
                 let desc = self.trail.last().unwrap().page.name();
                 if ui
                     .add(egui::Button::new(theme::text("←", 19.).color(p.ink)).frame(false))
-                    .on_hover_text(format!("返回{desc}   ⌘["))
+                    .on_hover_text(format!("返回{desc}   {}", theme::shortcut("[")))
                     .clicked()
                 {
                     self.return_to_previous();
@@ -492,8 +492,11 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add(
-                        egui::Button::new(theme::text("搜索    ⌘K", 13.).color(p.muted))
-                            .frame(false),
+                        egui::Button::new(
+                            theme::text(format!("搜索    {}", theme::shortcut("K")), 13.)
+                                .color(p.muted),
+                        )
+                        .frame(false),
                     )
                     .clicked()
                 {

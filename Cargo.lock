@@ -1991,7 +1991,7 @@ dependencies = [
 
 [[package]]
 name = "rc-app"
-version = "2.0.9"
+version = "2.0.10"
 dependencies = [
  "arboard",
  "eframe",
@@ -2010,12 +2010,13 @@ dependencies = [
  "tar",
  "tempfile",
  "url",
+ "windows",
  "xml-rs",
 ]
 
 [[package]]
 name = "rc-cli"
-version = "2.0.9"
+version = "2.0.10"
 dependencies = [
  "rc-core",
  "serde_json",
@@ -2023,9 +2024,11 @@ dependencies = [
 
 [[package]]
 name = "rc-core"
-version = "2.0.9"
+version = "2.0.10"
 dependencies = [
  "blake3",
+ "crc32fast",
+ "flate2",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

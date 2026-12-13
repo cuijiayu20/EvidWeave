@@ -923,7 +923,11 @@ pub(crate) fn wire_handles(
             }
             h.on_hover_cursor(egui::CursorIcon::Crosshair)
                 .on_hover_text(if edge.is_some() {
-                    "拖到空白处断线 · ⌘⌥ 单击断线"
+                    if cfg!(target_os = "macos") {
+                        "拖到空白处断线 · ⌘⌥ 单击断线"
+                    } else {
+                        "拖到空白处断线 · Ctrl+Alt 单击断线"
+                    }
                 } else {
                     "拖到另一张卡片连接"
                 });

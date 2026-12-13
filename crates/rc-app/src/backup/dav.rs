@@ -74,11 +74,24 @@ impl Server {
         upload: Option<&Path>,
         output: &Path,
     ) -> Result<()> {
-        let mut cmd = Command::new(if cfg!(target_os = "macos") {
-            "/usr/bin/curl"
+        let mut cmd = if cfg!(target_os = "macos") {
+            Command::new("/usr/bin/curl")
+        } else if cfg!(target_os = "windows") {
+            let sys = Path::new(r"C:\Windows\System32\curl.exe");
+            Command::new(if sys.is_file() {
+                sys.as_os_str()
+            } else {
+                std::ffi::OsStr::new("curl.exe")
+            })
         } else {
-            "curl"
-        });
+            Command::new("curl")
+        };
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
         cmd.args([
             "--disable",
             "--silent",
@@ -285,13 +298,7 @@ fn backup_name(s: &str) -> bool {
 }
 
 pub(super) fn filename(space: &str) -> String {
-    let stamp = Command::new("date")
-        .args(["-u", "+%Y-%m-%d_%H-%M-%SZ"])
-        .output()
-        .ok()
-        .filter(|x| x.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .unwrap_or_else(|| rc_core::now_ms().to_string());
+    let stamp = rc_core::format_utc_filename_stamp(rc_core::now_ms());
     let label: String = space
         .chars()
         .filter(|c| c.is_alphanumeric() || *c == '-')

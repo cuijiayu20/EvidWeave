@@ -1,3 +1,8 @@
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions), not(test)),
+    windows_subsystem = "windows"
+)]
+
 mod navigation;
 mod backup;
 mod board;
@@ -135,8 +140,27 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
     }
     Ok(result)
 }
+#[cfg(target_os = "windows")]
+fn attach_parent_console() {
+    use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let opts = options()?;
+    #[cfg(target_os = "windows")]
+    if std::env::args_os().skip(1).any(|a| a == "-h" || a == "--help") {
+        attach_parent_console();
+    }
+    let opts = match options() {
+        Ok(opts) => opts,
+        Err(err) => {
+            #[cfg(target_os = "windows")]
+            attach_parent_console();
+            return Err(err.into());
+        }
+    };
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/app-icon.png"))?;
     let viewport = egui::ViewportBuilder::default()
         .with_icon(icon)
@@ -175,6 +199,10 @@ mod cli_tests {
         assert!(icns.windows(png.len()).any(|chunk| chunk == png));
         let icon = eframe::icon_data::from_png_bytes(png).unwrap();
         assert_eq!((icon.width, icon.height), (1024, 1024));
+        let ico = include_bytes!("../assets/EvidWeave.ico");
+        assert!(ico.len() > 22 && &ico[..4] == b"\0\0\x01\0");
+        let count = u16::from_le_bytes([ico[4], ico[5]]);
+        assert!(count >= 4, "Windows ICO 应包含多分辨率图标，当前仅 {count}");
     }
 
     #[test]

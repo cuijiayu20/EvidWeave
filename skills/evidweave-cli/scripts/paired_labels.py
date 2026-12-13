@@ -90,6 +90,10 @@ def analyze(stream, args):
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(description="只读核算每行同一目标的两组首位类别预测")
     p.add_argument("csv", type=Path, help="UTF-8 CSV 或 gzip 压缩的 CSV")
     p.add_argument("--key", action="append", required=True, help="样本键列，可重复")

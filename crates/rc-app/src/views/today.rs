@@ -1065,7 +1065,7 @@ impl SpaceDomainState {
                     .take_if(|id| !space_db.cards.contains_key(id));
                 self.selected_paper
                     .take_if(|id| !space_db.papers.contains_key(id));
-                self.notice = Some("已删除卡片。按 ⌘Z 可撤销。".into());
+                self.notice = Some(format!("已删除卡片。按 {} 可撤销。", theme::shortcut("Z")));
             }
         }
         Ok(None)

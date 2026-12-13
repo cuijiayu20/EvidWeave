@@ -400,51 +400,136 @@ pub fn contested_dot(p: &egui::Painter, at: egui::Pos2, radius: f32, colors: &Pa
     }
 }
 
-pub fn install(ctx: &Context) {
+fn build_font_definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
-    for (family, file) in [
-        (FontFamily::Proportional, "SFNS"),
-        (FontFamily::Monospace, "SFNSMono"),
-    ] {
-        if let Ok(bytes) = fs::read(format!("/System/Library/Fonts/{file}.ttf")) {
-            fonts
-                .font_data
-                .insert(file.into(), FontData::from_owned(bytes).into());
-            fonts
-                .families
-                .entry(family)
-                .or_default()
-                .insert(0, file.into());
-        }
-    }
-    let mut candidates = vec![PathBuf::from("/System/Library/PrivateFrameworks/FontServices.framework/Versions/A/Resources/Reserved/PingFangUI.ttc")];
-    if let Ok(groups) = fs::read_dir("/System/Library/AssetsV2") {
-        for group in groups.flatten().filter(|e| {
-            e.file_name()
-                .to_string_lossy()
-                .starts_with("com_apple_MobileAsset_Font")
-        }) {
-            if let Ok(entries) = fs::read_dir(group.path()) {
-                candidates.extend(
-                    entries
-                        .flatten()
-                        .map(|e| e.path().join("AssetData/PingFang.ttc")),
-                );
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let preferred_cjk_names: &[&str];
+
+    #[cfg(target_os = "macos")]
+    {
+        for (family, file) in [
+            (FontFamily::Proportional, "SFNS"),
+            (FontFamily::Monospace, "SFNSMono"),
+        ] {
+            if let Ok(bytes) = fs::read(format!("/System/Library/Fonts/{file}.ttf")) {
+                fonts
+                    .font_data
+                    .insert(file.into(), FontData::from_owned(bytes).into());
+                fonts
+                    .families
+                    .entry(family)
+                    .or_default()
+                    .insert(0, file.into());
             }
         }
+        candidates.push(PathBuf::from(
+            "/System/Library/PrivateFrameworks/FontServices.framework/Versions/A/Resources/Reserved/PingFangUI.ttc",
+        ));
+        if let Ok(groups) = fs::read_dir("/System/Library/AssetsV2") {
+            for group in groups.flatten().filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("com_apple_MobileAsset_Font")
+            }) {
+                if let Ok(entries) = fs::read_dir(group.path()) {
+                    candidates.extend(
+                        entries
+                            .flatten()
+                            .map(|e| e.path().join("AssetData/PingFang.ttc")),
+                    );
+                }
+            }
+        }
+        candidates.extend(
+            [
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                "/System/Library/Fonts/STHeiti Medium.ttc",
+            ]
+            .map(PathBuf::from),
+        );
+        preferred_cjk_names = &["PingFangSC-Regular"];
     }
-    candidates.extend(
-        [
-            "/System/Library/Fonts/Hiragino Sans GB.ttc",
-            "/System/Library/Fonts/STHeiti Medium.ttc",
-        ]
-        .map(PathBuf::from),
-    );
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut font_dirs = Vec::new();
+        let sys_fonts = std::env::var_os("SystemRoot")
+            .or_else(|| std::env::var_os("WINDIR"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join("Fonts");
+        font_dirs.push(sys_fonts);
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            font_dirs.push(PathBuf::from(local).join("Microsoft").join("Windows").join("Fonts"));
+        }
+        let find_font = |names: &[&str]| -> Option<Vec<u8>> {
+            for name in names {
+                for dir in &font_dirs {
+                    if let Ok(bytes) = fs::read(dir.join(name)) {
+                        return Some(bytes);
+                    }
+                }
+            }
+            None
+        };
+        if let Some(bytes) = find_font(&["segoeui.ttf", "arial.ttf"]) {
+            fonts
+                .font_data
+                .insert("SegoeUI".into(), FontData::from_owned(bytes).into());
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .insert(0, "SegoeUI".into());
+        }
+        if let Some(bytes) = find_font(&["CascadiaMono.ttf", "consola.ttf"]) {
+            fonts
+                .font_data
+                .insert("WinMono".into(), FontData::from_owned(bytes).into());
+            fonts
+                .families
+                .entry(FontFamily::Monospace)
+                .or_default()
+                .insert(0, "WinMono".into());
+        }
+        if let Some(bytes) = find_font(&["seguisym.ttf"]) {
+            fonts
+                .font_data
+                .insert("SegoeSymbol".into(), FontData::from_owned(bytes).into());
+            for family in [FontFamily::Proportional, FontFamily::Monospace] {
+                fonts
+                    .families
+                    .entry(family)
+                    .or_default()
+                    .push("SegoeSymbol".into());
+            }
+        }
+        for name in ["msyh.ttc", "Deng.ttf", "simhei.ttf", "simsun.ttc"] {
+            for dir in &font_dirs {
+                candidates.push(dir.join(name));
+            }
+        }
+        preferred_cjk_names = &["MicrosoftYaHeiUI", "MicrosoftYaHei", "DengXian"];
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        candidates.extend(
+            [
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+                "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+            ]
+            .map(PathBuf::from),
+        );
+        preferred_cjk_names = &["NotoSansCJKsc-Regular", "WenQuanYiMicroHei"];
+    }
+
     let compatible_font = candidates.iter().find_map(|path| {
         let bytes = fs::read(path).ok()?;
         let mut first = None;
-        // Some macOS UI faces contain Apple-only outlines. Such a face has character mappings
-        // but draws no Chinese text in egui. Prefer a drawable Simplified Chinese regular face.
+        // Prefer a drawable horizontal Simplified Chinese regular face with real glyph outlines.
         for index in 0.. {
             let Ok(face) = FontRef::from_index(&bytes, index) else {
                 break;
@@ -457,12 +542,18 @@ pub fn install(ctx: &Context) {
             {
                 continue;
             }
-            first.get_or_insert(index);
             let name = face
                 .localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME)
                 .english_or_first()
                 .map(|s| s.chars().collect::<String>());
-            if name.as_deref() == Some("PingFangSC-Regular") {
+            if name.as_deref().is_some_and(|n| n.starts_with('@')) {
+                continue;
+            }
+            first.get_or_insert(index);
+            if name
+                .as_deref()
+                .is_some_and(|n| preferred_cjk_names.contains(&n))
+            {
                 first = Some(index);
                 break;
             }
@@ -477,9 +568,21 @@ pub fn install(ctx: &Context) {
     if let Some(font) = compatible_font {
         fonts.font_data.insert("CJK".into(), font.into());
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
-            fonts.families.entry(family).or_default().push("CJK".into());
+            let list = fonts.families.entry(family).or_default();
+            // Place CJK right after the primary Latin UI/Mono face so Chinese uses native glyphs before bundled fallbacks.
+            let insert_at = if cfg!(target_os = "windows") && !list.is_empty() {
+                1
+            } else {
+                list.len()
+            };
+            list.insert(insert_at, "CJK".into());
         }
     }
+    fonts
+}
+
+pub fn install(ctx: &Context) {
+    let fonts = build_font_definitions();
     ctx.set_fonts(fonts);
     let reduce_motion = crate::settings::reduce_motion();
     for theme in [Theme::Light, Theme::Dark] {
@@ -745,6 +848,20 @@ fn segment_sized(
     .inner
 }
 
+pub const CMD_KEY: &str = if cfg!(target_os = "macos") {
+    "⌘"
+} else {
+    "Ctrl"
+};
+
+pub fn shortcut(key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("⌘{key}")
+    } else {
+        format!("Ctrl+{key}")
+    }
+}
+
 pub fn logo(p: &egui::Painter, center: egui::Pos2, size: f32) {
     let r = egui::Rect::from_center_size(center, egui::vec2(size, size));
     let flow = Palette::new(p.ctx().global_style().visuals.dark_mode).flow;
@@ -759,5 +876,40 @@ pub fn logo(p: &egui::Painter, center: egui::Pos2, size: f32) {
             Stroke::new((size * 0.045).max(1.0), Color32::WHITE),
             egui::StrokeKind::Inside,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_fonts_include_drawable_cjk_glyphs() {
+        let defs = build_font_definitions();
+        #[cfg(target_os = "windows")]
+        {
+            assert!(defs.font_data.contains_key("CJK"), "Windows 应加载中文字体");
+            assert!(defs.font_data.contains_key("SegoeUI"), "Windows 应加载 Segoe UI");
+            assert!(defs.font_data.contains_key("WinMono"), "Windows 应加载等宽字体");
+            let cjk = &defs.font_data["CJK"];
+            let bytes: &[u8] = (*cjk.font).as_ref();
+            let face = FontRef::from_index(bytes, cjk.index).unwrap();
+            for ch in ['研', '脉', '实', '验', '画', '布'] {
+                assert!(
+                    face.charmap()
+                        .map(ch)
+                        .and_then(|g| face.outline_glyphs().get(g))
+                        .is_some(),
+                    "缺少中文字形：{ch}"
+                );
+            }
+            assert!(defs.families[&FontFamily::Proportional]
+                .iter()
+                .any(|f| f == "CJK"));
+            assert!(defs.families[&FontFamily::Monospace]
+                .iter()
+                .any(|f| f == "CJK"));
+        }
+        let _ = defs;
     }
 }

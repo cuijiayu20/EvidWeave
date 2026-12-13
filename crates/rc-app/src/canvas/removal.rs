@@ -41,7 +41,7 @@ impl DeleteRequest {
                 theme::dialog_heading(
                     ui,
                     "删除所选卡片？",
-                    "请核对受影响的内容。删除后可按 ⌘Z 撤销。",
+                    &format!("请核对受影响的内容。删除后可按 {} 撤销。", theme::shortcut("Z")),
                 );
                 let p = theme::Palette::from_ui(ui);
                 egui::ScrollArea::vertical()
