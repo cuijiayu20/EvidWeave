@@ -86,7 +86,7 @@ impl Page {
             Self::Experiments => "做实验与判定",
             Self::Claims => "整理结论与判据",
             Self::Outputs => "导出研究成果",
-            Self::Metro => "推理画布",
+            Self::Metro => "关联探索",
             Self::MethodMaps => "方法流程",
             Self::Baselines => "实现架构",
             Self::RunsCompare => "实验结果",
@@ -120,7 +120,7 @@ impl Page {
             }
             Self::Claims => "从已有判定写出结论、适用范围和判据，需要时沿证据回查。",
             Self::Outputs => "记录研究决策，导出周报、论文结果表和证据附录。",
-            Self::Metro => "从左侧卡片库点选或拖入。单击看属性，双击打开详情。",
+            Self::Metro => "只读查看中心卡片的直接关联。单击看详情，双击切换中心。",
             Self::MethodMaps => "把论文方法画成步骤、分支和回路，再把步骤对应到具体实现。",
             Self::Baselines => "登记用于对照的模型，查看不同版本改了哪些组件，代码在哪里。",
             Self::RunsCompare => "选择实验，核对参与版本和指标差值。点比较标题可查看原始评测。",

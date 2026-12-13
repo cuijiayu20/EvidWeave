@@ -127,7 +127,8 @@ impl App {
                     _ => None,
                 };
                 if let Some(id) = e {
-                    return self.cards.results.records(ui, db, id).map(Go::Jump);
+                    self.cards.results.records(ui,db,&self.space_db,id);
+                    return None;
                 }
             }
             _ => {}

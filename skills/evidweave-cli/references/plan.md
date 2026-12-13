@@ -38,3 +38,17 @@ rc-cli ai "$P" apply @plan.json --json
 ## 修改总览
 
 只编辑读取结果中的 config。stats 为研究计数，progress 为实验进度，recent 为最近实验，observations 为最近观察，pending 为尚未实测的实验，computations 为计算图，pinned 为指定卡片。每个区块可设置 title，列表可设置 limit（1–48）。仅 pinned 可以带 ids，按顺序列出 1–48 张不同的有效卡片。总览标题最多 48 字，区块数 1–24。计数、播放数据、resolved 和 stats 来自后端，不能写回。恢复默认用 `{"op":"reset_overview"}`。
+
+## 画布操作
+
+同一个计划也支持编排画布，具体字段与组卡例子见[画布编排](canvas.md)。
+
+## 补充执行记录
+
+以下片段只示范属性合并。写整篇实验必须遵循[实验文章模板](experiment-report.md)，不以这个片段交付。
+
+读取版本卡或实验卡的 `traceability` 核对来源，写入时只提交合并后的 `doc`。以下为演示用的一步，假设此前正文和属性均为空，编号为虚构示例。
+
+```json
+{"op":"record","id":"exp_distinguish","original":{"properties":[],"blocks":[]},"doc":{"properties":[["代码仓库","example/retrieval"],["Git 提交号","abc0123（基础提交）"],["GitHub 编号","example/retrieval#42（PR）"],["改动说明","固定切片，top_k 从 5 调至 10"],["配置与权重","沿用原权重"],["溯源依据","演示实验日志 · 设置"]],"blocks":[{"paragraph":"这组比较共用同一批跨段题。"}]}}
+```

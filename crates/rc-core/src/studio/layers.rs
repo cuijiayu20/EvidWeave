@@ -123,12 +123,22 @@ impl Hierarchy {
                 result.all.entry(parent.into()).or_default().push(id.into());
             }
         };
+        for (id, sources) in &st.sources {
+            for child in sources {
+                add(id, child);
+            }
+        }
         for c in db.comparisons.values() {
             for e in c.experiment_ids(db) {
                 add(&e, &c.id);
             }
             for eval in c.eval_ids() {
                 add(&c.id, eval);
+            }
+        }
+        for a in db.anomalies.values() {
+            for owner in a.owners(db) {
+                add(owner, &a.id);
             }
         }
         for (id, experiment) in &graph.issue_cards {
@@ -337,5 +347,87 @@ impl Studio {
         } else {
             self.board_mut(scene).remove(id);
         }
+    }
+}
+
+impl crate::MethodMap {
+    /// Preserve both node ids, evidence mappings and every original edge.
+    pub fn group_steps(&mut self, first: &str, second: &str, title: &str) -> Result<Id, String> {
+        use crate::{MethodNode, MethodNodeKind, Pos, ProvenanceOrigin};
+        let a = self
+            .nodes
+            .iter()
+            .position(|n| n.id == first)
+            .ok_or("起点已不存在")?;
+        let b = self
+            .nodes
+            .iter()
+            .position(|n| n.id == second)
+            .ok_or("目标已不存在")?;
+        if a == b || self.nodes[a].parent_id != self.nodes[b].parent_id || title.trim().is_empty() {
+            return Err("请选择同一层的两个步骤并填写组合名称".into());
+        }
+        let id = format!("mn_{}", crate::now_ms());
+        if self.nodes.iter().any(|n| n.id == id) {
+            return Err("节点编号冲突，请重试".into());
+        }
+        let parent_id = self.nodes[b].parent_id.clone();
+        let pos = self.nodes[b].pos;
+        let order = if self.nodes[a].pos.x < self.nodes[b].pos.x {
+            [a, b]
+        } else {
+            [b, a]
+        };
+        for (i, k) in order.into_iter().enumerate() {
+            self.nodes[k].parent_id = Some(id.clone());
+            self.nodes[k].pos = Pos::new(40. + i as f32 * 235., 60.);
+        }
+        self.nodes.push(MethodNode {
+            id: id.clone(),
+            parent_id,
+            title: title.trim().into(),
+            kind: MethodNodeKind::Module,
+            summary: String::new(),
+            origin: ProvenanceOrigin::Inferred,
+            source_ref: None,
+            code_ref: None,
+            exit_condition: None,
+            pos,
+        });
+        Ok(id)
+    }
+
+    pub fn visible_edges(&self, parent: Option<&str>) -> Vec<crate::MethodEdge> {
+        let parents: BTreeMap<_, _> = self
+            .nodes
+            .iter()
+            .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+            .collect();
+        let visible = |id: &str| -> Option<Id> {
+            let mut node = *parents.get_key_value(id)?.0;
+            for _ in 0..parents.len() {
+                let p = *parents.get(node)?;
+                if p == parent {
+                    return Some(node.into());
+                }
+                node = p?;
+            }
+            None
+        };
+        self.edges
+            .iter()
+            .filter_map(|e| {
+                let from = visible(&e.from)?;
+                let to = visible(&e.to)?;
+                if from == to && e.from != e.to {
+                    return None;
+                }
+                Some(crate::MethodEdge {
+                    from,
+                    to,
+                    ..e.clone()
+                })
+            })
+            .collect()
     }
 }

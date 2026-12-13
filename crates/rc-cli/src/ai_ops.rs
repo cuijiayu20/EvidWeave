@@ -43,14 +43,14 @@ pub const AI_GUIDE: &str = r#"# 研脉 EvidWeave CLI (`rc-cli`) — 项目操作
   rc-cli ai <项目> get <卡片ID> --json
   rc-cli ai <项目> preview @plan.json --json
   rc-cli ai <项目> apply @plan.json --json
-  AI 只通过上述入口改卡片和总览。下方的通用维护命令供项目维护者使用。
+  AI 只通过上述入口改卡片、画布和总览。下方的通用维护命令供项目维护者使用。
 
 ## 画布卡片与记录
   rc-cli canvas <项目> list [--space 空间目录] --json
   rc-cli canvas <项目> get <卡片ID> [--space 空间目录] --json
   rc-cli canvas <项目> preview @plan.json [--space 空间目录] --json
   rc-cli canvas <项目> apply @plan.json [--space 空间目录] --json
-  从 list 取 revision。计划含 revision 和 steps，操作有 create、place、record、group、connect、remove。
+  从 list 取 revision。计划含 revision 和 steps，操作有 create、place、record、group、synthesize、spread、connect、label、remove。顶层 scene 选 mixed、reasoning 或 lab。
   用 parent 指定子层。功能卡 tool 可用 compare、trend、evidence、progress、issues、fields。
   先 preview，确认后用同一计划 apply。用 get 回读。完整例子见 evidweave-cli 技能的 references/canvas.md。
 

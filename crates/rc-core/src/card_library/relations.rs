@@ -175,6 +175,61 @@ pub fn uses_run(db: &Db, e: &str, run: &str) -> bool {
         && db.links.find(e, Role::Uses, run).is_some()
 }
 
+/// Read from actual run membership. A shared run has multiple legitimate sources.
+pub fn result_source(db:&Db,id:&str)->String {
+    let names = |keys:&[Id]| {
+        let mut titles = BTreeSet::new();
+        for key in keys {
+            let run=db.runs.get(key).or_else(||db.find_eval(key).map(|(r,_)|r));
+            let Some(run)=run else {titles.insert("未关联实验".to_string());continue;};
+            let mut found=false;
+            for e in db.links.sources(&run.id,Role::Uses).filter(|e|db.experiments.contains_key(*e)) {
+                found=true;
+                let name=crate::notebook::experiment_name(db,e);
+                let suffix=match db.links.runs_of(e).find(|(id,_)|*id==&run.id).map(|(_,role)|role) {
+                    Some(crate::RunRole::Control)=>"（用作对照）",
+                    Some(crate::RunRole::Reference)=>"（仅供参考）",
+                    _=>"（实测）"
+                };
+                titles.insert(format!("{name}{suffix}"));
+            }
+            if !found { titles.insert("未关联实验".to_string()); }
+        }
+        if titles.is_empty() {"未关联实验".to_string()}else{titles.into_iter().collect::<Vec<_>>().join("、")}
+    };
+    if let Some(c)=db.comparisons.get(id) {
+        let shared=c.experiment_ids(db);
+        if !shared.is_empty(){
+            return format!("来源实验 · {}",shared.iter().map(|e|crate::notebook::experiment_name(db,e)).collect::<Vec<_>>().join("、"));
+        }
+        let left=names(&c.left);
+        let right=names(&c.right);
+        if left!=right {return format!("参照实验 · {left}    实测实验 · {right}");}
+        return format!("来源实验 · {left}");
+    }
+    format!("来源实验 · {}",names(&[id.into()]))
+}
+
+/// Versions actually used by the selected record. Never traverse its experiment's other runs.
+/// Keep both roles when two measurements use the same version.
+pub fn result_versions<'a>(db: &'a Db, id: &str) -> BTreeMap<&'a Id, &'static str> {
+    let mut versions = BTreeMap::new();
+    if let Some(c) = db.comparisons.get(id) {
+        for (side, ids) in [("参照", &c.left), ("实测", &c.right)] {
+            for key in ids {
+                if let Some((run, _)) = db.find_eval(key) {
+                    versions.entry(&run.version_id)
+                        .and_modify(|old| if *old != side { *old = "双方" })
+                        .or_insert(side);
+                }
+            }
+        }
+    } else if let Some(run) = db.runs.get(id).or_else(|| db.find_eval(id).map(|(r, _)| r)) {
+        versions.insert(&run.version_id, "评测");
+    }
+    versions
+}
+
 pub fn owns_eval(db: &Db, version: &str, experiment: &str, eval: &str) -> bool {
     db.find_eval(eval)
         .is_some_and(|(r, _)| r.version_id == version && uses_run(db, experiment, &r.id))
@@ -815,18 +870,6 @@ impl Relations {
                 }
                 if version.is_some_and(|v| a.issue_version(db).is_none_or(|av| av != v)) {
                     continue;
-                }
-                if let Some(issue) = &a.issue {
-                    let eid = &issue.experiment_id;
-                    if let Some(group) = graph
-                        .issue_cards
-                        .iter()
-                        .find(|(_, e)| *e == eid)
-                        .map(|(i, _)| i)
-                    {
-                        self.other(graph, group);
-                        continue;
-                    }
                 }
                 self.other(graph, &id);
             } else {

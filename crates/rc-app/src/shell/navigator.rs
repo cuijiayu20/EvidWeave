@@ -174,7 +174,10 @@ impl App {
                 if let JumpTarget::VersionDetails(id)=target {
                     crate::views::graph_canvas::request(ui,crate::views::graph_canvas::Inspect::Read(id));
                 } else if let JumpTarget::VersionExperiments(id)=target {
-                    self.book.version=Some(id);
+                    self.desk.view_model=db.versions.get(&id).and_then(|v|v.baseline_id.clone());
+                    self.desk.view_version=Some(id);
+                    self.desk.view_query.clear();
+                    self.studio_mode(super::studio::Mode::Results);
                 }else{
                     self.jump_from_tree(target);
                 }
@@ -358,16 +361,21 @@ impl App {
         }
         self.project_picker(ui);
         ui.add_space(9.);
-        if self.project.is_some() && (self.page==Page::Metro||self.in_notebook()&&(!self.in_studio()||self.desk.has_catalog())) {
-            if let Some(view)=self.tracking_shortcuts(ui){self.go_section(Some(view));ui.ctx().request_repaint();return;}
-        }
-        if self.in_studio(){self.studio_side(ui);return;}
-        if self.in_notebook() {
-            self.book_side(ui);
-            return;
-        }
-            if self.page == Page::Metro {
-                if let Some((_,db)) = &self.project { self.reasoning.sidebar(ui,db,&self.space_db); }
+        let catalog=self.in_studio()&&self.desk.has_catalog();
+        let side_detail=self.page==Page::Metro || catalog || self.in_notebook()&&!self.in_studio() || self.focus.is_some();
+        let h=(ui.available_height()-49.).max(80.);
+        let nav_height=if side_detail {(h*0.46).clamp(106.,402.).min(h)}else{h};
+        egui::ScrollArea::vertical().id_salt("workspace_rail")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+            .max_height(nav_height).auto_shrink([false,true]).show(ui,|ui|self.rail(ui));
+        if catalog || self.page==Page::Metro || self.focus.is_some() || self.in_notebook()&&!self.in_studio() {
+            ui.separator();
+            let size=egui::vec2(ui.available_width(), (ui.available_height()-49.).max(40.));
+            ui.allocate_ui_with_layout(size,egui::Layout::top_down(Align::Min),|ui|{
+            if self.in_studio() && self.desk.has_catalog() {self.studio_side(ui);}
+            else if self.in_notebook() && !self.in_studio(){self.book_side(ui);}
+            else if self.page == Page::Metro {
+                if let Some((_,db)) = &self.project { self.reasoning.relations_sidebar(ui,db,&self.space_db); }
             } else if self.page==Page::MethodMaps && self.choices.framework.is_some() && matches!(self.focus,Some(Focus::Map{..})) {
                 if let (Some((_,db)),Some(browser),Some(Focus::Map{id,..}))=(&self.project,&mut self.choices.framework,&self.focus){
                     let selected=self.method_maps.selected_node.as_ref().or(self.method_maps.current_parent.as_ref());
@@ -378,11 +386,9 @@ impl App {
                 }
             } else if self.focus.is_some() {
                 self.mini_tree(ui);
-            } else {
-                let h=(ui.available_height()-51.).max(72.);
-                egui::ScrollArea::vertical().id_salt("workspace_rail").max_height(h).auto_shrink([false,true])
-                    .show(ui, |ui|self.rail(ui));
             }
+            });
+        }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui|self.rail_footer(ui));
     }
 

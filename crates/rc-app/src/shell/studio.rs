@@ -1,5 +1,4 @@
 //! Workspace controls and drawing. The core owns all changes and relationships.
-use super::rail::{row, Icon};
 use super::*;
 use crate::views::{
     project_tree::{desk::cell, Edit as TreeEdit, View},
@@ -24,24 +23,42 @@ mod sheet;
 pub(super) enum Mode {
     #[default]
     Home,
+    Results,
+    Samples,
+    Collections,
+    Phenomena,
+    Hypotheses,
+    Methods,
     Lab,
     // Older launch shortcut. Opens the tools list on the mixed canvas.
     Compare,
     Mixed,
+    Reasoning,
     Book,
 }
 impl Mode {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Home => "项目总览",
+            Self::Results => "实验视图",
             Self::Lab => "实验画布",
-            Self::Compare | Self::Mixed => "综合画布",
-            Self::Book => "实验笔记",
+            Self::Compare | Self::Mixed => "工作画布",
+            Self::Reasoning => "推理画布",
+            Self::Book => "指标明细",
+            Self::Samples => "错误视图",
+            Self::Collections => "分类视图",
+            Self::Phenomena => "现象视图",
+            Self::Hypotheses => "假设视图",
+            Self::Methods => "方法与架构",
         }
+    }
+    fn collection(self) -> bool {
+        matches!(self,Self::Collections | Self::Samples | Self::Phenomena | Self::Hypotheses | Self::Methods)
     }
     fn scene(self) -> Option<Scene> {
         match self {
             Self::Lab => Some(Scene::Lab),
+            Self::Reasoning => Some(Scene::Reasoning),
             Self::Compare | Self::Mixed => Some(Scene::Mixed),
             _ => None,
         }
@@ -50,6 +67,10 @@ impl Mode {
 #[derive(Default)]
 pub(super) struct Desk {
     pub mode: Mode,
+    pub(super) compare_scope: Option<(Id, Id)>,
+    pub(super) view_model: Option<Id>,
+    pub(super) view_version: Option<Id>,
+    pub(super) view_query: String,
     pub(super) return_to: Option<Mode>,
     pub reader: Option<Id>,
     stack: Vec<Id>,
@@ -57,15 +78,19 @@ pub(super) struct Desk {
     filter: String,
     category: String,
     action: Option<Go>,
-    pan: [Vec2; 3],
-    zoom: [f32; 3],
+    pan: [Vec2; 4],
+    zoom: [f32; 4],
+    research_editor: crate::views::reasoning::Canvas,
+    legacy_offered: bool,
+    palettes: std::collections::HashMap<Mode, (String, String, bool, bool)>,
     path: Vec<depth::LayerVisit>,
     group: Option<depth::GroupDraft>,
     pending_title: Option<(Id, f64)>,
     outline_open: bool,
     docked: bool,
     sheet_wide: bool,
-    sheet_stack: Vec<Id>,
+    sheet_stack: Vec<(Id, Option<Id>)>,
+    sheet_version: Option<Id>,
     origin_page: Option<Page>,
     quick: Option<explorer::Quick>,
     fit: bool,
@@ -79,12 +104,19 @@ pub(super) struct Desk {
     wire: Option<Id>,
     drafts: BTreeMap<Id, article::Draft>,
     images: BTreeMap<String, egui::TextureHandle>,
+    sample: Option<(String, Result<crate::views::image_anomaly::Preview>)>,
+    collection_query: String,
+    collection_filter: String,
+    individual_samples: bool,
+    sample_draft: Option<article::SampleDraft>,
     notice: Option<(String, f64)>,
     pub(super) focus_search: bool,
     reveal: Option<Id>,
 }
 enum Go {
+    Sample(Id,Option<Id>),
     Dive(Id),
+    Explore(Id),
     Up(usize),
     Root,
     Sidebar,
@@ -93,11 +125,14 @@ enum Go {
     EditRecord(Id),
     Dock(Id),
     Group,
+    Frameworks,
     Mode(Mode),
     Open(Id),
+    Related(Id, Option<Id>),
     Back,
-    Book(Id),
     Tree(View),
+    Navigate(super::notebook::Destination),
+    ViewFor(Id),
     Page(Page),
     Jump(Jump),
     Edit(Scene, Edit),
@@ -154,21 +189,17 @@ fn card_menu(ui: &mut Ui, c: &Face, action: &mut Option<Go>) {
         *action = Some(Go::Dive(c.id.clone()));
         ui.close();
     }
-    if ui.button("查看记录").clicked() {
-        *action = Some(Go::Open(c.id.clone()));
-        ui.close();
-    }
-    if ui.button("写笔记").clicked() {
+    if ui.button("查看报告").clicked() {
         *action = Some(Go::EditRecord(c.id.clone()));
         ui.close();
     }
     if c.experiment {
-        if ui.button("查看实验结果").clicked() {
-            *action = Some(Go::Book(c.id.clone()));
+        if ui.button("记录失败样例").clicked() {
+            *action = Some(Go::Sample(c.id.clone(),None));
             ui.close();
         }
-        if ui.button("编辑实验记录").clicked() {
-            *action = Some(Go::Jump(Jump::EditTree(TreeEdit::Record(c.id.clone()))));
+        if ui.button("指标明细").clicked() {
+            *action = Some(Go::Jump(Jump::ExperimentResults(c.id.clone())));
             ui.close();
         }
         if ui.button("关联版本和运行").clicked() {
@@ -183,24 +214,6 @@ fn card_menu(ui: &mut Ui, c: &Face, action: &mut Option<Go>) {
 }
 
 impl App {
-    pub(super) fn tracking_shortcuts(&self, ui: &mut Ui) -> Option<View> {
-        let mut dest = None;
-        ui.spacing_mut().item_spacing.y = 1.;
-        for (label, view, icon) in [
-            ("版本树", View::Versions, Icon::Branch),
-            ("问题树", View::Questions, Icon::Question),
-            ("实验树", View::Experiments, Icon::Lab),
-            ("组件目录", View::Components, Icon::Grid),
-        ] {
-            if row(ui, icon, label, false).clicked() {
-                dest = Some(view);
-            }
-        }
-        ui.add_space(5.);
-        ui.separator();
-        ui.add_space(5.);
-        dest
-    }
     pub(super) fn browse_tree_card(&mut self, id: Id) {
         if self.desk.scene().is_none() {
             self.desk.change(Mode::Mixed);
@@ -210,17 +223,41 @@ impl App {
         self.desk.action = Some(Go::Browse(id));
         self.go_section(None);
     }
+    fn enter_from_view(&mut self) {
+        self.tree.select_section(None);
+        self.focus = None;
+        self.choices = Default::default();
+        self.page = Page::Overview;
+    }
+    fn view_to_canvas(&mut self, scene: Scene, place: Option<Id>, compare: Option<Vec<Id>>) {
+        self.sheet = None;
+        self.remember_location();
+        self.desk.change(match scene {
+            Scene::Lab => Mode::Lab,
+            Scene::Reasoning => Mode::Reasoning,
+            _ => Mode::Mixed,
+        });
+        self.enter_from_view();
+        if let Some(id) = place {
+            if let Some((_, db)) = &self.project {
+                let st = &db.project.as_ref().unwrap().studio;
+                let g = Library::new(db, &self.space_db, st);
+                let map = g.tree.board(st, scene, None);
+                if !map.contains_key(&id) {
+                    self.desk.action = Some(Go::Edit(
+                        scene,
+                        Edit::Place(id.clone(), self.desk.free(st, &g, scene, false)),
+                    ));
+                }
+                self.desk.selection = vec![id.clone()];
+                self.desk.reveal = Some(id);
+            }
+        } else if let Some(ids) = compare {
+            self.desk.action = Some(Go::Pair(ids));
+        }
+    }
     pub(super) fn compare_on_board(&mut self, ids: Vec<Id>) {
-        if ids.is_empty() {
-            return;
-        }
-        if self.desk.scene().is_none() {
-            self.desk.change(Mode::Mixed);
-        }
-        self.desk.reader = None;
-        self.desk.stack.clear();
-        self.desk.action = Some(Go::Pair(ids));
-        self.go_section(None);
+        self.view_to_canvas(Scene::Lab, None, Some(ids));
     }
     pub(super) fn initial_canvas(&mut self, mode: Mode) {
         self.desk.change(mode);
@@ -229,47 +266,17 @@ impl App {
         self.in_notebook() && self.desk.mode != Mode::Book
     }
     pub(super) fn studio_mode(&mut self, m: Mode) {
-        self.desk.change(m);
+        self.sheet = None;
+        if self.desk.mode != m || self.desk.is_inside() || self.desk.reader.is_some() {
+            self.desk.change(m);
+        }
         self.go_section(None);
     }
     pub(super) fn studio_side(&mut self, ui: &mut Ui) {
-        let p = Palette::from_ui(ui);
-        if self.desk.reader.is_none() && self.desk.scene().is_some() {
-            if let Some((_, db)) = &self.project {
-                let st = &db.project.as_ref().unwrap().studio;
-                let g = Library::new(db, &self.space_db, st);
-                self.desk.catalog(ui, &g, st);
-            }
-            return;
-        }
-        ui.spacing_mut().item_spacing.y = 2.;
-        let mut choice = None;
-        for (mode, icon) in [
-            (Mode::Home, Icon::Pulse),
-            (Mode::Lab, Icon::Lab),
-            (Mode::Mixed, Icon::Grid),
-        ] {
-            if row(ui, icon, mode.name(), self.desk.mode == mode).clicked() {
-                choice = Some(Go::Mode(mode));
-            }
-        }
-        if row(ui, Icon::Canvas, "推理画布", false).clicked() {
-            choice = Some(Go::Page(Page::Metro));
-        }
-        ui.add_space(12.);
-        ui.separator();
-        ui.add_space(9.);
-        ui.label(text("研究追踪", 12.).strong().color(p.muted));
-        if let Some(view) = self.tracking_shortcuts(ui) {
-            choice = Some(Go::Tree(view));
-        }
-        let hit = row(ui, Icon::More, "更多工具", false);
-        egui::Popup::menu(&hit).show(|ui| self.tools(ui));
-        if let Some(a) = choice {
-            self.desk.action = Some(a);
-        }
-        if ui.available_height() > 56. {
-            ui.with_layout(Layout::bottom_up(Align::Min), |ui| self.rail_footer(ui));
+        if let Some((_, db)) = &self.project {
+            let st = &db.project.as_ref().unwrap().studio;
+            let g = Library::new(db, &self.space_db, st);
+            self.desk.catalog(ui, db, &g, st);
         }
     }
     pub(super) fn refresh_cards(&mut self, ui: &Ui) {
@@ -283,16 +290,20 @@ impl App {
         let Some(project) = db.project.as_mut() else {
             return;
         };
-        let result = fs::read(store.root().join(rc_core::store::PROJECT_FILE))
-            .map_err(|e| e.to_string())
-            .and_then(|b| serde_json::from_slice::<Project>(&b).map_err(|e| e.to_string()));
-        match result {
-            Ok(fresh) if fresh.id == project.id => {
-                if fresh.studio != project.studio {
-                    project.studio = fresh.studio;
-                    self.desk.notify(ui, "已更新卡片和总览");
-                    ui.ctx().request_repaint();
+        // CLI synthesis can commit new research entities and canvas changes together.
+        // Never combine the new layout with an earlier set of source records.
+        match load(store) {
+            Ok((fresh, issues)) if fresh.project.as_ref().is_some_and(|p| p.id == project.id) => {
+                if !issues.is_empty() {
+                    self.error = issue_text(&issues);
+                    return;
                 }
+                if fresh.project.as_ref().unwrap().studio != project.studio {
+                    self.history = History::default();
+                }
+                *db = fresh;
+                self.desk.notify(ui, "已更新卡片和总览");
+                ui.ctx().request_repaint();
             }
             Ok(_) => self.error = Some("项目已切换，请重新打开".into()),
             Err(e) => self.error = Some(format!("刷新卡片失败 · {e}")),
@@ -302,54 +313,99 @@ impl App {
         let Some((store, db)) = &mut self.project else {
             return;
         };
+        let desk = &mut self.desk;
+        if desk.mode == Mode::Reasoning && !desk.legacy_offered && desk.parent().is_none() {
+            desk.legacy_offered = true;
+            if let Some(p) = db
+                .project
+                .as_ref()
+                .filter(|p| !p.studio.reasoning_initialized && p.studio.reasoning.is_empty())
+            {
+                let graph = Library::new(db, &self.space_db, &p.studio);
+                let previous = self.reasoning.original_layout(&graph);
+                if !previous.is_empty() {
+                    let result = p
+                        .studio
+                        .apply(
+                            db,
+                            &graph,
+                            Scene::Reasoning,
+                            None,
+                            Edit::ImportReasoning(previous),
+                        )
+                        .and_then(|cmd| self.history.submit(store, db, cmd));
+                    if let Err(e) = result {
+                        self.error = Some(e);
+                    } else {
+                        desk.fit = true;
+                    }
+                }
+            }
+        }
+        if desk.research_editor.has_draft() {
+            let Some(p) = db.project.as_ref() else { return };
+            let graph = Library::new(db, &self.space_db, &p.studio);
+            let owned = graph
+                .tree
+                .board(
+                    &p.studio,
+                    desk.scene().unwrap_or(Scene::Reasoning),
+                    desk.parent(),
+                )
+                .keys()
+                .cloned()
+                .collect();
+            match desk
+                .research_editor
+                .edit_on_board(ui, &graph.graph, owned, db, &mut |db, cmd| {
+                    self.history.submit(store, db, cmd)
+                }) {
+                Ok(Some(id)) => {
+                    let st = &db.project.as_ref().unwrap().studio;
+                    let g = Library::new(db, &self.space_db, st);
+                    let scene = desk.scene().unwrap_or(Scene::Reasoning);
+                    if g.tree.board(st, scene, desk.parent()).contains_key(&id) {
+                        desk.reveal = Some(id);
+                    } else if g.find(&id).is_some() {
+                        desk.action = Some(Go::Edit(
+                            scene,
+                            Edit::Place(id, desk.free(st, &g, scene, false)),
+                        ));
+                    }
+                }
+                Err(e) => self.error = Some(e),
+                _ => {}
+            }
+        }
         let Some(project) = &db.project else { return };
         let st = &project.studio;
         let graph = Library::new(db, &self.space_db, st);
-        let desk = &mut self.desk;
         desk.rail_closed = self.rail_hidden;
         if let Some(i) = desk.path.iter().position(|v| graph.find(&v.id).is_none()) {
             desk.up(i);
         }
         if desk.reader.is_none() {
-            desk.keys(ui);
+            if self.sheet.is_none() && desk.sample_draft.is_none() {
+                desk.keys(ui);
+            }
             if let Some(scene) = desk.scene() {
                 let visible = graph.tree.board(st, scene, desk.parent());
                 desk.selection.retain(|id| visible.contains_key(id));
             }
         }
         if let Some(id) = desk.reader.clone() {
-            desk.article(ui, db, store, &graph, st, &id);
+            desk.article(ui, db, store, &graph, st, &id, None);
         } else if desk.parent().is_some() {
             desk.header(ui, db, &graph, st);
             desk.board(ui, db, &graph, st);
         } else {
-            ui.horizontal(|ui| {
-                if self.rail_hidden && button(ui, "侧栏") {
-                    self.rail_hidden = false;
-                }
-                let current = desk.mode;
-                let title = ui.add(
-                    Button::new(
-                        text(
-                            format!(
-                                "{}  ▾",
-                                if current == Mode::Home {
-                                    st.dashboard
-                                        .as_ref()
-                                        .map_or(current.name(), |d| d.title.as_str())
-                                } else {
-                                    current.name()
-                                }
-                            ),
-                            22.,
-                        )
-                        .strong(),
-                    )
-                    .frame(false)
-                    .truncate(),
-                );
-                egui::Popup::menu(&title).show(|ui| desk.switcher(ui));
-                if current == Mode::Home {
+            if desk.mode == Mode::Home {
+                ui.horizontal(|ui| {
+                    ui.heading(
+                        st.dashboard
+                            .as_ref()
+                            .map_or("项目总览", |d| d.title.as_str()),
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if theme::primary_button(ui, "＋ 新建实验").clicked() {
                             desk.action =
@@ -359,14 +415,18 @@ impl App {
                             desk.action = Some(Go::Page(Page::Statistics));
                         }
                     });
-                } else {
-                    desk.canvas_bar(ui, db, &graph, st);
-                }
-            });
-            ui.add_space(14.);
+                });
+            } else if desk.mode != Mode::Results && !desk.mode.collection() {
+                ui.horizontal(|ui| desk.canvas_bar(ui, db, &graph, st));
+            }
+            ui.add_space(6.);
             match desk.mode {
                 Mode::Home => desk.home(ui, db, &graph, st),
-                Mode::Lab | Mode::Mixed | Mode::Compare => desk.board(ui, db, &graph, st),
+                Mode::Results => desk.experiment_view(ui, db, &graph),
+                Mode::Samples | Mode::Collections | Mode::Phenomena | Mode::Hypotheses | Mode::Methods => desk.collection(ui,db,&graph),
+                Mode::Lab | Mode::Mixed | Mode::Compare | Mode::Reasoning => {
+                    desk.board(ui, db, &graph, st)
+                }
                 Mode::Book => {}
             }
         }
@@ -387,6 +447,12 @@ impl App {
             desk.quick_picker(ui, &graph, st);
         }
         desk.group_modal(ui, &graph);
+        if desk.sample_draft.is_some() {
+            desk.action=None;
+            desk.pending_title=None;
+            desk.sample_editor(ui,store,db,&graph,&mut self.history);
+            return;
+        }
         if desk.action.is_some()
             || ui.input(|i| {
                 i.pointer.any_pressed() && !i.pointer.any_released()
@@ -396,7 +462,11 @@ impl App {
             desk.pending_title = None;
         } else if let Some((id, when)) = &desk.pending_title {
             if ui.input(|i| i.time) >= *when {
-                desk.action = Some(Go::Open(id.clone()));
+                desk.action = Some(if desk.mode == Mode::Results && !desk.is_inside() {
+                    Go::Related(id.clone(), desk.view_version.clone())
+                } else {
+                    Go::Open(id.clone())
+                });
                 desk.pending_title = None;
             } else {
                 ui.ctx()
@@ -411,6 +481,11 @@ impl App {
         ui.ctx().request_repaint();
         let mut edit = None;
         match action {
+            Go::Sample(key,v) => {
+                let scope=v.or_else(||(desk.mode==Mode::Results).then(||desk.view_version.clone()).flatten());
+                desk.begin_sample(st,key,scope);
+                self.sheet=None;
+            }
             Go::Dock(id) => {
                 desk.reader = None;
                 desk.stack.clear();
@@ -421,6 +496,7 @@ impl App {
                 );
             }
             Go::Mode(m) => {
+                self.sheet = None;
                 if m == desk.mode && desk.scene().is_some() {
                     desk.up(0);
                     desk.reader = None;
@@ -434,7 +510,10 @@ impl App {
                     return;
                 }
                 if graph.tree.children(&id).is_empty() || desk.parent() == Some(id.as_str()) {
-                    desk.reader = Some(id);
+                    crate::views::graph_canvas::request(
+                        ui,
+                        crate::views::graph_canvas::Inspect::Read(id),
+                    );
                 } else {
                     // Browsing siblings is not a containment operation.
                     if !desk
@@ -450,6 +529,11 @@ impl App {
             }
             Go::Sidebar => self.rail_hidden = false,
             Go::Group => desk.start_group(),
+            Go::Frameworks => {
+                self.reasoning.methods(db, &self.space_db);
+                self.dispatch(Action::Page(Page::Metro));
+                return;
+            }
             Go::Dive(id) => {
                 self.sheet = None;
                 if graph.find(&id).is_some() {
@@ -457,6 +541,7 @@ impl App {
                 }
             }
             Go::Follow(route) => {
+                self.sheet = None;
                 for id in route {
                     desk.descend(id);
                 }
@@ -465,7 +550,11 @@ impl App {
                 let page = desk.origin_page.take().unwrap();
                 desk.up(0);
                 desk.reader = None;
-                self.page = page;
+                if self.trail.last().is_some_and(|v| v.page == page) {
+                    self.return_to_previous();
+                } else {
+                    self.page = page;
+                }
                 return;
             }
             Go::Root | Go::Up(0)
@@ -483,8 +572,28 @@ impl App {
                 desk.reader = None;
             }
             Go::Up(n) => desk.up(n),
+            Go::ViewFor(key) => {
+                let ver = db.versions.get(&key);
+                desk.view_model = ver
+                    .and_then(|v| v.baseline_id.clone())
+                    .or_else(|| db.baselines.contains_key(&key).then(|| key.clone()));
+                desk.view_version = ver.map(|v| v.id.clone());
+                desk.view_query.clear();
+                self.studio_mode(Mode::Results);
+                return;
+            }
+            Go::Navigate(dest) => {
+                self.show_place(dest);
+                return;
+            }
             Go::Tree(view) => {
                 self.go_section(Some(view));
+                return;
+            }
+            Go::Explore(id) => {
+                self.sheet = None;
+                self.dispatch(Action::Page(Page::Metro));
+                self.reasoning.focus(&id);
                 return;
             }
             Go::Page(p) => {
@@ -497,37 +606,27 @@ impl App {
                 self.dispatch(Action::Page(p));
                 return;
             }
-            Go::Book(id) => {
-                self.book.select(id);
-                desk.return_to = Some(desk.mode);
-                desk.mode = Mode::Book;
-                return;
-            }
             Go::Jump(j) => {
+                let j = match (j,desk.mode,desk.view_version.as_ref()) {
+                    (Jump::ExperimentResults(experiment),Mode::Results,Some(v)) if !desk.is_inside() =>
+                        Jump::VersionExperiment {version:v.clone(),experiment},
+                    (j,_,_) => j,
+                };
                 self.jump_from_tree(j);
                 return;
             }
-            Go::EditRecord(id) => {
-                if let Some(prev) = desk.reader.take().filter(|prev| prev != &id) {
-                    desk.stack.push(prev);
-                }
-                let draft = desk
-                    .drafts
-                    .entry(id.clone())
-                    .or_insert_with(|| article::Draft::start(st, &id));
-                draft.begin_editing();
-                desk.reader = Some(id);
+            Go::EditRecord(id) | Go::Open(id) => {
                 desk.wire = None;
+                crate::views::graph_canvas::request(
+                    ui,
+                    crate::views::graph_canvas::Inspect::Read(id),
+                );
             }
-            Go::Open(id) => {
-                self.sheet = None;
-                if let Some(prev) = desk.reader.take() {
-                    if prev != id {
-                        desk.stack.push(prev);
-                    }
-                }
-                desk.reader = Some(id);
-                desk.wire = None;
+            Go::Related(id, version) => {
+                crate::views::graph_canvas::request(
+                    ui,
+                    crate::views::graph_canvas::Inspect::Related(id, version),
+                );
             }
             Go::Back => {
                 desk.reader = desk.stack.pop();
@@ -538,10 +637,36 @@ impl App {
                 }
             }
             Go::Pair(ids) => {
-                if desk.scene().is_none() {
-                    desk.change(Mode::Mixed);
+                let mut scopes = desk
+                    .compare_scope
+                    .take()
+                    .into_iter()
+                    .collect::<BTreeMap<_, _>>();
+                if desk.mode == Mode::Results && !desk.is_inside() {
+                    if let Some(version) = desk.view_version.clone() {
+                        for id in &ids {
+                            if db.experiments.contains_key(id) {
+                                scopes.insert(id.clone(), version.clone());
+                            }
+                        }
+                    }
                 }
-                edit = Some((desk.scene().unwrap_or(Scene::Mixed), Edit::Pair(ids)));
+                if desk.scene().is_none() {
+                    desk.change(Mode::Lab);
+                }
+                let scene = desk.scene().unwrap_or(Scene::Lab);
+                let map = graph.tree.board(st, scene, desk.parent());
+                if let Some((key, _)) = st.functions.iter().find(|(k, v)| {
+                    map.contains_key(*k)
+                        && st.tool(k) == api::Tool::Compare
+                        && **v == ids
+                        && ids.iter().all(|i| map.contains_key(i))
+                        && st.comparison_versions.get(*k).cloned().unwrap_or_default() == scopes
+                }) {
+                    desk.focus_tool(key.clone(), ids);
+                    return;
+                }
+                edit = Some((scene, Edit::Pair(ids, scopes)));
             }
             Go::Edit(s, Edit::Place(id, _)) if desk.scene().is_none() => {
                 let at = graph
@@ -609,7 +734,7 @@ impl App {
                 Edit::New { id, tool: None, .. } | Edit::ExampleFlow(id) => Some(id.clone()),
                 _ => None,
             };
-            let pair = matches!(op, Edit::Pair(_));
+            let pair = matches!(op, Edit::Pair(..));
             let focus_tool = match &op {
                 Edit::New {
                     tool: Some(_),
@@ -621,7 +746,11 @@ impl App {
                     src,
                     dst,
                     add: true,
-                } => Some((dst.clone(), vec![src.clone()])),
+                } if st.functions.contains_key(dst) => Some((dst.clone(), vec![src.clone()])),
+                _ => None,
+            };
+            let synthesis = match &op {
+                Edit::Synthesize {kind, archive,..} => Some((*kind,*archive)),
                 _ => None,
             };
             let grouped = if let Edit::Group { id, from_lab, .. } = &op {
@@ -629,11 +758,15 @@ impl App {
             } else {
                 None
             };
+            let removed = matches!(op, Edit::RemoveSet(_) | Edit::Remove(_));
             let spread = matches!(op, Edit::Spread(_));
             let placed = match &op {
-                Edit::Place(id, _) | Edit::New { id, .. } => Some(id.clone()),
+                Edit::PlaceConnected { dst: id, .. }
+                | Edit::Place(id, _)
+                | Edit::New { id, .. } => Some(id.clone()),
                 _ => None,
             };
+            let old_sources = st.sources.keys().chain(st.functions.keys()).cloned().collect::<std::collections::BTreeSet<_>>();
             let old_keys = st.functions.keys().cloned().collect::<Vec<_>>();
             let result = st
                 .apply(db, &graph, scene, desk.parent(), op)
@@ -641,11 +774,19 @@ impl App {
             match result {
                 Err(msg) => self.error = Some(msg),
                 Ok(()) => {
+                    if removed {
+                        desk.selection.clear();
+                        desk.pending_title = None;
+                        desk.wire = None;
+                    }
                     if let Some(id) = new {
                         let st = &db.project.as_ref().unwrap().studio;
                         desk.drafts
                             .insert(id.clone(), article::Draft::start(st, &id));
-                        desk.reader = Some(id);
+                        crate::views::graph_canvas::request(
+                            ui,
+                            crate::views::graph_canvas::Inspect::Edit(id),
+                        );
                     }
                     if pair {
                         let st = &db.project.as_ref().unwrap().studio;
@@ -663,7 +804,27 @@ impl App {
                         }
                         desk.selection = vec![key.clone()];
                         desk.reveal = Some(key);
-                        desk.notify(ui, "已组成卡片 · 双击进入，点标题写记录");
+                        desk.notify(ui, "已组成卡片 · 单击写笔记，双击进入子层");
+                    }
+                    if let Some((kind, archived)) = synthesis {
+                        desk.selection.clear();
+                        self.sheet = None;
+                        if archived {
+                            if kind==rc_core::Kind::Anomaly {desk.individual_samples=false;}
+                            desk.collection_filter.clear();
+                            desk.notify(ui, match kind {
+                                rc_core::Kind::Hypothesis => "已归档到假设视图",
+                                rc_core::Kind::Anomaly => "已归档到错误视图",
+                                rc_core::Kind::Card => "已归档到分类视图",
+                                _ => "已归档到现象视图",
+                            });
+                        } else {
+                            let updated = &db.project.as_ref().unwrap().studio;
+                            if let Some(id) = updated.sources.keys().chain(updated.functions.keys()).find(|k| !old_sources.contains(*k)) {
+                                desk.selection.push(id.clone());
+                                desk.reveal = Some(id.clone());
+                            }
+                        }
                     }
                     if spread {
                         desk.notify(ui, "子卡已展开，组合卡保留在卡片库");
@@ -681,6 +842,18 @@ impl Desk {
         !self.path.is_empty()
     }
     pub(super) fn change(&mut self, m: Mode) {
+        self.up(0);
+        self.palettes.insert(
+            self.mode,
+            (
+                std::mem::take(&mut self.filter),
+                std::mem::take(&mut self.category),
+                self.functions_open,
+                self.outline_open,
+            ),
+        );
+        self.collection_query.clear();
+        self.research_editor = Default::default();
         self.path.clear();
         self.outline_open = false;
         self.functions_open = m == Mode::Compare;
@@ -696,8 +869,14 @@ impl Desk {
         self.return_to = None;
         self.reader = None;
         self.stack.clear();
-        self.filter.clear();
-        self.category.clear();
+        if let Some((q, kind, tools, outline)) = self.palettes.remove(&self.mode) {
+            self.filter = q;
+            self.category = kind;
+            if m != Mode::Compare {
+                self.functions_open = tools;
+                self.outline_open = outline;
+            }
+        }
         self.selection.clear();
         self.moving = None;
         self.wire = None;
@@ -708,55 +887,347 @@ impl Desk {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(1500));
     }
-    fn switcher(&mut self, ui: &mut Ui) {
-        if ui.button("刷新卡片与总览").clicked() {
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(egui::Id::unique("refresh-cards"), true));
-            ui.ctx().request_repaint();
-            ui.close();
-        }
-        if self.mode == Mode::Home {
-            if ui.button("新建计算图示例").clicked() {
-                self.action = Some(Go::Edit(Scene::Mixed, Edit::ExampleFlow(api::fresh())));
-                ui.close();
+    pub(super) fn active_card(&self) -> Option<&str> {
+        self.reader
+            .as_deref()
+            .or_else(|| match self.selection.as_slice() {
+                [id] => Some(id.as_str()),
+                _ => self.parent(),
+            })
+    }
+    pub(super) fn navigation(&mut self, ui: &mut Ui, db: &Db, space: &Db) {
+        let name = if matches!(
+            self.origin_page,
+            Some(Page::RunsCompare | Page::Experiments)
+        ) {
+            "实验视图"
+        } else if self.reason_origin {
+            "关联探索"
+        } else {
+            self.mode.name()
+        };
+        let menu = ui.add(Button::new(text(format!("{name}  ▾"), 14.)).frame(false));
+        egui::Popup::menu(&menu).show(|ui| self.switcher(ui));
+        if !self.path.is_empty() {
+            let g = Library::new(db, space, &db.project.as_ref().unwrap().studio);
+            self.crumbs(ui, &g);
+        } else if self.mode == Mode::Results {
+            if let Some(m) = self
+                .view_model
+                .as_deref()
+                .and_then(|id| db.baselines.get(id))
+            {
+                ui.weak("/");
+                if link(ui, &m.name) {
+                    self.view_version = None;
+                }
             }
-            ui.separator();
-        }
-        ui.set_min_width(158.);
-        for m in [Mode::Lab, Mode::Mixed, Mode::Home] {
-            if ui.selectable_label(self.mode == m, m.name()).clicked() {
-                self.action = Some(Go::Mode(m));
-                ui.close();
-            }
-        }
-        ui.separator();
-        if ui.button("推理画布").clicked() {
-            self.action = Some(Go::Page(Page::Metro));
-            ui.close();
-        }
-        if ui.button("统计分析").clicked() {
-            self.action = Some(Go::Page(Page::Statistics));
-            ui.close();
-        }
-        if ui.button("版本树").clicked() {
-            self.action = Some(Go::Tree(View::Versions));
-            ui.close();
-        }
-        if ui.button("问题树").clicked() {
-            self.action = Some(Go::Tree(View::Questions));
-            ui.close();
-        }
-        for (name, view) in [
-            ("实验树", View::Experiments),
-            ("组件目录", View::Components),
-        ] {
-            if ui.button(name).clicked() {
-                self.action = Some(Go::Tree(view));
-                ui.close();
+            if let Some(id) = self.view_version.as_deref() {
+                ui.weak("/");
+                let title = crate::views::tree_names::version_caption(db, id);
+                if link(ui, &title) {
+                    self.action = Some(Go::Open(id.to_owned()));
+                }
             }
         }
     }
-    fn tile(&mut self, ui: &mut Ui, c: &Face, compact: bool, count: usize) {
+    fn switcher(&mut self, ui: &mut Ui) {
+        use super::notebook::{destinations, Destination};
+        if let Some(place) = destinations(
+            ui,
+            if self.mode == Mode::Results {
+                Destination::Results
+            } else {
+                Destination::Mode(self.mode)
+            },
+        ) {
+            self.action = Some(Go::Navigate(place));
+        }
+        if self.mode == Mode::Home && ui.button("新建计算图示例").clicked() {
+            self.action = Some(Go::Edit(Scene::Mixed, Edit::ExampleFlow(api::fresh())));
+            ui.close();
+        }
+    }
+    fn collection(&mut self, ui: &mut Ui, db: &Db, g: &Library) {
+        let mode = self.mode;
+        let st = &db.project.as_ref().unwrap().studio;
+        if mode == Mode::Methods {
+            ui.horizontal(|ui| {
+                if link(ui,"方法框架"){self.action=Some(Go::Frameworks);}
+                if link(ui,"编辑方法流程"){self.action=Some(Go::Page(Page::MethodMaps));}
+                if link(ui,"模型与版本"){self.action=Some(Go::Page(Page::Baselines));}
+            });
+        }
+        if mode == Mode::Samples {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.individual_samples,false,format!("汇总卡 · {}",st.functions.keys().filter(|k|st.is_sample_set(k)).count()));
+                ui.selectable_value(&mut self.individual_samples,true,format!("单条样例 · {}",db.anomalies.len()));
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
+            if mode == Mode::Collections {
+                let labels = g.categories();
+                if !labels.contains_key(self.collection_filter.as_str()) {
+                    self.collection_filter.clear();
+                }
+                let all = format!("全部类别 · {}", g.cards.len());
+                let active = labels.get(self.collection_filter.as_str())
+                    .map(|n|format!("{} · {n}", self.collection_filter)).unwrap_or_else(||all.clone());
+                egui::ComboBox::from_id_salt("collection-type")
+                    .selected_text(active).width(190.).show_ui(ui,|ui| {
+                        ui.selectable_value(&mut self.collection_filter, String::new(), all);
+                        for (label, n) in labels {
+                            ui.selectable_value(&mut self.collection_filter, label.to_owned(), format!("{label} · {n}"));
+                        }
+                    });
+            }
+            ui.add(egui::TextEdit::singleline(&mut self.collection_query)
+                .hint_text(if mode == Mode::Samples {"搜索编号、实验或错误内容"} else {"搜索卡片"})
+                .desired_width(230.));
+            if mode == Mode::Samples && ui.button("记录失败样例").clicked() {
+                self.individual_samples = true;
+                self.action = Some(Go::Sample(String::new(),None));
+            }
+        });
+        let q = self.collection_query.trim().to_lowercase();
+        let items = g.cards.iter().filter(|card| match mode {
+            Mode::Samples => if self.individual_samples {db.anomalies.contains_key(&card.id)} else {st.is_sample_set(&card.id)},
+            Mode::Collections => self.collection_filter.is_empty() || self.collection_filter == card.label,
+            Mode::Hypotheses => db.hypotheses.contains_key(&card.id),
+            Mode::Phenomena => db.phenomena.contains_key(&card.id),
+            Mode::Methods => db.versions.contains_key(&card.id),
+            _ => false,
+        }).filter(|c| q.is_empty() || format!("{} {} {} {} {}",c.label,c.title,c.body,c.meta,c.status).to_lowercase().contains(&q))
+            .collect::<Vec<_>>();
+        ui.add_space(8.);
+        let scroll_id = egui::IdSalt::new(("collection",mode,&q,&self.collection_filter,self.individual_samples));
+        egui::ScrollArea::vertical().id_salt(scroll_id).show(ui,|ui| {
+            if items.is_empty() {
+                ui.weak(if !q.is_empty() {"没有匹配的记录"} else {match mode {
+                    Mode::Samples if self.individual_samples =>"在实验卡上右键选择「记录失败样例」。",
+                    Mode::Samples =>"在画布按住 Ctrl 拖动框选实验，选择「归纳 / 组卡」中的「失败样例汇总」。",
+                    Mode::Methods=>"在版本树添加模型版本。",
+                    _=>"在实验画布按住 Ctrl 拖动框选卡片，点击「归纳 / 组卡」。",
+                }});
+            }
+            if mode == Mode::Methods {
+                for (model, versions) in Library::version_groups(db,&items) {
+                    let title = model.as_ref().map_or("未分配模型",|k| db.baselines[k].name.as_str());
+                    ui.push_id(&model,|ui|{
+                        egui::CollapsingHeader::new(title).default_open(true).show(ui,|ui| {
+                            for card in versions {
+                                ui.push_id(&card.id,|ui| {
+                                    ui.horizontal_wrapped(|ui|{
+                                        if ui.link(crate::views::tree_names::version_caption(db,&card.id)).clicked() {
+                                            self.action = crate::views::project_tree::architecture(db,&card.id).map(Go::Jump);
+                                        }
+                                        if button(ui,"版本报告") {self.action=Some(Go::Open(card.id.clone()));}
+                                    });
+                                    ui.horizontal_wrapped(|ui|{
+                                        let mut mapped = false;
+                                        for m in db.method_maps.values().filter(|m|rc_core::card_library::relations::mapped(db,m,&card.id)){
+                                            mapped = true;
+                                            if ui.link(format!("流程 · {}",m.title)).clicked(){
+                                                self.action=Some(Go::Jump(Jump::VersionMap{version:card.id.clone(),map:m.id.clone()}));
+                                            }
+                                        }
+                                        if !mapped {ui.weak("待关联方法流程");}
+                                        if db.snapshot_of_version(&card.id).is_some() && ui.link("实现架构").clicked() {
+                                            self.action=Some(Go::Jump(Jump::BaselineComponent{baseline_id:model.clone().unwrap_or_default(),version_id:card.id.clone(),lineage_id:None}));
+                                        }
+                                    });
+                                    ui.separator();
+                                });
+                            }
+                        });
+                    });
+                }
+                return;
+            }
+            let count = ((ui.available_width()/310.) as usize).clamp(1,4);
+            for chunk in items.chunks(count) {
+                ui.columns(count,|cols|{
+                    for (col,card) in cols.iter_mut().zip(chunk) {
+                        self.tile(col,db,g,card,false);
+                    }
+                });
+                ui.add_space(8.);
+            }
+        });
+    }
+
+    fn experiment_view(&mut self, ui: &mut Ui, db: &Db, g: &Library) {
+        let before = (
+            self.view_model.clone(),
+            self.view_version.clone(),
+            self.view_query.clone(),
+        );
+        ui.horizontal_wrapped(|ui| {
+            egui::ComboBox::from_id_salt("experiment-model")
+                .width(200.)
+                .truncate()
+                .selected_text(
+                    self.view_model
+                        .as_ref()
+                        .and_then(|id| db.baselines.get(id))
+                        .map_or("全部模型", |b| b.name.as_str()),
+                )
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.view_model, None, "全部模型");
+                    for m in db.baselines.values() {
+                        ui.selectable_value(&mut self.view_model, Some(m.id.clone()), &m.name);
+                    }
+                });
+            if self.view_model != before.0 {
+                self.view_version = None;
+            }
+            let versions = g
+                .cards
+                .iter()
+                .filter(|c| {
+                    db.versions.get(&c.id).is_some_and(|v| {
+                        self.view_model.is_none() || v.baseline_id == self.view_model
+                    })
+                })
+                .collect::<Vec<_>>();
+            egui::ComboBox::from_id_salt("experiment-version")
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .width(236.)
+                .truncate()
+                .selected_text(self.view_version.as_ref().map_or("全部版本".into(), |id| {
+                    crate::views::tree_names::version_title(db, id)
+                }))
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_value(&mut self.view_version, None, "全部版本")
+                        .clicked()
+                    {
+                        ui.close();
+                    }
+                    for (model, rows) in Library::version_groups(db, &versions) {
+                        let mut list = |ui: &mut Ui| {
+                            for row in &rows {
+                                let caption =
+                                    crate::views::tree_names::version_caption(db, &row.id);
+                                if ui
+                                    .selectable_value(
+                                        &mut self.view_version,
+                                        Some(row.id.clone()),
+                                        caption,
+                                    )
+                                    .clicked()
+                                {
+                                    ui.close();
+                                }
+                            }
+                        };
+                        if self.view_model.is_some() {
+                            list(ui);
+                        } else {
+                            let label = model
+                                .as_deref()
+                                .map(|m| crate::views::tree_names::baseline_title(db, m))
+                                .unwrap_or("未归属模型".into());
+                            egui::CollapsingHeader::new(label)
+                                .id_salt(("version-select", model))
+                                .show(ui, &mut list);
+                        }
+                    }
+                });
+            let search = ui.add(
+                egui::TextEdit::singleline(&mut self.view_query)
+                    .desired_width(164.)
+                    .hint_text("搜索实验或指标"),
+            );
+            if self.focus_search {
+                search.request_focus();
+                self.focus_search = false;
+            }
+        });
+        if before
+            != (
+                self.view_model.clone(),
+                self.view_version.clone(),
+                self.view_query.clone(),
+            )
+        {
+            self.selection.clear();
+            self.pending_title = None;
+            crate::views::graph_canvas::request(ui, crate::views::graph_canvas::Inspect::Close);
+        }
+        let items = api::experiment_view(
+            db,
+            self.view_model.as_deref(),
+            self.view_version.as_deref(),
+            &self.view_query,
+        );
+        self.selection
+            .retain(|k| items.iter().any(|(id, _)| k == id));
+        ui.horizontal(|ui| {
+            ui.weak(format!("{} 个实验", items.len()));
+            if self.selection.len() > 1
+                && ui
+                    .link(format!("比较所选 {} 项", self.selection.len()))
+                    .clicked()
+            {
+                self.action = Some(Go::Pair(self.selection.clone()));
+            }
+            if items.is_empty() {
+                ui.weak("没有符合条件的实验");
+            }
+        });
+        let version = self.view_version.clone();
+        egui::ScrollArea::vertical()
+            .id_salt((
+                "experiment-view",
+                self.view_model.clone(),
+                version,
+                &self.view_query.clone(),
+            ))
+            .show(ui, |ui| {
+                let count = ((ui.available_width() / 315.) as usize).clamp(1, 4);
+                for line in items.chunks(count) {
+                    ui.columns(count, |cols| {
+                        for (col, (id, versions)) in cols.iter_mut().zip(line) {
+                            let Some(mut card) = g.find(id).cloned() else {
+                                continue;
+                            };
+                            let labels = versions
+                                .iter()
+                                .map(|v| crate::views::tree_names::version_caption(db, v))
+                                .collect::<Vec<_>>();
+                            card.meta = if labels.is_empty() {
+                                "实验 · 尚未关联版本".into()
+                            } else {
+                                labels.join("  /  ")
+                            };
+                            if self.view_model.is_some() || self.view_version.is_some() {
+                                card.body = db.experiments[id].purpose.clone();
+                                let runs = versions
+                                    .iter()
+                                    .flat_map(|v| {
+                                        rc_core::card_library::relations::runs(db, id, Some(v))
+                                    })
+                                    .collect::<Vec<_>>();
+                                let n: usize = runs.iter().map(|r| r.evals.len()).sum();
+                                card.status = format!("{} 个版本 · {} 条评测", versions.len(), n);
+                                if let Some(ev) = runs.iter().flat_map(|r| &r.evals).next() {
+                                    card.body = format!(
+                                        "{}    {}",
+                                        crate::views::cards::condition(db, ev),
+                                        crate::views::cards::raw_value(db, ev)
+                                    );
+                                }
+                            }
+                            self.tile(col, db, g, &card, false);
+                        }
+                    });
+                    ui.add_space(8.);
+                }
+            });
+    }
+    fn tile(&mut self, ui: &mut Ui, db: &Db, g: &Library, c: &Face, compact: bool) {
+        let count = g.tree.children(&c.id).len();
         let p = Palette::from_ui(ui);
         let w = ui.available_width();
         let (r, hit) =
@@ -795,7 +1266,7 @@ impl Desk {
             ui,
             area(70., 58.),
             if c.body.is_empty() {
-                "暂无结果摘要"
+                ""
             } else {
                 &c.body
             },
@@ -810,26 +1281,55 @@ impl Desk {
             ui.painter()
                 .circle_filled(r.right_top() + vec2(-16., 17.), 5., p.flow);
         }
-        let title_hit = hit
-            .interact_pointer_pos()
-            .is_some_and(|pt| area(22., 45.).contains(pt));
-        let count_hit = count > 0
-            && hit
-                .interact_pointer_pos()
-                .is_some_and(|m| m.x >= r.right() - 100. && m.y < r.top() + 32.);
-        if hit.double_clicked()
-            || hit.clicked() && count_hit && !ui.input(|i| i.modifiers.shift || i.modifiers.command)
-        {
-            self.action = Some(Go::Dive(c.id.clone()));
+        if hit.double_clicked() {
+            self.pending_title = None;
+            self.action = Some(if db.versions.contains_key(&c.id) {
+                crate::views::project_tree::architecture(db,&c.id).map(Go::Jump).unwrap_or_else(||Go::Open(c.id.clone()))
+            } else {Go::Dive(c.id.clone())});
         } else if hit.clicked() {
-            if (compact || title_hit) && !ui.input(|i| i.modifiers.shift || i.modifiers.command) {
-                self.defer_title(ui, &c.id);
-            } else {
+            let multi = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+            if multi {
                 toggle(&mut self.selection, &c.id, true);
+            } else {
+                self.selection = vec![c.id.clone()];
+                self.defer_title(ui, &c.id);
             }
         }
         hit.context_menu(|ui| {
+            if ui
+                .button("复制到实验画布")
+                .on_hover_text("共用同一张卡片和笔记")
+                .clicked()
+            {
+                crate::views::graph_canvas::request(
+                    ui,
+                    crate::views::graph_canvas::Inspect::Place(c.id.clone(), Scene::Lab),
+                );
+                ui.close();
+            }
+            if c.experiment && ui.button("用比较卡比较").clicked() {
+                self.action = Some(Go::Pair(vec![c.id.clone()]));
+                ui.close();
+            }
             card_menu(ui, c, &mut self.action);
+            let scope = if self.mode == Mode::Results && !self.is_inside() {
+                self.view_version.as_deref()
+            } else {
+                None
+            };
+            if scope.is_some() && matches!(&self.action, Some(Go::EditRecord(id)) if id == &c.id) {
+                self.action = Some(Go::Related(c.id.clone(), self.view_version.clone()));
+            }
+            library::scoped_records(
+                ui,
+                db,
+                g,
+                std::slice::from_ref(&c.id),
+                false,
+                &mut self.action,
+                &mut self.links_filter,
+                scope,
+            );
             if self.selection.len() >= 2
                 && self.selection.contains(&c.id)
                 && ui.button("比较所选卡片").clicked()
@@ -839,6 +1339,7 @@ impl Desk {
             }
             if self.selection.len() >= 2
                 && self.selection.contains(&c.id)
+                && self.scene().is_some()
                 && ui.button("组成卡片").clicked()
             {
                 self.action = Some(Go::Group);
@@ -853,7 +1354,7 @@ impl Desk {
             }
         });
         hit.on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(format!("{}\n点标题看记录 · 双击进子卡", c.title));
+            .on_hover_text(format!("{}\n单击写笔记 · 双击进入子层", c.title));
     }
 }
 
@@ -941,11 +1442,11 @@ mod tests {
         frame(&mut a, click(true), 0.05);
         frame(&mut a, click(false), 0.05);
         frame(&mut a, vec![], 0.5);
-        assert_eq!(a.desk.reader.as_ref(), Some(&key));
+        assert!(matches!(ctx.data(|d|d.get_temp::<crate::views::graph_canvas::Inspect>(egui::Id::unique("graph-article"))), Some(crate::views::graph_canvas::Inspect::Read(k)) if k==key));
         assert!(a.desk.parent().is_none());
         a.desk.descend(key.clone());
         a.desk.up(0);
-        assert_eq!(a.desk.reader.as_ref(), Some(&key));
+        assert!(a.desk.reader.is_none());
     }
     #[test]
     fn shelf_drag_and_relation_scope_with_tree_shortcuts() {
@@ -961,7 +1462,7 @@ mod tests {
             },
         )
         .unwrap();
-        a.studio_mode(Mode::Compare);
+        a.studio_mode(Mode::Lab);
         let mut time = 0.;
         let mut frame = |a: &mut App, events| {
             time += 0.08;
@@ -1001,6 +1502,10 @@ mod tests {
             ]
         };
         frame(&mut a, vec![]);
+        let initial = frame(&mut a, vec![]);
+        let tab = initial["功能卡"];
+        frame(&mut a, event(tab,true));
+        frame(&mut a, event(tab,false));
         let texts = frame(&mut a, vec![]);
         for label in [
             "实验树",
@@ -1008,7 +1513,7 @@ mod tests {
             "问题树",
             "组件目录",
             "实验进度",
-            "关联记录 ▾",
+            "分类视图",
         ] {
             assert!(texts.contains_key(label), "{label} {:?}", texts.keys());
         }
@@ -1029,34 +1534,57 @@ mod tests {
             .studio;
         let (id, tool) = st.kinds.iter().next().expect("drag created function");
         assert_eq!(*tool, api::Tool::Progress);
-        assert!(st.compare.contains_key(id));
+        assert!(st.lab.contains_key(id));
         let key = id.clone();
         let title = st.names[id].clone();
-        frame(&mut a, vec![]);
-        let loc = pos2(630., 410.);
+        let drawn = frame(&mut a, vec![]);
+        let loc = drawn["0 张输入卡"];
         frame(&mut a, event(loc, true));
         frame(&mut a, event(loc, false));
         assert_eq!(a.desk.selection, vec![key]);
-        let menu = texts["关联记录 ▾"];
-        frame(&mut a, event(menu, true));
-        frame(&mut a, event(menu, false));
-        let selected = frame(&mut a, vec![]);
-        assert!(selected.contains_key(&title) && selected.contains_key("暂无直接关联"));
-        assert!(!selected.keys().any(|s| s.starts_with("整个画布")));
-        for _ in 0..2 {
-            let blank = pos2(941., 750.);
-            frame(&mut a, event(blank, true));
-            frame(&mut a, event(blank, false));
-        }
+        let db=&a.project.as_ref().unwrap().1;
+        let st=&db.project.as_ref().unwrap().studio;
+        let g=Library::new(db,&a.space_db,st);
+        assert_eq!(g.find(&a.desk.selection[0]).unwrap().title,title);
+        assert!(g.linked(db,&a.desk.selection).is_empty());
+        let blank = pos2(941.,750.);
+        frame(&mut a,event(blank,true));
+        frame(&mut a,event(blank,false));
         assert!(a.desk.selection.is_empty());
-        frame(&mut a, event(menu, true));
-        frame(&mut a, event(menu, false));
-        let scoped = frame(&mut a, vec![]);
-        assert!(
-            scoped.contains_key("整个画布 · 1 张卡"),
-            "{:?}",
-            scoped.keys()
-        );
+    }
+    #[test]
+    fn ctrl_marquee_moves_and_removes_only_the_intersecting_cards() {
+        let dir = tempfile::tempdir().unwrap();
+        let (space, space_db)=Store::init_space(dir.path().join("select"),"test").unwrap();
+        let (_,db)=rc_core::workspace::create_demo(&space).unwrap();
+        let mut st=Studio::default();
+        for (id,x,y) in [("note_a",40.,40.),("note_b",400.,40.),("note_c",40.,350.)] {
+            st.names.insert(id.into(),id.into());
+            st.lab.insert(id.into(), Point{x,y});
+        }
+        let g=Library::new(&db,&space_db,&st);
+        let mut d=Desk::default();
+        d.mode=Mode::Lab;
+        let ctx=egui::Context::default();
+        let frame=|d:&mut Desk,modifiers,mut events:Vec<egui::Event>|{
+            events.insert(0,egui::Event::ModifiersChanged(modifiers));
+            let _=ctx.run_ui(egui::RawInput{events,screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,vec2(1000.,700.))),..Default::default()},|ui|{
+                egui::CentralPanel::default().show(ui,|ui|{d.keys(ui);d.board(ui,&db,&g,&st);});
+            });
+        };
+        let drag=|d:&mut Desk,mods,p,q|{
+            let press=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:mods};
+            frame(d,mods,vec![egui::Event::PointerMoved(p),press(p,true)]);
+            frame(d,mods,vec![egui::Event::PointerMoved(q)]);
+            frame(d,mods,vec![press(q,false)]);
+        };
+        frame(&mut d,Modifiers::NONE,vec![]);
+        drag(&mut d,Modifiers::CTRL,egui::pos2(25.,25.),egui::pos2(780.,275.));
+        assert_eq!(d.selection,["note_a","note_b"]);
+        drag(&mut d,Modifiers::NONE,egui::pos2(120.,125.),egui::pos2(134.,148.));
+        assert!(matches!(d.action.take(),Some(Go::Edit(Scene::Lab,Edit::MoveSet{cards,..})) if cards==["note_a","note_b"]));
+        frame(&mut d,Modifiers::NONE,vec![egui::Event::Key{key:Key::Delete,physical_key:None,pressed:true,repeat:false,modifiers:Modifiers::NONE}]);
+        assert!(matches!(d.action.take(),Some(Go::Edit(Scene::Lab,Edit::RemoveSet(cards))) if cards==["note_a","note_b"]));
     }
     #[test]
     fn studio_drag_connect_and_double_click() {
@@ -1066,14 +1594,14 @@ mod tests {
         let mut st = Studio::default();
         let e = "exp_verify".to_string();
         let f = api::fresh();
-        st.compare.insert(e.clone(), Point { x: 30., y: 40. });
-        st.compare.insert(f.clone(), Point { x: 410., y: 40. });
+        st.lab.insert(e.clone(), Point { x: 30., y: 40. });
+        st.lab.insert(f.clone(), Point { x: 410., y: 40. });
         st.names.insert(f.clone(), "比较".into());
         st.functions.insert(f.clone(), Vec::new());
         let g = Library::new(&db, &space_db, &st);
         assert!(g.find(&e).is_some());
         let mut desk = Desk::default();
-        desk.mode = Mode::Compare;
+        desk.mode = Mode::Lab;
         let ctx = egui::Context::default();
         let frame = |desk: &mut Desk, events| {
             let mut origin = egui::Pos2::ZERO;
@@ -1110,14 +1638,14 @@ mod tests {
         frame(&mut desk, vec![egui::Event::PointerMoved(target)]);
         frame(&mut desk, event(target, false));
         assert!(
-            matches!(desk.action.take(),Some(Go::Edit(Scene::Compare,Edit::Connect{src,dst,add:true})) if src==e && dst==f)
+            matches!(desk.action.take(),Some(Go::Edit(Scene::Lab,Edit::Connect{src,dst,add:true})) if src==e && dst==f)
         );
         let center = pt + vec2(130., 96.);
         frame(&mut desk, event(center, true));
         frame(&mut desk, vec![egui::Event::PointerMoved(target)]);
         frame(&mut desk, event(target, false));
         assert!(
-            matches!(desk.action.take(),Some(Go::Edit(Scene::Compare,Edit::Connect{src,dst,add:true})) if src==e && dst==f)
+            matches!(desk.action.take(),Some(Go::Edit(Scene::Lab,Edit::Connect{src,dst,add:true})) if src==e && dst==f)
         );
         assert!(desk.moving.is_none());
         for _ in 0..2 {

@@ -54,7 +54,7 @@ impl Desk {
                 let enter = ui.input(|i| i.key_pressed(Key::Enter));
                 cancel = ui.input(|i| i.key_pressed(Key::Escape));
                 if let Some(source) = picker.source.as_ref().and_then(|id| g.find(id)) {
-                    ui.add(egui::Label::new(format!("输入 · {}", source.title)).truncate());
+                    ui.add(egui::Label::new(format!("连线起点 · {}", source.title)).truncate());
                 } else if q.is_empty() && ui.button("＋ 新建笔记").clicked() {
                     choice = Some(Go::NoteAt(at));
                 }
@@ -70,9 +70,7 @@ impl Desk {
                         }
                     }
                 });
-                if picker.source.is_some() {
-                    return;
-                }
+
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .max_height(226.)
@@ -82,6 +80,10 @@ impl Desk {
                             .iter()
                             .filter(|c| {
                                 match_card(c, &q)
+                                    && picker
+                                        .source
+                                        .as_ref()
+                                        .is_none_or(|source| !c.function && &c.id != source)
                                     && !layer.is_some_and(|id| g.tree.would_cycle(id, &c.id))
                             })
                             .take(60)
@@ -99,7 +101,18 @@ impl Desk {
                                 .clicked()
                                 || first
                             {
-                                choice = Some(Go::Edit(scene, Edit::Place(c.id.clone(), at)));
+                                choice = Some(Go::Edit(
+                                    scene,
+                                    if let Some(src) = picker.source.clone() {
+                                        Edit::PlaceConnected {
+                                            src,
+                                            dst: c.id.clone(),
+                                            at,
+                                        }
+                                    } else {
+                                        Edit::Place(c.id.clone(), at)
+                                    },
+                                ));
                                 first = false;
                             }
                         }

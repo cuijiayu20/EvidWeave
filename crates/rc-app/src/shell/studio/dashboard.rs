@@ -27,7 +27,7 @@ impl Desk {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(text(title, 17.).strong());
                                 if block.kind == Recent && link(ui, "全部实验") {
-                                    self.action = Some(Go::Mode(Mode::Lab));
+                                    self.action = Some(Go::Mode(Mode::Results));
                                 }
                             });
                             ui.add_space(4.);
@@ -66,7 +66,7 @@ impl Desk {
                                             {
                                                 self.action = Some(match n * cols + j {
                                                     0 => Go::Tree(View::Questions),
-                                                    1 => Go::Mode(Mode::Lab),
+                                                    1 => Go::Mode(Mode::Results),
                                                     2 => Go::Tree(View::Versions),
                                                     _ => Go::Page(Page::Phenomena),
                                                 });
@@ -135,12 +135,7 @@ impl Desk {
                                         ui.columns(cols, |u| {
                                             for (col, id) in u.iter_mut().zip(batch) {
                                                 if let Some(c) = g.find(id) {
-                                                    self.tile(
-                                                        col,
-                                                        c,
-                                                        true,
-                                                        g.tree.children(id).len(),
-                                                    );
+                                                    self.tile(col, db, g, c, true);
                                                 } else {
                                                     col.weak("卡片已不可用");
                                                 }
@@ -154,7 +149,7 @@ impl Desk {
                                                 if block.kind == Computations {
                                                     ui.label(text(&c.meta, 12.).color(p.flow));
                                                 }
-                                                if ui
+                                                let hit = ui
                                                     .add(
                                                         Button::new(
                                                             text(&c.title, 14.).color(p.ink),
@@ -162,11 +157,24 @@ impl Desk {
                                                         .frame(false)
                                                         .truncate(),
                                                     )
-                                                    .on_hover_text(&c.title)
-                                                    .clicked()
-                                                {
-                                                    self.action = Some(Go::Open(id));
+                                                    .on_hover_text(&c.title);
+                                                if hit.double_clicked() {
+                                                    self.action = Some(Go::Dive(id.clone()));
+                                                } else if hit.clicked() {
+                                                    self.defer_title(ui, &id);
                                                 }
+                                                hit.context_menu(|ui| {
+                                                    card_menu(ui, c, &mut self.action);
+                                                    library::records(
+                                                        ui,
+                                                        db,
+                                                        g,
+                                                        std::slice::from_ref(&id),
+                                                        false,
+                                                        &mut self.action,
+                                                        &mut self.links_filter,
+                                                    );
+                                                });
                                             });
                                         }
                                     }

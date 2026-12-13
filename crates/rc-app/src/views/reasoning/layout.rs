@@ -97,6 +97,28 @@ pub(crate) fn validate_layout(file: &Path) -> std::io::Result<()> {
 }
 
 impl Canvas {
+    pub(crate) fn original_layout(
+        &self,
+        library: &rc_core::studio::Library,
+    ) -> BTreeMap<Id, rc_core::studio::Point> {
+        let Some(board) = self.layouts.boards.get("") else {
+            return BTreeMap::new();
+        };
+        board
+            .placed
+            .iter()
+            .filter(|(id, _)| !board.hidden.contains(*id) && library.find(id).is_some())
+            .map(|(id, p)| {
+                (
+                    id.clone(),
+                    rc_core::studio::Point {
+                        x: p.x * 1.45,
+                        y: p.y * 1.55,
+                    },
+                )
+            })
+            .collect()
+    }
     pub fn load_layouts(&mut self, dir: &Path, project: &Path, id: &str) -> Result<(), String> {
         let path = local_path(dir, project, id);
         let source =

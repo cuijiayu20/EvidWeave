@@ -8,8 +8,14 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+mod article;
+mod origins;
+mod changes;
+pub use changes::version_changes;
+pub use article::ReportLine;
 pub mod dashboard;
 mod explorer;
+pub use explorer::experiment_view;
 pub mod flow;
 mod functions;
 mod layers;
@@ -20,14 +26,30 @@ pub use layers::{Hierarchy, Layer};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Studio {
+    // Explicit user links never change evidence, version membership or containment.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub connections: BTreeMap<Id, BTreeSet<Id>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub connection_labels: BTreeMap<Id, BTreeMap<Id, String>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub snapshot_notes: BTreeMap<Id, BTreeMap<Id, String>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub reasoning: BTreeMap<Id, Point>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reasoning_initialized: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dashboard: Option<dashboard::Dashboard>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub computations: BTreeMap<Id, flow::Flow>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub layers: BTreeMap<Id, Layer>,
+    /// Cards selected by the researcher when formulating a phenomenon or hypothesis.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sources: BTreeMap<Id, Vec<Id>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub lab: BTreeMap<Id, Point>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub comparison_versions: BTreeMap<Id, BTreeMap<Id, Id>>,
     pub mixed: BTreeMap<Id, Point>,
     pub compare: BTreeMap<Id, Point>,
     // Project attachments outlive their individual uses in notes.
@@ -63,11 +85,23 @@ pub struct Point {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scene {
+    Reasoning,
     Lab,
     Mixed,
     Compare,
 }
 pub enum Edit {
+    PlaceConnected {
+        src: Id,
+        dst: Id,
+        at: Point,
+    },
+    ImportReasoning(BTreeMap<Id, Point>),
+    Label {
+        src: Id,
+        dst: Id,
+        label: String,
+    },
     ExampleFlow(Id),
     Dashboard(Option<dashboard::Dashboard>),
     Note(Id, String),
@@ -78,6 +112,13 @@ pub enum Edit {
         children: Vec<Id>,
         from_lab: bool,
     },
+    Synthesize {
+        kind: Kind,
+        category: String,
+        title: String,
+        children: Vec<Id>,
+        archive: bool,
+    },
     Spread(Id),
     ResetLayer,
     New {
@@ -87,8 +128,9 @@ pub enum Edit {
         inputs: Vec<Id>,
         at: Point,
     },
-    Pair(Vec<Id>),
+    Pair(Vec<Id>, BTreeMap<Id, Id>),
     Place(Id, Point),
+    RemoveSet(Vec<Id>),
     MoveSet {
         cards: Vec<Id>,
         delta: Point,
@@ -106,16 +148,150 @@ pub enum Edit {
         title: Option<String>,
     },
 }
+impl Edit {
+    pub fn synthesize(category:String,title:String,children:Vec<Id>,archive:bool) -> Self {
+        let kind=match category.trim() {
+            "现象" => Kind::Phenomenon,
+            "假设" => Kind::Hypothesis,
+            "失败样例汇总" | "错误汇总" | "错误" | "失败样例" => Kind::Anomaly,
+            _ => Kind::Card,
+        };
+        Self::Synthesize {kind,category,title,children,archive}
+    }
+}
 pub fn fresh() -> Id {
     format!("note_{}", crate::new_id(Kind::Card))
 }
 impl Studio {
+    pub fn is_sample_set(&self, id:&str) -> bool {
+        self.functions.contains_key(id) && self.tool(id)==Tool::Issues
+    }
+    fn source_keys<'a>(&'a self,id:&'a str)->BTreeSet<&'a str> {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![id];
+        while let Some(key) = pending.pop() {
+            if !seen.insert(key) { continue; }
+            if let Some(inputs) = self.sources.get(key).or_else(||self.functions.get(key)) {
+                pending.extend(inputs.iter().map(String::as_str));
+            }
+        }
+        seen
+    }
+    fn source_experiments(&self, db:&Db, id:&str) -> BTreeSet<Id> {
+        let mut experiments=BTreeSet::new();
+        for key in self.source_keys(id) {
+            if db.experiments.contains_key(key) {experiments.insert(key.to_owned());}
+            if let Some(a)=db.anomalies.get(key) {experiments.extend(a.owners(db).into_iter().cloned());}
+            if let Some(o)=db.observations.get(key) {experiments.extend(o.experiment_ids.iter().cloned());}
+            if let Some(c)=db.comparisons.get(key) {experiments.extend(c.experiment_ids(db));}
+            if let Some(v)=db.verdicts.get(key) {experiments.insert(v.experiment_id.clone());}
+            if let Some(run)=db.runs.get(key).or_else(||db.find_eval(key).map(|(run,_)|run)) {
+                let mut owners=db.links.sources(&run.id,crate::Role::Uses);
+                if let (Some(e),None)=(owners.next(),owners.next()) {experiments.insert(e.clone());}
+            }
+        }
+        experiments
+    }
+    pub fn samples<'a>(&self, db:&'a Db,id:&str)->Vec<&'a crate::Anomaly> {
+        let seen=self.source_keys(id);
+        let mut rows: Vec<_> = db.anomalies.values()
+            .filter(|a| seen.contains(a.id.as_str()) || (!a.run_id.is_empty() && seen.contains(a.run_id.as_str()))
+                 || a.owners(db).iter().any(|e|seen.contains(e.as_str()))).collect();
+        rows.sort_by_key(|a| std::cmp::Reverse(a.issue.as_ref().map_or(0, |i|i.created_at)));
+        rows
+    }
+    pub(crate) fn references(&self, key: &str) -> bool {
+        self.documents.contains_key(key) || self.layers.contains_key(key)
+            || self.lab.contains_key(key) || self.mixed.contains_key(key) || self.compare.contains_key(key)
+            || self.reasoning.contains_key(key) || self.connections.contains_key(key)
+            || self.connections.values().any(|s|s.contains(key))
+            || self.layers.values().any(|l|l.members.contains_key(key) || l.offsets.contains_key(key))
+            || self.functions.values().chain(self.sources.values()).any(|ids|ids.iter().any(|k|k==key))
+            || self.documents.values().any(|d|d.blocks.iter().any(|v|matches!(v,Content::Mention(k) if k==key)))
+    }
+
     pub fn empty(&self) -> bool {
         self == &Self::default()
+    }
+    pub fn connection_label(&self, src: &str, dst: &str) -> Option<&str> {
+        self.connection_labels
+            .get(src)?
+            .get(dst)
+            .map(String::as_str)
+    }
+    pub(crate) fn set_label(&mut self, src: &str, dst: &str, label: &str) {
+        if !label.is_empty() {
+            self.connection_labels
+                .entry(src.into())
+                .or_default()
+                .insert(dst.into(), label.into());
+        } else if let Some(entries) = self.connection_labels.get_mut(src) {
+            entries.remove(dst);
+            if entries.is_empty() {
+                self.connection_labels.remove(src);
+            }
+        }
+    }
+    pub fn annotate_component(
+        db: &Db,
+        version: &str,
+        edge: Option<&str>,
+        src: &str,
+        dst: &str,
+        text: &str,
+    ) -> Result<Command, String> {
+        let before = &db.project.as_ref().ok_or("请先打开项目")?.studio;
+        let snapshot = db
+            .snapshot_of_version(version)
+            .ok_or("找不到当前版本的架构")?;
+        let mut after = before.clone();
+        let label = text.trim();
+        if label.chars().count() > 120 || label.chars().any(char::is_control) {
+            return Err("请用一行简述关系，最多 120 个字符".into());
+        }
+        if let Some(edge) = edge {
+            if !snapshot
+                .edges
+                .iter()
+                .any(|e| e.id == edge && e.from_lin == src && e.to_lin == dst)
+            {
+                return Err("该连线不在当前版本中".into());
+            }
+            let notes = after.snapshot_notes.entry(version.into()).or_default();
+            if label.is_empty() {
+                notes.remove(edge);
+            } else {
+                notes.insert(edge.into(), label.into());
+            }
+            if notes.is_empty() {
+                after.snapshot_notes.remove(version);
+            }
+        } else {
+            if db
+                .links
+                .find(src, crate::Role::RelatedComponent, dst)
+                .is_none()
+                || ![src, dst]
+                    .iter()
+                    .all(|k| snapshot.components.iter().any(|c| c.lineage_id == *k))
+            {
+                return Err("找不到对应的组件关联".into());
+            }
+            after.set_label(src, dst, label);
+        }
+        Ok(Command::new(
+            db,
+            "编辑组件连线文字",
+            vec![Change::Studio {
+                before: before.clone(),
+                after,
+            }],
+        ))
     }
     pub fn board(&self, scene: Scene) -> &BTreeMap<Id, Point> {
         match scene {
             Scene::Lab => &self.lab,
+            Scene::Reasoning => &self.reasoning,
             Scene::Mixed => &self.mixed,
             Scene::Compare => &self.compare,
         }
@@ -123,6 +299,7 @@ impl Studio {
     fn board_mut(&mut self, scene: Scene) -> &mut BTreeMap<Id, Point> {
         match scene {
             Scene::Lab => &mut self.lab,
+            Scene::Reasoning => &mut self.reasoning,
             Scene::Mixed => &mut self.mixed,
             Scene::Compare => &mut self.compare,
         }
@@ -162,7 +339,92 @@ impl Studio {
         if parent.is_some_and(|id| !known(id)) {
             return Err("上层卡片已不存在".into());
         }
+        if scene == Scene::Reasoning && parent.is_none() {
+            next.reasoning_initialized = true;
+        }
+        let mut changes = Vec::new();
         let label = match edit {
+            Edit::Synthesize {kind, category, title, children, archive} => {
+                if !matches!(kind, Kind::Hypothesis | Kind::Phenomenon | Kind::Anomaly | Kind::Card)
+                    || title.trim().is_empty() || children.len() < 2 || children.iter().collect::<BTreeSet<_>>().len() != children.len()
+                    || children.iter().any(|k| !known(k) || !map.contains_key(k)) {
+                    return Err("请在当前画布框选至少两张不同的卡片".into());
+                }
+                let id = if kind == Kind::Card {
+                    let id = fresh();
+                    next.names.insert(id.clone(),title.trim().into());
+                    if !category.trim().is_empty() {
+                        next.documents.entry(id.clone()).or_default().properties.push(("卡片类型".into(),category.trim().into()));
+                    }
+                    id
+                } else if kind == Kind::Anomaly {
+                    let id = fresh();
+                    next.names.insert(id.clone(),title.trim().into());
+                    next.kinds.insert(id.clone(),Tool::Issues);
+                    id
+                } else {
+                    let draft = crate::card_library::draft::CardDraft {
+                        title, create: Some(kind), ..Default::default()
+                    };
+                    let (id, cmd) = draft.command(db, graph)?;
+                    changes.extend(cmd.changes);
+                    id
+                };
+                let mut at = map[&children[0]];
+                if category.trim()=="关系" && kind==Kind::Card {
+                    if !library.links.keys().any(|(a,b)|a!=b && children.contains(a) && children.contains(b)){
+                        return Err("所选卡片之间没有连线，可选择普通组合".into());
+                    }
+                    for key in &children {
+                        at.x=at.x.min(map[key].x);
+                        at.y=at.y.min(map[key].y);
+                    }
+                    let layer=next.layers.entry(id.clone()).or_default();
+                    for key in &children {
+                        layer.offsets.insert(key.clone(),Point{x:map[key].x-at.x,y:map[key].y-at.y});
+                    }
+                }
+                for key in &children {
+                    next.detach(scene, parent, key, tree);
+                }
+                if kind == Kind::Anomaly {
+                    next.functions.insert(id.clone(), children);
+                } else {
+                    next.sources.insert(id.clone(), children);
+                }
+                if !archive {
+                    next.place(scene, parent, id, at, tree)?;
+                }
+                match kind { Kind::Hypothesis=>"归纳假设", Kind::Anomaly=>"汇总失败样例", Kind::Card=>"组成卡片", _=>"归纳现象" }
+            }
+            Edit::ImportReasoning(positions) => {
+                if scene != Scene::Reasoning
+                    || parent.is_some()
+                    || self.reasoning_initialized
+                    || !self.reasoning.is_empty()
+                {
+                    return Err("推理画布已有布局".into());
+                }
+                next.reasoning = positions
+                    .into_iter()
+                    .filter(|(k, p)| known(k) && point(*p))
+                    .collect();
+                "沿用推理画布布局"
+            }
+            Edit::Label { src, dst, label } => {
+                if !map.contains_key(&src)
+                    || !map.contains_key(&dst)
+                    || !library.links.contains_key(&(src.clone(), dst.clone()))
+                {
+                    return Err("请在连线所在层修改关系文字".into());
+                }
+                let value = label.trim();
+                if value.chars().count() > 120 || value.chars().any(char::is_control) {
+                    return Err("关系名称限一行，最多 120 个字符".into());
+                }
+                next.set_label(&src, &dst, value);
+                "修改连线文字"
+            }
             Edit::ExampleFlow(id) => {
                 if !id.starts_with("note_") || known(&id) || parent.is_some() {
                     return Err("需要新的计算图卡片".into());
@@ -243,6 +505,7 @@ impl Studio {
                     }
                 };
                 next.names.insert(id.clone(), title.trim().into());
+                next.sources.insert(id.clone(), children.clone());
                 for (i, child) in children.into_iter().enumerate() {
                     if !from_lab {
                         next.detach(scene, parent, &child, tree);
@@ -258,8 +521,8 @@ impl Studio {
             }
             Edit::Spread(id) => {
                 if !map.contains_key(&id)
-                    || !self.names.contains_key(&id)
-                    || self.functions.contains_key(&id)
+                    || (!self.names.contains_key(&id) && !self.sources.contains_key(&id))
+                    || (self.functions.contains_key(&id) && !self.is_sample_set(&id))
                 {
                     return Err("请选择一张组合卡".into());
                 }
@@ -270,9 +533,14 @@ impl Studio {
                 next.detach(scene, parent, &id, tree);
                 let mut occupied = map.clone();
                 occupied.remove(&id);
+                let restore=library.find(&id).is_some_and(|f|f.label=="关系卡");
+                let layout=tree.board(self,scene,Some(&id));
+                let anchor=map[&id];
                 for child in items {
                     if !occupied.contains_key(child) {
-                        let at = layers::next_point(&occupied, self, 0);
+                        let at = layout.get(child).filter(|_|restore)
+                            .map(|p|Point{x:anchor.x+p.x,y:anchor.y+p.y})
+                            .unwrap_or_else(||layers::next_point(&occupied,self,0));
                         next.place(scene, parent, child.clone(), at, tree)?;
                         occupied.insert(child.clone(), at);
                     }
@@ -314,11 +582,16 @@ impl Studio {
                 next.place(scene, parent, id, at, tree)?;
                 "添加卡片"
             }
-            Edit::Pair(inputs) => {
-                if inputs.is_empty()
-                    || inputs
-                        .iter()
-                        .any(|i| !known(i) || self.functions.contains_key(i))
+            Edit::Pair(inputs, versions) => {
+                if versions
+                    .iter()
+                    .any(|(e, v)| !inputs.contains(e) || relations::membership(db, v, e).is_none())
+                {
+                    return Err("版本没有参与指定的实验".into());
+                }
+                if inputs
+                    .iter()
+                    .any(|i| !known(i) || self.functions.contains_key(i))
                     || inputs.iter().collect::<BTreeSet<_>>().len() != inputs.len()
                 {
                     return Err("请先选择内容卡".into());
@@ -333,6 +606,9 @@ impl Studio {
                 }
                 let key = fresh();
                 let at = self.beside(&occupied, &inputs);
+                if !versions.is_empty() {
+                    next.comparison_versions.insert(key.clone(), versions);
+                }
                 next.names.insert(key.clone(), "结果比较".into());
                 next.kinds.insert(key.clone(), Tool::Compare);
                 next.functions.insert(key.clone(), inputs);
@@ -356,6 +632,29 @@ impl Studio {
                 }
                 "移动所选卡片"
             }
+            Edit::PlaceConnected { src, dst, at } => {
+                if !map.contains_key(&src)
+                    || !known(&src)
+                    || !known(&dst)
+                    || src == dst
+                    || self.functions.contains_key(&dst)
+                    || !point(at)
+                {
+                    return Err("请选择另一张内容卡片".into());
+                }
+                if self
+                    .connections
+                    .get(&dst)
+                    .is_some_and(|list| list.contains(&src))
+                {
+                    return Err("已有关联，请直接编辑原连线".into());
+                }
+                if !map.contains_key(&dst) {
+                    next.place(scene, parent, dst.clone(), at, tree)?;
+                }
+                next.connections.entry(src).or_default().insert(dst);
+                "放入并连接卡片"
+            }
             Edit::Place(id, p) => {
                 if !known(&id) || !point(p) {
                     return Err("找不到这张卡片".into());
@@ -363,10 +662,40 @@ impl Studio {
                 next.place(scene, parent, id, p, tree)?;
                 "摆放卡片"
             }
+            Edit::RemoveSet(cards) => {
+                if cards.is_empty() || cards.iter().any(|id| !map.contains_key(id)) {
+                    return Err("请选择当前层的卡片".into());
+                }
+                for id in cards { next.detach(scene, parent, &id, tree); }
+                "从本层移除所选卡片"
+            }
             Edit::Remove(id) => {
                 // Removing an instance never erases the document, citations or comparison recipe.
                 next.detach(scene, parent, &id, tree);
                 "从画布移除"
+            }
+            Edit::Connect { src, dst, add } if !self.functions.contains_key(&dst) => {
+                if src == dst
+                    || !known(&src)
+                    || !known(&dst)
+                    || !map.contains_key(&src)
+                    || !map.contains_key(&dst)
+                {
+                    return Err("请选择同一层的两张不同卡片".into());
+                }
+                if add {
+                    if self.connections.get(&dst).is_some_and(|s| s.contains(&src)) {
+                        return Err("两张卡片已经相连".into());
+                    }
+                    next.connections.entry(src).or_default().insert(dst);
+                } else if let Some(targets) = next.connections.get_mut(&src) {
+                    targets.remove(&dst);
+                    if targets.is_empty() {
+                        next.connections.remove(&src);
+                    }
+                    next.set_label(&src, &dst, "");
+                }
+                "修改卡片连线"
             }
             Edit::Connect { src, dst, add } => {
                 if src == dst
@@ -420,6 +749,13 @@ impl Studio {
                     }
                 } else {
                     list.retain(|i| i != &src);
+                    if let Some(scopes) = next.comparison_versions.get_mut(&dst) {
+                        scopes.remove(&src);
+                        if scopes.is_empty() {
+                            next.comparison_versions.remove(&dst);
+                        }
+                    }
+                    next.set_label(&src, &dst, "");
                 }
                 "修改功能卡输入"
             }
@@ -476,14 +812,8 @@ impl Studio {
                 "保存卡片文章"
             }
         };
-        Ok(Command::new(
-            db,
-            label,
-            vec![Change::Studio {
-                before: self.clone(),
-                after: next,
-            }],
-        ))
+        changes.push(Change::Studio { before: self.clone(), after: next });
+        Ok(Command::new(db, label, changes))
     }
 }
 
@@ -583,6 +913,7 @@ pub fn import_image(root: &Path, bytes: &[u8]) -> Result<String, String> {
 
 // A view model, never a second copy on disk. All semantic edges come from the library.
 // "引用" and "比较输入" are navigation edges, not scientific claims.
+#[derive(Clone)]
 pub struct Face {
     pub id: Id,
     pub label: String,
@@ -593,7 +924,11 @@ pub struct Face {
     pub function: bool,
     pub status: String,
 }
+/// Persistent slots, even when the source does not yet identify a commit.
+/// Annotations are shared across placements. They never rewrite a run fingerprint.
+pub const TRACE_FIELDS: [&str; 6] = ["代码仓库", "Git 提交号", "GitHub 编号", "改动说明", "配置与权重", "溯源依据"];
 pub struct Library {
+    origins: BTreeMap<Id,origins::Origin>,
     positions: BTreeMap<Id, usize>,
     pub tree: Hierarchy,
     pub graph: CardLibrary,
@@ -655,11 +990,31 @@ impl Library {
                 units.entry(id).or_default().insert(&c.unit);
             }
         }
+        let ordinals = db
+            .baselines
+            .keys()
+            .flat_map(|id| crate::version_numbers::numbers(db, id))
+            .collect::<BTreeMap<_, _>>();
         let mut cards = Vec::new();
         for id in graph.ordered() {
             let n = &graph.nodes[id];
             let exp = db.experiments.get(id);
             let mut title = n.title.clone();
+            if let Some(model) = crate::derive::baseline_of_version(db, id) {
+                let body = crate::version_numbers::label_body(&model.name, &n.title);
+                let detail = crate::version_numbers::split_number(body).map_or(body, |(_, s)| s);
+                let number = if crate::version_numbers::is_model_root(db, id) {
+                    "原模型".to_owned()
+                } else {
+                    ordinals
+                        .get(id.as_str())
+                        .map_or("未编号".into(), |n| format!("v{n}"))
+                };
+                title = format!("{} · {}", model.name, number);
+                if !detail.is_empty() && detail != number {
+                    title.push_str(&format!(" · {detail}"));
+                }
+            }
             let mut meta = n.meta.clone();
             let mut status = String::new();
             let mut body = n.body.clone();
@@ -698,6 +1053,10 @@ impl Library {
                 } else {
                     meta = "口径待核对".into();
                 }
+            }
+            if matches!(graph.locations.get(id), Some(crate::card_library::Location::Eval{..})) || db.comparisons.contains_key(id) {
+                status=relations::result_source(db,id);
+                body=format!("{status}\n{body}");
             }
             if let Some(e) = exp {
                 let count = crate::derive::experiment_measurements(db, id)
@@ -770,6 +1129,19 @@ impl Library {
             }
         }
         for (id, inputs) in &st.functions {
+            for eid in st.source_experiments(db, id) {
+                links.entry((eid, id.clone())).or_insert_with(|| "来源实验".into());
+            }
+            if st.is_sample_set(id) {
+                let samples = st.samples(db,id);
+                if let Some(c) = cards.iter_mut().find(|c| c.id==*id) {
+                    c.meta=format!("{} 张来源卡 · {} 条样例", inputs.len(),samples.len());
+                    c.body=crate::issues::summary(&samples);
+                }
+                for a in samples {
+                    links.entry((id.clone(),a.id.clone())).or_insert_with(||"收录样例".into());
+                }
+            }
             for i in inputs {
                 links.insert(
                     (i.clone(), id.clone()),
@@ -777,6 +1149,7 @@ impl Library {
                 );
             }
         }
+        let origins=origins::index(db,st,&mut links);
         for (id, flow) in &st.computations {
             graph.computations.insert(id.clone(), flow.clone());
             for target in &flow.targets {
@@ -786,11 +1159,54 @@ impl Library {
                     .or_insert_with(|| "计算图".into());
             }
         }
+        for (src, targets) in &st.connections {
+            for dst in targets {
+                let caption = st.connection_label(src, dst).unwrap_or("手动连线");
+                links
+                    .entry((src.clone(), dst.clone()))
+                    .and_modify(|s| {
+                        s.push_str(" · ");
+                        s.push_str(caption);
+                    })
+                    .or_insert_with(|| caption.into());
+            }
+        }
+        for ((src, dst), why) in &mut links {
+            if !st.connections.get(src).is_some_and(|v| v.contains(dst)) {
+                if let Some(text) = st.connection_label(src, dst) {
+                    why.push_str(" · 备注：");
+                    why.push_str(text);
+                }
+            }
+        }
+        for (id, sources) in &st.sources {
+            for eid in st.source_experiments(db,id) {
+                links.entry((eid,id.clone())).or_insert_with(||"来源实验".into());
+            }
+            for key in sources {
+                links.insert((key.clone(), id.clone()), "归纳来源".into());
+            }
+        }
+        for claim in db.claims.values() {
+            for verdict in claim.verdict_ids.iter().filter_map(|v|db.verdicts.get(v)) {
+                links.entry((verdict.experiment_id.clone(),claim.id.clone())).or_insert_with(||"判定引用".into());
+            }
+        }
         let tree = Hierarchy::build(db, &graph, st);
         for card in &mut cards {
+            if let Some(sample) = db.anomalies.get(&card.id) {
+                card.label = "失败样例".into();
+                card.title = sample.headline();
+                card.meta = format!("{} · {}",card.label,sample.issue_kind().label());
+                card.status = sample.owners(db).iter().filter_map(|k|db.experiments.get(*k))
+                    .map(|e|e.title.as_str()).collect::<Vec<_>>().join(" / ");
+            }
+            if graph.issue_cards.contains_key(&card.id) {
+                card.label = "失败样例集".into();
+            }
             if st.names.contains_key(&card.id)
                 && !card.function
-                && !tree.children(&card.id).is_empty()
+                && (!tree.children(&card.id).is_empty() || st.sources.contains_key(&card.id))
             {
                 card.label = "组合".into();
                 if card.body.trim().is_empty() {
@@ -816,10 +1232,12 @@ impl Library {
                         .iter()
                         .find(|(k, v)| k == "卡片类型" && !v.trim().is_empty())
                 }) {
-                    card.label = format!(
-                        "自定 · {}",
-                        value.trim().chars().take(10).collect::<String>()
-                    );
+                    if value.trim()=="关系" && st.sources.contains_key(&card.id) {
+                        card.label="关系卡".into();
+                        let children=tree.children(&card.id);
+                        let count=links.keys().filter(|(a,b)|children.contains(a)&&children.contains(b)).count();
+                        card.meta=format!("{} 张子卡 · {count} 条关联",children.len());
+                    } else {card.label=format!("自定 · {}",value.trim());}
                 }
             }
         }
@@ -838,6 +1256,7 @@ impl Library {
             }
         }
         Self {
+            origins,
             positions: cards
                 .iter()
                 .enumerate()
@@ -870,6 +1289,16 @@ pub struct Table {
     pub aligned: usize,
 }
 pub fn comparison(db: &Db, library: &Library, st: &Studio, inputs: &[Id]) -> Table {
+    compare_scoped(db, library, st, inputs, None)
+}
+fn compare_scoped(
+    db: &Db,
+    library: &Library,
+    st: &Studio,
+    inputs: &[Id],
+    scopes: Option<&BTreeMap<Id, Id>>,
+) -> Table {
+    let scope = |id: &Id| scopes.and_then(|m| m.get(id)).map(String::as_str);
     let mut rows: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut names = Vec::new();
     let mut insert = |key: String, i: usize, value: String| {
@@ -883,10 +1312,24 @@ pub fn comparison(db: &Db, library: &Library, st: &Studio, inputs: &[Id]) -> Tab
             names.push("卡片已移除".into());
             continue;
         };
-        names.push(card.title.clone());
+        if let Some(v) = scope(id) {
+            names.push(format!(
+                "{} · {}",
+                card.title,
+                crate::card_library::version_name(db, v)
+            ));
+            insert(
+                "限定版本".into(),
+                i,
+                crate::card_library::version_name(db, v),
+            );
+            continue;
+        }
+        let result=card.status.starts_with("来源实验 · ") || card.status.starts_with("参照实验 · ");
+        names.push(if result {format!("{}\n{}",card.status,card.title)}else{card.title.clone()});
         insert("类型".into(), i, card.label.clone());
         if !card.status.is_empty() {
-            insert("状态".into(), i, card.status.clone());
+            insert(if result {"实验归属"}else{"状态"}.into(), i, card.status.clone());
         }
         if !card.meta.is_empty() {
             insert("属性".into(), i, card.meta.clone());
@@ -928,7 +1371,17 @@ pub fn comparison(db: &Db, library: &Library, st: &Studio, inputs: &[Id]) -> Tab
                 if let Some(c) = db.comparisons.get(id) {
                     vec![c]
                 } else {
-                    relations::metrics(db, id, None)
+                    let v = scope(id);
+                    relations::metrics(db, id, v)
+                        .into_iter()
+                        .filter(|c| {
+                            v.is_none_or(|v| {
+                                c.right
+                                    .iter()
+                                    .all(|eval| relations::owns_eval(db, v, id, eval))
+                            })
+                        })
+                        .collect()
                 }
             })
             .collect::<Vec<_>>();
@@ -937,7 +1390,8 @@ pub fn comparison(db: &Db, library: &Library, st: &Studio, inputs: &[Id]) -> Tab
             let Some((_, ev)) = base.right.first().and_then(|v| db.find_eval(v)) else {
                 continue;
             };
-            let Some(a) = base.analyze(db).right_mean else {
+            let analysis = base.analyze(db);
+            let (Some(a), Some(_)) = (analysis.right_mean, analysis.delta) else {
                 continue;
             };
             if base.unit.is_empty() {
@@ -956,7 +1410,8 @@ pub fn comparison(db: &Db, library: &Library, st: &Studio, inputs: &[Id]) -> Tab
                     if c.unit != base.unit || c.left.iter().collect::<BTreeSet<_>>() != reference {
                         continue;
                     }
-                    if let Some(v) = c.analyze(db).right_mean {
+                    let analysis = c.analyze(db);
+                    if let (Some(v), Some(_)) = (analysis.right_mean, analysis.delta) {
                         candidates.insert(c.right.iter().collect::<BTreeSet<_>>(), (c, v));
                     }
                 }
@@ -1006,7 +1461,109 @@ pub fn comparison(db: &Db, library: &Library, st: &Studio, inputs: &[Id]) -> Tab
             "共同参照 · 括号内为相对第一张卡的差值".into()
         };
     }
-    let aligned = results.len();
+    let mut aligned = results.len();
+    if !inputs.is_empty()
+        && inputs.iter().all(|k| {
+            db.experiments.contains_key(k) || db.runs.contains_key(k) || db.find_eval(k).is_some()
+        })
+    {
+        let mut buckets = BTreeMap::new();
+        for (i, key) in inputs.iter().enumerate() {
+            let values = if let Some((r, ev)) = db.find_eval(key) {
+                vec![(r, ev)]
+            } else {
+                let runs = if let Some(r) = db.runs.get(key) {
+                    vec![r]
+                } else {
+                    relations::comparison_runs(db, key, scope(key))
+                };
+                runs.into_iter()
+                    .flat_map(|r| r.evals.iter().map(move |ev| (r, ev)))
+                    .collect()
+            };
+            for (r, ev) in values {
+                let unit = crate::notebook::raw_unit(db, ev).unwrap_or_default();
+                let key = (
+                    &ev.dataset_id,
+                    &ev.dataset_version,
+                    &ev.slice_id,
+                    ev.slice_version,
+                    &ev.metric,
+                    &ev.protocol,
+                    &ev.eval_script_version,
+                    ev.sample_count,
+                    unit,
+                );
+                let values = buckets
+                    .entry(key)
+                    .or_insert_with(|| vec![vec![]; inputs.len()]);
+                values[i].push((r, ev));
+            }
+        }
+        let mut separate = vec![];
+        for ((dataset, dv, slice, sv, metric, protocol, script, n, unit), sets) in buckets {
+            let slice = db
+                .slices
+                .get(slice)
+                .filter(|s| s.version == sv)
+                .map(|s| s.name.as_str())
+                .unwrap_or("未命名切片");
+            let dataset = db
+                .datasets
+                .get(dataset)
+                .map(|d| d.name.as_str())
+                .unwrap_or("数据集");
+            let caption = format!(
+                "{slice} · {metric}\n{dataset} v{dv} · 切片 v{sv} · {n} 样本\n{protocol} {script}"
+            );
+            let paired = sets.len() > 1
+                && sets.iter().all(|s| s.len() == 1)
+                && !protocol.is_empty()
+                && !script.is_empty()
+                && n > 0
+                && !unit.is_empty()
+                && sets
+                    .iter()
+                    .map(|s| &s[0].1.eval_id)
+                    .collect::<BTreeSet<_>>()
+                    .len()
+                    == sets.len();
+            let row = sets
+                .iter()
+                .map(|set| {
+                    set.iter()
+                        .map(|(run, ev)| {
+                            format!(
+                                "{}\n{}",
+                                display(ev.value, unit),
+                                crate::card_library::version_name(db, &run.version_id)
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .collect();
+            if paired {
+                if series.is_empty() {
+                    series = sets.iter().map(|s| s[0].1.value).collect();
+                }
+                results.push((caption, row));
+                aligned += 1;
+            } else {
+                separate.push((caption, row));
+            }
+        }
+        if aligned == 0 && !separate.is_empty() {
+            note = if inputs.len() < 2 {
+                "拖入另一张卡连接到这里".into()
+            } else {
+                "按评测条件分列，未确认同口径的结果不计算差值".into()
+            };
+        } else if aligned > 0 && !note.starts_with("共同参照") {
+            note = "按数据、切片、指标和评测条件对齐".into();
+        }
+        results.extend(separate);
+    }
     results.extend(rows);
     Table {
         series,

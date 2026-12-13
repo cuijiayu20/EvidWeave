@@ -4,9 +4,10 @@ use super::{
     comparisons::{metric_label, sample_label},
     experiment_scope::{experiment_name, owners, run_label, seed_label},
     metric_chart::{series_colors, Scale},
-    runs_compare::RunsCompareState,
+
     warn_box, JumpTarget,
 };
+#[cfg(test)] use super::runs_compare::RunsCompareState;
 use crate::theme::{self, Palette};
 use egui::{
     vec2, Context, Frame, Rect, ScrollArea, Stroke, Ui, ViewportBuilder, ViewportCommand,
@@ -23,6 +24,7 @@ pub(crate) struct ComparisonWindows {
 
 enum Content {
     Saved { experiment: Option<Id> },
+    #[cfg(test)]
     Experiment(Box<RunsCompareState>),
 }
 
@@ -69,6 +71,7 @@ impl ComparisonWindows {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn open_experiments(&mut self, db: &Db, ids: &[Id]) {
         self.windows.retain(|w| {
             matches!(w.content, Content::Saved { .. })
@@ -88,9 +91,9 @@ impl ComparisonWindows {
     pub(crate) fn show(
         &mut self,
         ctx: &Context,
-        store: &Store,
+        _store: &Store,
         db: &Db,
-        source_root: &Path,
+        _source_root: &Path,
     ) -> Option<(Option<Id>, JumpTarget)> {
         if self.windows.is_empty() {
             return None;
@@ -104,13 +107,17 @@ impl ComparisonWindows {
             }
         });
         let project = db.project.as_ref().map(|p| &p.id);
+        #[cfg(test)]
         let mut jump = None;
+        #[cfg(not(test))]
+        let jump = None;
         self.windows.retain_mut(|window| {
             let slot = window.slot;
             let frame = *window.placement.get_or_insert_with(|| placement(bounds, slot));
             let raise = std::mem::take(&mut window.raise);
             let id = &window.id;
             match &mut window.content {
+                #[cfg(test)]
                 Content::Experiment(state) => {
                     if !db.experiments.contains_key(id) {
                         return false;
@@ -120,7 +127,7 @@ impl ComparisonWindows {
                     let title = format!("{} · 研脉", experiment_name(db, id));
                     show_window(ctx, vid, title, frame, raise, |ui| {
                         let next = ui.push_id(vid, |ui| {
-                            state.show_detached(ui, store, db, source_root)
+                            state.show_detached(ui, _store, db, _source_root)
                         }).inner;
                         if let Some(target) = next {
                             jump = Some((Some(id.clone()), target));

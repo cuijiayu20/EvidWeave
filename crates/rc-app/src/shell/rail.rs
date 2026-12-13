@@ -161,9 +161,9 @@ fn line_icon(ui: &Ui, r: Rect, icon: Icon, color: egui::Color32) {
 pub(super) fn row(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> egui::Response {
     let p = theme::Palette::from_ui(ui);
     let height = if ui.ctx().content_rect().height() < 695. {
-        33.
+        29.
     } else {
-        39.
+        33.
     };
     let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let color = if on { p.flow } else { p.ink };
@@ -209,7 +209,6 @@ pub(super) fn row(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> egui::Respo
 }
 
 const SECTIONS: &[(Option<View>, &str, Icon)] = &[
-    (None, "工作画布", Icon::Book),
     (Some(View::Versions), "版本树", Icon::Branch),
     (Some(View::Questions), "问题树", Icon::Question),
     (Some(View::Experiments), "实验树", Icon::Lab),
@@ -224,38 +223,12 @@ impl App {
 
     pub(super) fn tools(&mut self, ui: &mut Ui) {
         let mut dest = None;
-        let mut methods = false;
         ui.set_min_width(166.);
-        if self.in_notebook() {
-            if ui.button("研究进展").clicked() {
-                self.go_section(None);
-                self.tree.analysis = true;
-                ui.close();
-            }
-            if ui.button("统计分析").clicked() {
-                self.statistics.path = false;
-                self.dispatch(Action::Page(Page::Statistics));
-                ui.close();
-            }
-        }
         ui.separator();
         for (group, items) in [
             (
                 "现状与目标",
                 &[Page::Compare, Page::Domain, Page::Ideal][..],
-            ),
-            (
-                "方法与实现",
-                &[Page::MethodMaps, Page::Baselines, Page::RunsCompare][..],
-            ),
-            (
-                "研究记录",
-                &[
-                    Page::Phenomena,
-                    Page::Research,
-                    Page::Experiments,
-                    Page::Claims,
-                ][..],
             ),
             (
                 "项目资料",
@@ -264,20 +237,12 @@ impl App {
         ] {
             ui.menu_button(group, |ui| {
                 ui.set_min_width(156.);
-                if group == "方法与实现" && ui.button("方法框架").clicked() {
-                    dest = Some(Page::Metro);
-                    methods = true;
-                    ui.close();
-                }
                 for &target in items {
                     if ui
                         .selectable_label(self.page == target, target.name())
                         .on_hover_text(target.help())
                         .clicked()
                     {
-                        if target == Page::Phenomena {
-                            self.research.phen_tab = 0;
-                        }
                         dest = Some(target);
                         ui.close();
                     }
@@ -285,16 +250,6 @@ impl App {
             });
         }
         ui.separator();
-        if ui.button("实验错误").clicked() {
-            self.errors = Some(crate::views::errors::Browser::new(""));
-            ui.close();
-        }
-        if ui.button("错误图像").clicked() {
-            self.research.phen_tab = 3;
-            self.research.selected_phenomenon = None;
-            dest = Some(Page::Phenomena);
-            ui.close();
-        }
         if ui.button("待办事项").clicked() {
             dest = Some(Page::Today);
             ui.close();
@@ -305,11 +260,6 @@ impl App {
         }
         if let Some(page) = dest {
             self.dispatch(Action::Page(page));
-            if methods {
-                if let Some((_, db)) = &self.project {
-                    self.reasoning.methods(db, &self.space_db);
-                }
-            }
         }
     }
 
@@ -328,16 +278,32 @@ impl App {
             }
             return;
         }
-        if row(
-            ui,
-            Icon::Pulse,
-            "项目总览",
-            self.in_studio() && self.desk.mode == studio::Mode::Home,
-        )
-        .clicked()
-        {
-            self.studio_mode(studio::Mode::Home);
+        use studio::Mode;
+        ui.spacing_mut().item_spacing.y = 1.;
+        use super::notebook::Destination as D;
+        let current_view = self.current_destination();
+        for (dest, icon) in [
+            (D::Mode(Mode::Home), Icon::Pulse),
+            (D::Results, Icon::Lab),
+            (D::Mode(Mode::Samples), Icon::Inbox),
+            (D::Mode(Mode::Phenomena), Icon::Pulse),
+            (D::Mode(Mode::Hypotheses), Icon::Question),
+            (D::Mode(Mode::Methods), Icon::Branch),
+            (D::Mode(Mode::Collections), Icon::Folder),
+            (D::Page(Page::Metro), Icon::Branch),
+            (D::Mode(Mode::Mixed), Icon::Grid),
+            (D::Mode(Mode::Reasoning), Icon::Canvas),
+            (D::Mode(Mode::Lab), Icon::Lab),
+        ] {
+            if dest == D::Mode(Mode::Mixed) {
+                ui.separator();
+            }
+            if row(ui, icon, dest.title(), current_view == dest).clicked() {
+                self.show_place(dest);
+                ui.ctx().request_repaint();
+            }
         }
+        ui.separator();
         for &(section, label, icon) in SECTIONS {
             if row(
                 ui,
@@ -347,16 +313,11 @@ impl App {
             )
             .clicked()
             {
-                if section.is_none() {
-                    self.studio_mode(studio::Mode::Mixed);
-                } else {
-                    self.go_section(section);
-                }
+                self.sheet = None;
+                self.go_section(section);
             }
         }
-        if row(ui, Icon::Canvas, "推理画布", self.page == Page::Metro).clicked() {
-            self.dispatch(Action::Page(Page::Metro));
-        }
+        ui.separator();
         if row(
             ui,
             Icon::Pulse,
@@ -412,15 +373,8 @@ impl App {
 
     pub(super) fn nav_path(&mut self, ui: &mut Ui) {
         let p = theme::Palette::from_ui(ui);
-        let origin = self.project.as_ref().map(|(_, db)| {
-            self.book
-                .selected
-                .as_ref()
-                .and_then(|id| db.experiments.get(id))
-                .map(|e| e.title.clone())
-                .unwrap_or_default()
-        });
-        let compact = ui.available_width() < 680.;
+        let mut destination = None;
+        let mut inspect = None;
         ui.horizontal(|ui| {
             ui.set_min_height(30.);
             ui.spacing_mut().item_spacing.x = 7.;
@@ -449,28 +403,88 @@ impl App {
                     self.return_to_previous();
                 }
             }
-            if let Some(name) = origin {
-                let home = if self.desk.mode != super::studio::Mode::Book {
-                    "回到画布".into()
-                } else if compact || name.is_empty() {
-                    "回到笔记".into()
-                } else {
-                    format!("回到笔记  ·  {name}")
-                };
+            if let Some((_, db)) = &self.project {
+                use super::notebook::Destination;
+                use super::studio::Mode;
+                let name = db
+                    .project
+                    .as_ref()
+                    .map_or("项目", |project| project.name.as_str());
                 if ui
                     .add_sized(
-                        vec2((ui.available_width() - 260.).clamp(94., 310.), 28.),
-                        egui::Button::new(theme::text(home, 13.).color(p.flow))
-                            .truncate()
-                            .frame(false),
+                        vec2((ui.available_width() * 0.17).clamp(50., 170.), 26.),
+                        egui::Button::new(theme::text(name, 14.).color(p.muted))
+                            .frame(false)
+                            .truncate(),
                     )
-                    .on_hover_text(format!("直接返回上次的工作区  {name}"))
+                    .on_hover_text(format!("{} · 项目总览", name))
                     .clicked()
                 {
-                    self.go_section(None);
+                    destination = Some(Destination::Mode(Mode::Home));
                 }
-                if let Some(target) = super::notebook::views_menu(ui) {
-                    self.show_place(target);
+                ui.weak("/");
+                if self.in_studio() {
+                    self.desk.navigation(ui, db, &self.space_db);
+                } else {
+                    if let Some(target) =
+                        super::notebook::views_menu(ui, self.current_destination())
+                    {
+                        destination = Some(target);
+                    }
+                    let key = if self.in_notebook() {
+                        self.book.selected.as_deref()
+                    } else if self.page == Page::Metro {
+                        self.reasoning.relation_center()
+                    } else {
+                        self.focus.as_ref().map(Focus::id)
+                    };
+                    let mut crumbs = Vec::new();
+                    if let Some(v) = self
+                        .focus
+                        .as_ref()
+                        .and_then(Focus::version)
+                        .filter(|_| !self.in_notebook())
+                    {
+                        if let Some(model) = rc_core::derive::baseline_of_version(db, v) {
+                            crumbs.push((model.id.clone(), model.name.clone()));
+                        }
+                        crumbs.push((
+                            v.to_owned(),
+                            crate::views::tree_names::version_caption(db, v),
+                        ));
+                    }
+                    if let Some(key) = key.filter(|k| !crumbs.iter().any(|(id, _)| id == *k)) {
+                        let label =
+                            db.experiments
+                                .get(key)
+                                .map(|e| e.title.clone())
+                                .or_else(|| {
+                                    let st = &db.project.as_ref()?.studio;
+                                    let g = rc_core::studio::Library::new(db, &self.space_db, st);
+                                    g.find(key).map(|f| f.title.clone())
+                                });
+                        if let Some(label) = label {
+                            crumbs.push((key.to_owned(), label));
+                        }
+                    }
+                    let max = ((ui.available_width() - 95.) / crumbs.len().max(1) as f32 - 18.)
+                        .clamp(48., 325.);
+                    for (key, label) in crumbs {
+                        ui.weak("/");
+                        let w = (label.chars().count() as f32 * 13. + 12.).min(max);
+                        if ui
+                            .add_sized(
+                                vec2(w, 25.),
+                                egui::Button::new(theme::text(&label, 13.).color(p.ink))
+                                    .truncate()
+                                    .frame(false),
+                            )
+                            .on_hover_text(&label)
+                            .clicked()
+                        {
+                            inspect = Some(key);
+                        }
+                    }
                 }
             } else if let Some(space) = &self.space_db.space {
                 ui.label(theme::text(&space.name, 13.).color(p.muted));
@@ -492,6 +506,25 @@ impl App {
                 }
             });
         });
+        if let Some(dest) = destination {
+            self.show_place(dest);
+        }
+        if let Some(key) = inspect {
+            if self.page == Page::Metro {
+                self.reasoning.focus(&key);
+            } else {
+                crate::views::graph_canvas::request(
+                    ui,
+                    crate::views::graph_canvas::Inspect::Related(
+                        key,
+                        self.focus
+                            .as_ref()
+                            .and_then(Focus::version)
+                            .map(str::to_owned),
+                    ),
+                );
+            }
+        }
         ui.add_space(6.);
         ui.separator();
         ui.add_space(8.);

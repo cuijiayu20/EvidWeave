@@ -865,7 +865,6 @@ impl BaselinesState {
         let is_tool = self.selected_baseline.as_deref()
             .is_some_and(|id| super::evaluation_tools::is_tool_model(db, id));
         if is_tool { self.improving = false; self.show_new_exp = false; }
-        self.camera.update_inspector(ui, &mut self.show_right);
         let narrow = ui.available_width() < 925.0;
         if self.show_right && narrow && !restricted {
             self.show_left = false;
@@ -1364,6 +1363,7 @@ impl BaselinesState {
             let mut moved_lin: Option<(Id, Pos)> = None;
             let mut connect_pair=None;
             let mut remove_link=None;
+            let mut annotation=None;
             let mut create_method_map_for_ver = false;
             let mut add_change_bullet: Option<String> = None;
             let mut create_exp_req: Option<(String, Option<Id>)> = None;
@@ -1858,7 +1858,7 @@ impl BaselinesState {
                                 paint_node_text(&painter,draw_r,self.camera.zoom,&title,hint,palette.ink,color);
                                 let id=rc_core::card_library::operator_card_id(&g.lineage_id,&g.id,&node.id);
                                 let mut menu=0;
-                                hit.context_menu(|ui|{menu=canvas::node_menu(ui,db,space_db,&id);});
+                                hit.context_menu(|ui|{menu=canvas::node_menu(ui,db,space_db,&id,Some(&ver.id));});
                                 if hit.clicked() || menu!=0 {
                                     self.selected_lineage=Some(lineage_id.clone());
                                     self.selected_operator=Some(node.id.clone());
@@ -1949,6 +1949,10 @@ impl BaselinesState {
                             );
                         }
 
+                        let describe=|a:&str,b:&str|{
+                            let label=|id:&str|visible_comps.iter().find(|c|c.lineage_id==id).map_or("未命名组件",|c|c.title.as_str());
+                            format!("{} → {}",label(a),label(b))
+                        };
                         // 绘制同层连线
                         if let Some(s) = &snap {
                             for e in &s.edges {
@@ -1968,21 +1972,11 @@ impl BaselinesState {
                                         ),
                                     ));
                                     painter.circle_filled(p3, 3.8, palette.flow);
-                                    if let Some(lbl) = &e.label {
-                                        let mid = pos2(mx, (p0.y + p3.y) * 0.5);
-                                        let galley = painter.layout_no_wrap(
-                                            lbl.clone(),
-                                            FontId::proportional(
-                                                theme::CAPTION * self.camera.zoom,
-                                            ),
-                                            palette.muted,
-                                        );
-                                        let bg = Rect::from_center_size(
-                                            mid,
-                                            galley.size() + vec2(6.0, 3.0),
-                                        );
-                                        painter.rect_filled(bg, CornerRadius::same(4), palette.panel);
-                                        painter.galley(bg.min + vec2(3.0, 1.5), galley, palette.muted);
+                                    let note=db.project.as_ref().and_then(|p|p.studio.snapshot_notes.get(&ver_id)).and_then(|n|n.get(&e.id)).map(String::as_str).unwrap_or("");
+                                    let caption=[e.label.as_deref().unwrap_or(""),note].into_iter().filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" · ");
+                                    let key=ui.make_persistent_id(("flow-note",&ver_id,&e.id));
+                                    if let Some(super::graph_canvas::WireEdit::Label(next))=super::graph_canvas::edge_text(ui,&painter,key,[p0,pos2(mx,p0.y),pos2(mx,p3.y),p3],&caption,note,palette.flow,true,false,||describe(&e.from_lin,&e.to_lin)){
+                                        annotation=Some((Some(e.id.clone()),e.from_lin.clone(),e.to_lin.clone(),next));
                                     }
                                 }
                             }
@@ -2002,6 +1996,14 @@ impl BaselinesState {
                             if p.distance(q)>0.5{
                                 painter.extend(egui::Shape::dashed_line(&[p,q],dash,7.,4.));
                                 for end in [p,q]{painter.circle_filled(end,3.2,palette.hyp);}
+                                let caption=db.project.as_ref().and_then(|p|p.studio.connection_label(&edge.from,&edge.to)).unwrap_or("");
+                                let key=ui.make_persistent_id(("component-note",&ver_id,&edge.from,&edge.to));
+                                if let Some(change)=canvas::edge_text(ui,&painter,key,[p,p,q,q],caption,caption,palette.hyp,false,true,||describe(&edge.from,&edge.to)){
+                                    match change {
+                                        canvas::WireEdit::Disconnect=>remove_link=Some(edge.clone()),
+                                        canvas::WireEdit::Label(next)=>annotation=Some((None,edge.from.clone(),edge.to.clone(),next)),
+                                    }
+                                }
                             }
                         }
                         if self.connecting {
@@ -2085,7 +2087,7 @@ impl BaselinesState {
                             let title = component_name(&comp.title);
                             let hint=canvas::hint(db,&comp.lineage_id,hint);
                             let mut menu=0;
-                            hit.context_menu(|ui|{menu=canvas::node_menu(ui,db,space_db,&comp.lineage_id);});
+                            hit.context_menu(|ui|{menu=canvas::node_menu(ui,db,space_db,&comp.lineage_id,Some(&ver.id));});
                             if hit.secondary_clicked() || menu==2{
                                 self.selected_lineage=Some(comp.lineage_id.clone());self.edit_note_lin=None;
                             }
@@ -2099,12 +2101,12 @@ impl BaselinesState {
                                     ui.strong(&title);
                                     if let Some(note)=comp.params.get("本版说明").filter(|p|p.status==rc_core::FieldStatus::Confirmed)
                                         .and_then(|p|p.value.as_str()) {ui.label(note);}
-                                    if c_cnt>0{ui.weak("点击名称看详情，点击下方进入子模块");}
+                                    if c_cnt>0{ui.weak("单击写笔记，双击进入子模块");}
                                     else if comp.static_graph_id.is_some(){ui.weak("双击进入计算图");}
                                 });
                             }
 
-                            if hit.double_clicked() || menu==1 || (c_cnt>0 && canvas::footer_clicked(&hit,r)) {
+                            if hit.double_clicked() || menu==1 {
                                 self.edit_note_lin=None;
                                 self.status_hint=None;
                                 self.show_right=false;
@@ -2121,7 +2123,7 @@ impl BaselinesState {
                                 self.edit_note_lin=None;
                                 self.show_right=false;
                                 self.status_hint=None;
-                                canvas::preview(ui,comp.lineage_id.clone());
+                                canvas::preview_in(ui,comp.lineage_id.clone(),Some(ver.id.clone()));
                             }
                             if dragging {
                                 let base_pos = db
@@ -2145,7 +2147,7 @@ impl BaselinesState {
                             }
                         }
 
-                        if let Some(event)=canvas::wire_handles(ui,rect,&rects,&sockets,true){
+                        if let Some(event)=canvas::wire_handles(ui,rect,&rects,&sockets,true,describe){
                             match event {
                                 Wiring::New(a,b)=>connect_pair=Some((a,b)),
                                 Wiring::Remove(id)=>remove_link=id.parse::<usize>().ok().and_then(|i|links.get(i)).cloned(),
@@ -2155,7 +2157,7 @@ impl BaselinesState {
                         bg_resp.context_menu(|ui|{
                             if ui.button("适配画布").clicked(){self.camera.request_fit();ui.close();}
                             if ui.button("查看版本详情").clicked(){canvas::request(ui,Inspect::Read(ver.id.clone()));ui.close();}
-                            canvas::related(ui,db,space_db,rects.keys().cloned().collect());
+                            canvas::related_in(ui,db,space_db,rects.keys().cloned().chain(std::iter::once(ver.id.clone())).collect(),Some(&ver.id));
                         });
                         if let Some(req) = drill_req {
                             self.drill = req;
@@ -2183,6 +2185,10 @@ impl BaselinesState {
                 submit(db, command)?;
                 self.status_hint = Some("名称已更新，历史记录和实验关联保持不变。".into());
                 return Ok(());
+            }
+            if let Some((key,from,to,label))=annotation{
+                let command=rc_core::studio::Studio::annotate_component(db,&ver_id,key.as_deref(),&from,&to,&label)?;
+                submit(db,command)?;
             }
             if let Some(link)=remove_link{component_link(db,submit,link,true)?;}
             if let Some((from,to))=connect_pair {

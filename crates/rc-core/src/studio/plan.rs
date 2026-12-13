@@ -38,6 +38,15 @@ enum Step {
         parent: Option<Id>,
         scene: Option<String>,
     },
+    Synthesize {
+        category: String,
+        title: String,
+        children: Vec<Id>,
+        #[serde(default)]
+        archive: bool,
+        parent: Option<Id>,
+        scene: Option<String>,
+    },
     Group {
         id: Id,
         title: String,
@@ -52,10 +61,22 @@ enum Step {
         original: Document,
         title: Option<String>,
     },
+    Label {
+        src: Id,
+        dst: Id,
+        label: String,
+        parent: Option<Id>,
+        scene: Option<String>,
+    },
     Connect {
         src: Id,
         dst: Id,
         add: bool,
+        parent: Option<Id>,
+        scene: Option<String>,
+    },
+    Spread {
+        id: Id,
         parent: Option<Id>,
         scene: Option<String>,
     },
@@ -87,11 +108,63 @@ pub fn example(db: &Db, st: &Studio) -> Result<Value, String> {
             title: String::new(),
         });
     }
-    Ok(json!({"revision":revision(db,st),"steps":[
-        {"op":"card","id":id,"title":"示例 · 线性层与平方损失"},
-        {"op":"computation","id":id,"graph":graph},
-        {"op":"overview","config":config}
-    ]}))
+    let mut steps = vec![
+        json!({"op":"card","id":id,"title":"示例 · 线性层与平方损失"}),
+        json!({"op":"computation","id":id,"graph":graph}),
+    ];
+    // Only enrich an untouched, generated example. Never infer a researcher's
+    // annotations or move their existing cards from matching titles.
+    if db
+        .project
+        .as_ref()
+        .is_some_and(|p| p.id.starts_with("proj_demo_"))
+        && st == &Studio::default()
+        && ["exp_distinguish", "exp_verify"]
+            .iter()
+            .all(|k| db.experiments.contains_key(*k))
+        && db.observations.contains_key("obs_budget")
+        && db.comparisons.contains_key("cmp_budget")
+        && db.hypotheses.contains_key("h_cause_boundary")
+    {
+        let progress = fresh();
+        let errors = fresh();
+        for key in ["exp_distinguish", "exp_verify"] {
+            steps.push(json!({"op":"place","scene":"lab","id":key}));
+        }
+        for (key, tool, title) in [
+            (&progress, "progress", "两项实验的覆盖情况"),
+            (&errors, "issues", "两项实验中的失败样例"),
+        ] {
+            steps.push(json!({"op":"create","scene":"lab","id":key,"tool":tool,"title":title,"inputs":["exp_distinguish","exp_verify"]}));
+        }
+        for key in ["cmp_budget", "obs_budget"] {
+            steps.push(json!({"op":"place","scene":"mixed","id":key}));
+        }
+        steps.push(
+            json!({"op":"synthesize","scene":"mixed","children":["cmp_budget","obs_budget"],
+            "title":"扩大召回预算能解决跨段缺失吗？","category":"证据复核","archive":true}),
+        );
+        for key in ["h_cause_boundary", "obs_budget", "cmp_budget"] {
+            steps.push(json!({"op":"place","scene":"reasoning","id":key}));
+        }
+        steps.push(json!({"op":"place","scene":"mixed","id":id}));
+        config.panels.insert(
+            0,
+            dashboard::Panel {
+                kind: dashboard::Section::Pinned,
+                title: "从实验报告追到观察和假设".into(),
+                ids: vec![
+                    "exp_distinguish".into(),
+                    "obs_budget".into(),
+                    "h_cause_boundary".into(),
+                    errors,
+                ],
+                limit: None,
+            },
+        );
+    }
+    steps.push(json!({"op":"overview","config":config}));
+    Ok(json!({"revision":revision(db,st),"steps":steps}))
 }
 pub fn dashboard(db: &Db, g: &Library, st: &Studio) -> Value {
     let config = st.dashboard.clone().unwrap_or_default();
@@ -120,13 +193,14 @@ pub fn inspect(db: &Db, space: &Db, st: &Studio, id: Option<&str>) -> Result<Val
         let inputs = st.functions.get(id);
         Ok(
             json!({"revision":rev,"id":id,"title":c.title,"type":c.label,"body":c.body,"meta":c.meta,
+            "report":g.result_article(db,id,None),"traceability":g.code_trace(db,id),"attributes":g.attributes(db,id),"relation_properties":g.relation_properties(db,id,None),"sources":st.sources.get(id).or(inputs),
             "computation":flow_data(&g,id),"doc":st.documents.get(id).cloned().unwrap_or_default(),"parents":g.tree.parents(id),"children":g.tree.children(id),
-            "related":g.linked(db,&[id.to_owned()]),"tool":inputs.map(|_|st.tool(id)),"inputs":inputs,
+            "comparison_versions":st.comparison_versions.get(id),"connections":st.connections.get(id),"connection_labels":st.connection_labels.get(id),"related":g.linked(db,&[id.to_owned()]),"tool":inputs.map(|_|st.tool(id)),"inputs":inputs,
             "result":inputs.map(|_|report(db,&g,st,id)),"layout":g.tree.board(st,Scene::Mixed,Some(id))}),
         )
     } else {
         Ok(
-            json!({"revision":rev,"project":db.project.as_ref().unwrap().name,"tools":Tool::ALL,"lab":st.lab,"mixed":g.tree.board(st,Scene::Mixed,None),"compare":{},
+            json!({"revision":rev,"project":db.project.as_ref().unwrap().name,"categories":g.categories(),"tools":Tool::ALL,"connections":st.connections,"connection_labels":st.connection_labels,"reasoning":st.reasoning,"lab":st.lab,"mixed":g.tree.board(st,Scene::Mixed,None),"compare":{},
             "overview":st.dashboard.clone().unwrap_or_default(),"cards":g.cards.iter().map(|c|json!({"id":c.id,"title":c.title,"type":c.label,"tool":st.functions.get(&c.id).map(|_|st.tool(&c.id))})).collect::<Vec<_>>()}),
         )
     }
@@ -166,14 +240,19 @@ fn run_plan(
                     | Step::Record { .. }
                     | Step::Computation { .. }
                     | Step::Overview { .. }
+                    | Step::Create { .. }
+                    | Step::Place { .. }
+                    | Step::Label { .. }
+                    | Step::Connect { .. }
+                    | Step::Remove { .. }
+                    | Step::Synthesize { .. }
+                    | Step::Group { .. }
+                    | Step::Spread { .. }
                     | Step::ResetOverview
             )
         })
     {
-        return Err(
-            "AI 入口仅允许 card、record、computation、overview、reset_overview；未保存任何操作"
-                .into(),
-        );
+        return Err("AI 入口仅允许卡片、总览、画布编排，未保存任何操作".into());
     }
     let before = db.project.as_ref().ok_or("请选择项目")?.studio.clone();
     if plan.revision != revision(db, &before) {
@@ -184,8 +263,11 @@ fn run_plan(
     }
     let mut st = before.clone();
     let mut changed = Vec::new();
+    let mut staged = db.clone();
+    let mut entities = Vec::new();
     for (index, step) in plan.steps.into_iter().enumerate() {
-        let g = Library::new(db, space, &st);
+        staged.project.as_mut().unwrap().studio = st.clone();
+        let g = Library::new(&staged, space, &st);
         let (scene, parent) = match &step {
             Step::Card { .. }
             | Step::Computation { .. }
@@ -194,15 +276,19 @@ fn run_plan(
             | Step::Record { .. } => (None, None),
             Step::Create { scene, parent, .. }
             | Step::Place { scene, parent, .. }
+            | Step::Synthesize { scene, parent, .. }
             | Step::Group { scene, parent, .. }
+            | Step::Spread { scene, parent, .. }
             | Step::Remove { scene, parent, .. }
+            | Step::Label { scene, parent, .. }
             | Step::Connect { scene, parent, .. } => (scene.clone(), parent.clone()),
         };
         let scene = match scene.as_deref() {
             Some("lab") if parent.is_none() => Scene::Lab,
+            Some("reasoning") if parent.is_none() => Scene::Reasoning,
             Some("compare") if parent.is_none() => Scene::Mixed,
             Some("mixed") | None => Scene::Mixed,
-            _ => return Err("顶层使用 lab 或 mixed，子层只需指定 parent".into()),
+            _ => return Err("顶层使用 lab、reasoning 或 mixed，子层只需指定 parent".into()),
         };
         let map = g.tree.board(&st, scene, parent.as_deref());
         let at = || layers::next_point(map, &st, 0);
@@ -232,6 +318,16 @@ fn run_plan(
                 let point = pos.or_else(|| map.get(&id).copied()).unwrap_or_else(at);
                 (id.clone(), Edit::Place(id, point))
             }
+            Step::Synthesize {
+                category,
+                title,
+                children,
+                archive,
+                ..
+            } => (
+                String::new(),
+                Edit::synthesize(category, title, children, archive),
+            ),
             Step::Group {
                 id,
                 title,
@@ -267,7 +363,16 @@ fn run_plan(
                     },
                 )
             }
+            Step::Label {
+                src, dst, label, ..
+            } => (dst.clone(), Edit::Label { src, dst, label }),
             Step::Connect { src, dst, add, .. } => (dst.clone(), Edit::Connect { src, dst, add }),
+            Step::Spread { id, .. } => {
+                if !map.contains_key(&id) {
+                    return Err("当前层没有这张组合卡".into());
+                }
+                (id.clone(), Edit::Spread(id))
+            }
             Step::Remove { id, .. } => {
                 if !map.contains_key(&id) {
                     return Err("当前画布没有这张卡片".into());
@@ -276,26 +381,57 @@ fn run_plan(
             }
         };
         let cmd = st
-            .apply(db, &g, scene, parent.as_deref(), edit)
+            .apply(&staged, &g, scene, parent.as_deref(), edit)
             .map_err(|e| format!("第 {} 步 {e}", index + 1))?;
-        changed.push(json!({"id":key,"action":cmd.label,"parent":parent}));
-        let Some(Change::Studio { after, .. }) = cmd.changes.into_iter().next() else {
+        let mut changes = cmd.changes;
+        let Some(Change::Studio { after, .. }) = changes.pop() else {
             return Err("计划包含非卡片操作".into());
         };
+        for change in changes {
+            use crate::history::AnyEntity;
+            match &change {
+                Change::Entity {
+                    before: None,
+                    after: Some(AnyEntity::Hypothesis(h)),
+                    ..
+                } => {
+                    staged.put(h.clone());
+                }
+                Change::Entity {
+                    before: None,
+                    after: Some(AnyEntity::Phenomenon(p)),
+                    ..
+                } => {
+                    staged.put(p.clone());
+                }
+                _ => return Err("仅允许新建归纳卡".into()),
+            }
+            entities.push(change);
+        }
+        let key = if key.is_empty() {
+            after
+                .sources
+                .keys()
+                .chain(after.functions.keys())
+                .find(|id| !st.sources.contains_key(*id) && !st.functions.contains_key(*id))
+                .cloned()
+                .ok_or("未找到新归纳卡")?
+        } else {
+            key
+        };
+        changed.push(json!({"id":key,"action":cmd.label,"parent":parent}));
         st = after;
     }
-    let g = Library::new(db, space, &st);
+    staged.project.as_mut().unwrap().studio = st.clone();
+    let g = Library::new(&staged, space, &st);
     let summaries=changed.iter().filter_map(|v|v["id"].as_str()).collect::<BTreeSet<_>>().into_iter().filter_map(|id|{
         let c=g.find(id)?;
-        Some(json!({"id":id,"title":c.title,"type":c.label,"parents":g.tree.parents(id),"children":g.tree.children(id),"doc":st.documents.get(id),"computation":flow_data(&g,id),"inputs":st.functions.get(id),"result":st.functions.get(id).map(|_|report(db,&g,&st,id))}))
+        Some(json!({"id":id,"title":c.title,"type":c.label,"parents":g.tree.parents(id),"children":g.tree.children(id),"doc":st.documents.get(id),"computation":flow_data(&g,id),"inputs":st.functions.get(id),"result":st.functions.get(id).map(|_|report(&staged,&g,&st,id))}))
     }).collect::<Vec<_>>();
-    let out = json!({"saved":commit,"revision":revision(db,&st),"changes":changed,"cards":summaries,"overview":dashboard(db,&g,&st)});
+    let out = json!({"saved":commit,"revision":revision(&staged,&st),"changes":changed,"cards":summaries,"overview":dashboard(&staged,&g,&st),"canvas":{"lab":st.lab,"mixed":g.tree.board(&st,Scene::Mixed,None),"connections":st.connections,"connection_labels":st.connection_labels,"reasoning":st.reasoning,"layers":st.layers}});
     if commit && st != before {
-        let cmd = Command::new(
-            db,
-            "组织画布卡片",
-            vec![Change::Studio { before, after: st }],
-        );
+        entities.push(Change::Studio { before, after: st });
+        let cmd = Command::new(db, "组织画布卡片", entities);
         crate::history::History::default().submit(store, db, cmd)?;
     }
     Ok(out)

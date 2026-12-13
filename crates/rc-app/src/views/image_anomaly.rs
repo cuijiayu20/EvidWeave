@@ -29,7 +29,7 @@ pub(super) struct Draft {
     description: String,
 }
 
-pub(super) struct Preview {
+pub(crate) struct Preview {
     picture: Picture,
     texture: Option<egui::TextureHandle>,
     start: Option<Pos2>,
@@ -58,7 +58,11 @@ impl Preview {
         Self { picture, texture: None, start: None, hide_marks: false }
     }
 
-    pub(super) fn paint(&mut self, ui: &mut Ui, category: Option<&str>, height: f32) {
+    pub(crate) fn from_sample(store: &Store, path: &str) -> Result<Self, String> {
+        reopen_picture(store, path).map(Self::new)
+    }
+
+    pub(crate) fn paint(&mut self, ui: &mut Ui, category: Option<&str>, height: f32) {
         let pic = &mut self.picture;
         let texture = self.texture.get_or_insert_with(|| {
             ui.ctx().load_texture("error_image", pic.pixels.clone(), egui::TextureOptions::LINEAR)

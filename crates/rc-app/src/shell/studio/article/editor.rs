@@ -312,8 +312,9 @@ pub(super) fn contents(
                         .find(to)
                         .map(|c| c.title.as_str())
                         .unwrap_or("找不到引用的卡片");
-                    let r = ui.link(title);
-                    if r.clicked() && g.find(to).is_some() {
+                    let article=g.find(id).is_some_and(|c|c.experiment);
+                    let r = if article {ui.label(title)}else{ui.link(title)};
+                    if !article && r.clicked() && g.find(to).is_some() {
                         *action = Some(Go::Open(to.clone()));
                     }
                     r.context_menu(&mut menu);

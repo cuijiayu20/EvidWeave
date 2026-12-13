@@ -75,7 +75,7 @@ fn columns(w:f32)->[f32;3]{
 pub(super) fn more(ui:&mut Ui,id:&str,jump:&mut Option<Jump>) {
     for (label,target) in [
         ("查看结果",Jump::ExperimentResults(id.into())),
-        ("在工作画布比较",Jump::CompareExperiments(vec![id.into()])),
+        ("在实验画布比较",Jump::CompareExperiments(vec![id.into()])),
         ("实验详情",Jump::Experiment(id.into())),
         ("编辑记录",Jump::EditTree(Edit::Record(id.into()))),
         ("关联版本和运行",Jump::EditExperimentLinks(id.into())),

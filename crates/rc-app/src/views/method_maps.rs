@@ -224,6 +224,8 @@ impl MapDraft {
 }
 
 pub struct MethodMapsState {
+    pub(crate) active_version:Option<Id>,
+    grouping:Option<(Id,Id,Id,String)>,
     pub selected_map: Option<Id>,
     pub selected_node: Option<Id>,
     pub current_parent: Option<Id>,
@@ -267,6 +269,8 @@ pub struct MethodMapsState {
 impl Default for MethodMapsState {
     fn default() -> Self {
         Self {
+            active_version:None,
+            grouping:None,
             selected_map: None,
             selected_node: None,
             current_parent: None,
@@ -513,7 +517,6 @@ impl MethodMapsState {
             self.camera.request_fit();
         }
 
-        self.camera.update_inspector(ui, &mut self.show_right);
         let narrow = ui.available_width() < 925.0;
         if self.show_right && narrow && !restricted {
             self.show_left = false;
@@ -641,6 +644,32 @@ impl MethodMapsState {
                 return Ok(());
             };
             let mut dirty = false;
+            let scoped_version=self.active_version.clone().filter(|v|rc_core::card_library::relations::mapped(db,&mm,v)).or_else(||mm.version_id.clone());
+            if let Some((mid,a,b,title))=&mut self.grouping {
+                if mid==&mm.id{
+                    let mut save=false;
+                    let mut cancel=false;
+                    let response=theme::modal(ui.ctx(),egui::Id::unique("method-group")).show(ui.ctx(),|ui|{
+                        ui.set_width(335.);
+                        ui.heading("组成一张卡片");
+                        let r=ui.add(egui::TextEdit::singleline(title).desired_width(f32::INFINITY).hint_text("组合名称"));
+                        if title.is_empty(){r.request_focus();}
+                        for k in [&*a,&*b]{
+                            if let Some(n)=mm.nodes.iter().find(|n|&n.id==k){ui.weak(&n.title);}
+                        }
+                        ui.horizontal(|ui|{
+                            cancel=ui.button("取消").clicked();
+                            save=!title.trim().is_empty()&&(theme::primary_button(ui,"创建组合卡").clicked()||r.lost_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter)));
+                        });
+                    });
+                    if save{
+                        self.selected_node=Some(mm.group_steps(a,b,title)?);
+                        self.show_right=false;
+                        self.grouping=None;
+                        dirty=true;
+                    }else if cancel||response.should_close(){self.grouping=None;}
+                }else{self.grouping=None;}
+            }
 
             // 若聚焦的节点位于某个子层，自动定位到其父层
             if let Some(sel) = &self.selected_node {
@@ -711,7 +740,14 @@ impl MethodMapsState {
                         }
                     }
                     ui.separator();
-                    ui.weak("拖动端口连线 · 双击进入子画布");
+                    if let Some(version)=scoped_version.as_ref().filter(|k|db.versions.get(*k).is_some_and(|v|v.parent_id.is_some())) {
+                        let changes=rc_core::studio::version_changes(db,version);
+                        let preview=changes.iter().find(|(k,_)|matches!(k.as_str(),"新增"|"移除"|"修改"|"参数"));
+                        let label=preview.map_or("查看本版改动".to_string(),|(k,d)|format!("{k} · {}",d.chars().take(30).collect::<String>()));
+                        if ui.link(label).on_hover_text("查看相对父版本的组件和参数变化").clicked() {
+                            super::graph_canvas::request(ui,super::graph_canvas::Inspect::Read(version.clone()));
+                        }
+                    }else{ui.weak("拖动端口连线 · 双击线写关系 · 双击卡片进入子层");}
                 });
                 if let Some(target_p) = next_parent {
                     super::graph_canvas::request(ui,super::graph_canvas::Inspect::Close);
@@ -823,7 +859,7 @@ impl MethodMapsState {
                     .map(|(i, _)| i)
                     .collect();
 
-                let canvas_h = (ui.available_height() - 48.0).max(150.0);
+                let canvas_h = (ui.available_height() - 4.0).max(150.0);
                 let (rect, bg_resp) = ui.allocate_exact_size(
                     vec2(center_w, canvas_h),
                     Sense::click_and_drag(),
@@ -858,17 +894,22 @@ impl MethodMapsState {
                     painter.text(
                         rect.center(),
                         Align2::CENTER_CENTER,
-                        "当前层级尚无子模块，可在下方「＋ 添加节点」直接构建该模块内部结构",
+                        "右键空白处，添加模块或步骤",
                         FontId::proportional(theme::BODY),
                         palette.muted,
                     );
                 }
 
                 use super::graph_canvas::{self as canvas,Inspect,Wiring};
-                let sockets=mm.edges.iter().filter(|e|node_rects.contains_key(&e.from)&&node_rects.contains_key(&e.to))
+                let describe=|map:&rc_core::MethodMap,a:&str,b:&str|{
+                    let label=|id:&str|map.nodes.iter().find(|n|n.id==id).map_or("未命名节点",|n|n.title.as_str());
+                    format!("{} → {}",label(a),label(b))
+                };
+                let projected=mm.visible_edges(self.current_parent.as_deref());
+                let sockets=projected.iter().filter(|e|node_rects.contains_key(&e.from)&&node_rects.contains_key(&e.to))
                     .map(|e|(e.id.clone(),e.from.clone(),e.to.clone())).collect::<Vec<_>>();
                 // 绘制连线（含条件分支与回路退出标注）
-                for e in &mm.edges {
+                for e in &projected {
                     let (Some(&a), Some(&b)) = (node_rects.get(&e.from), node_rects.get(&e.to))
                     else {
                         continue;
@@ -909,10 +950,6 @@ impl MethodMapsState {
                         ),
                     ));
                     painter.circle_filled(p3, 3.8 * self.camera.zoom.clamp(0.7, 1.4), color);
-                    let mid = pos2(
-                        (p0.x + p1.x + p2.x + p3.x) * 0.25,
-                        (p0.y + p1.y + p2.y + p3.y) * 0.25,
-                    );
                     let mut txt = e.label.clone().unwrap_or_default();
                     if let Some(cond) = &e.condition {
                         if !cond.is_empty() {
@@ -929,15 +966,16 @@ impl MethodMapsState {
                             txt.push_str(&format!(" [退出: {ex}]"));
                         }
                     }
-                    if !txt.is_empty() {
-                        let galley = painter.layout_no_wrap(
-                            txt,
-                            FontId::proportional(theme::META * self.camera.zoom),
-                            color,
-                        );
-                        let bg = Rect::from_center_size(mid, galley.size() + vec2(8.0, 4.0));
-                        painter.rect_filled(bg, CornerRadius::same(4), palette.panel);
-                        painter.galley(bg.min + vec2(4.0, 2.0), galley, color);
+                    let edge_key=ui.make_persistent_id(("flow-edge-text",&mm.id,&e.id));
+                    if let Some(change)=canvas::edge_text(ui,&painter,edge_key,[p0,p1,p2,p3],&txt,e.label.as_deref().unwrap_or(""),color,false,true,||describe(&mm,&e.from,&e.to)){
+                        match change {
+                            canvas::WireEdit::Disconnect=>mm.edges.retain(|edge|edge.id!=e.id),
+                            canvas::WireEdit::Label(next)=>if let Some(original)=mm.edges.iter_mut().find(|edge|edge.id==e.id){
+                                original.label=(!next.is_empty()).then_some(next);
+                            }
+                        }
+                        mm.updated_at=now_ms();
+                        dirty=true;
                     }
                 }
 
@@ -950,6 +988,7 @@ impl MethodMapsState {
                 }
                 // 绘制节点 + 悬停抬起 + 单击选中展开详情 + 双击下钻或清晰说明
                 let mut drill_into: Option<Id> = None;
+                let grouping=self.drag_node.as_ref().and_then(|(source,_)|canvas::overlap(&node_rects,source));
                 for &idx in &visible_indices {
                     let nid = mm.nodes[idx].id.clone();
                     let r = node_rects[&nid];
@@ -1002,7 +1041,7 @@ impl MethodMapsState {
                     }
 
                     let (hint,color)=if c_cnt>0 {
-                        (format!("进入 {c_cnt} 个子模块  ›"),palette.flow)
+                        (format!("{c_cnt} 个子模块 · 双击进入"),palette.flow)
                     } else if mapped_cnt>0 {
                         (format!("{} · {mapped_cnt} 处实现",mm.nodes[idx].kind.label()), palette.ok)
                     } else if has_code {
@@ -1014,7 +1053,7 @@ impl MethodMapsState {
                     let card_id=rc_core::card_library::step_card_id(&mm.id,&nid);
                     let hint=canvas::hint(db,&card_id,hint);
                     let mut menu=0;
-                    hit.context_menu(|ui|{menu=canvas::node_menu(ui,db,space_db,&card_id);});
+                    hit.context_menu(|ui|{menu=canvas::node_menu(ui,db,space_db,&card_id,scoped_version.as_deref());});
                     if hit.secondary_clicked() {self.selected_node=Some(nid.clone());}
                     if menu==2{self.selected_node=Some(nid.clone());self.show_right=true;}
                     paint_node_text(&painter,draw_r,self.camera.zoom,&title,&hint,palette.ink,color);
@@ -1025,18 +1064,18 @@ impl MethodMapsState {
                             ui.set_max_width(340.);
                             ui.strong(&title);
                             if !mm.nodes[idx].summary.trim().is_empty(){ui.label(&mm.nodes[idx].summary);}
-                            if c_cnt>0 { ui.weak("单击查看属性，双击或点下方进入子模块"); }
+                            if c_cnt>0 { ui.weak("单击写笔记，双击进入子模块"); }
                         });
                     }
 
-                    if hit.double_clicked() || menu==1 || (c_cnt>0 && canvas::footer_clicked(&hit,r)) {
+                    if hit.double_clicked() || menu==1 {
                         drill_into=Some(nid.clone());
                         self.status_hint=None;
                         canvas::request(ui,Inspect::Close);
                     }else if hit.clicked(){
                         self.selected_node=Some(nid.clone());
                         self.show_right=false;
-                        canvas::preview(ui,card_id);
+                        canvas::preview_in(ui,card_id,scoped_version.clone());
                     }
                     if dragging {
                         let d = hit.total_drag_delta().unwrap_or_default() / self.camera.zoom.max(0.1);
@@ -1047,15 +1086,21 @@ impl MethodMapsState {
                     if hit.drag_stopped() {
                         if let Some((did, np)) = self.drag_node.take() {
                             if did == nid {
-                                mm.nodes[idx].pos = np;
-                                mm.updated_at = now_ms();
-                                dirty = true;
+                                if let Some(dst)=&grouping{
+                                    self.grouping=Some((mm.id.clone(),nid.clone(),dst.clone(),String::new()));
+                                    canvas::request(ui,Inspect::Close);
+                                }else{
+                                    mm.nodes[idx].pos = np;
+                                    mm.updated_at = now_ms();
+                                    dirty = true;
+                                }
                             }
                         }
                     }
                 }
 
-                if let Some(change)=canvas::wire_handles(ui,rect,&node_rects,&sockets,true){
+                if let Some(dst)=&grouping{canvas::group_hint(&painter,node_rects[dst],palette);}
+                if let Some(change)=canvas::wire_handles(ui,rect,&node_rects,&sockets,true,|a,b|describe(&mm,a,b)){
                     match change {
                         Wiring::New(from,to)=>{
                             let edge=MethodEdge{id:format!("me_{}",now_ms()),from,to,label:None,condition:None,is_loop:false,exit_condition:None,origin:ProvenanceOrigin::Inferred};
@@ -1069,33 +1114,14 @@ impl MethodMapsState {
                     }
                     if dirty{mm.updated_at=now_ms();}
                 }
+                let drop_key=ui.make_persistent_id(("method-add-point",&mm.id,&self.current_parent));
+                if bg_resp.secondary_clicked(){
+                    let at=bg_resp.interact_pointer_pos().unwrap_or(rect.center());
+                    ui.data_mut(|d|d.insert_temp(drop_key,at));
+                }
+                let drop_at=self.camera.screen_to_world(rect,ui.data(|d|d.get_temp::<egui::Pos2>(drop_key)).unwrap_or(rect.center()));
                 bg_resp.context_menu(|ui|{
-                    if ui.button("适配画布").clicked(){self.camera.request_fit();ui.close();}
-                    if let Some(id)=self.current_parent.as_ref(){
-                        if ui.button("上层节点详情").clicked(){canvas::request(ui,Inspect::Read(rc_core::card_library::step_card_id(&mm.id,id)));ui.close();}
-                    }
-                    canvas::related(ui,db,space_db,node_rects.keys().map(|n|rc_core::card_library::step_card_id(&mm.id,n)).collect());
-                });
-                if let Some(target_id) = drill_into {
-                    self.current_parent = Some(target_id);
-                    self.show_right=false;
-                    self.selected_node=None;
-                    self.camera.request_fit();
-                }
-
-                if bg_resp.clicked() {
-                    canvas::request(ui,Inspect::Close);
-                    self.selected_node = None;
-                    self.show_right = false;
-                    self.camera.request_fit();
-                }
-                self.camera.handle_interaction(ui, rect, &bg_resp);
-                self.camera
-                    .show_controls(ui, rect, &layout_nodes, &palette);
-
-                // 底部快捷添加当前层节点
-                ui.add_space(6.0);
-                ui.menu_button("＋ 添加模块或步骤",|ui| {
+                ui.menu_button("添加模块或步骤",|ui| {
                     ui.set_max_width(300.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut self.new_node_title)
@@ -1122,7 +1148,7 @@ impl MethodMapsState {
                     if ui.button("＋ 添加到当前层").clicked()
                         && !self.new_node_title.trim().is_empty()
                     {
-                        let sib = visible_indices.len();
+
                         let n = MethodNode {
                             id: format!("mn_{}", now_ms()),
                             parent_id: self.current_parent.clone(),
@@ -1133,10 +1159,7 @@ impl MethodMapsState {
                             source_ref: None,
                             code_ref: None,
                             exit_condition: None,
-                            pos: Pos::new(
-                                40. + (sib % 4) as f32 * 220.,
-                                60. + (sib / 4) as f32 * 116.,
-                            ),
+                            pos: drop_at,
                         };
                         self.selected_node = Some(n.id.clone());
                         self.show_right = false;
@@ -1148,6 +1171,30 @@ impl MethodMapsState {
                         ui.close();
                     }
                 });
+
+                    if ui.button("适配画布").clicked(){self.camera.request_fit();ui.close();}
+                    if let Some(id)=self.current_parent.as_ref(){
+                        if ui.button("上层节点详情").clicked(){canvas::request(ui,Inspect::Read(rc_core::card_library::step_card_id(&mm.id,id)));ui.close();}
+                    }
+                    canvas::related_in(ui,db,space_db,node_rects.keys().map(|n|rc_core::card_library::step_card_id(&mm.id,n)).chain(std::iter::once(mm.id.clone())).collect(),scoped_version.as_deref());
+                });
+                if let Some(target_id) = drill_into {
+                    self.current_parent = Some(target_id);
+                    self.show_right=false;
+                    self.selected_node=None;
+                    self.camera.request_fit();
+                }
+
+                if bg_resp.clicked() {
+                    canvas::request(ui,Inspect::Close);
+                    self.selected_node = None;
+                    self.show_right = false;
+                    self.camera.request_fit();
+                }
+                self.camera.handle_interaction(ui, rect, &bg_resp);
+                self.camera
+                    .show_controls(ui, rect, &layout_nodes, &palette);
+
             });
 
             // 右栏：节点属性、层级操作、源码预览与基线实现映射（可折叠，独立卡片容器）

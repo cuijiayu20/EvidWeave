@@ -3,6 +3,22 @@ use super::{experiment_scope::experiment_name, project_tree::Edit, tree_names, J
 use egui::Ui;
 use rc_core::{Db, ModelVersion, Role};
 
+pub(crate) fn highlight(ui:&mut Ui,kind:&str,detail:&str) {
+    let p=crate::theme::Palette::from_ui(ui);
+    let (ink,bg)=match kind {
+        "新增"=>(p.ok,p.ok_bg),
+        "移除"=>(p.bad,p.bad_bg),
+        "待核对"|"缺记录"=>(p.warn,p.warn_bg),
+        _=>(p.flow,p.flow_bg),
+    };
+    ui.horizontal_top(|ui|{
+        egui::Frame::NONE.fill(bg).corner_radius(5).inner_margin(4).show(ui,|ui|{
+            ui.label(egui::RichText::new(kind).color(ink).strong());
+        });
+        ui.add(egui::Label::new(detail).wrap());
+    });
+}
+
 pub(crate) fn show(ui: &mut Ui, db: &Db, id: &str) -> Option<Jump> {
     let Some(v) = db.versions.get(id) else {
         ui.weak("这条记录已移除，请从项目树重新选择。");
@@ -148,14 +164,18 @@ fn notes(ui: &mut Ui, db: &Db, v: &ModelVersion, jump: &mut Option<Jump>) {
     for line in v.changes_summary.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
         if technical(line) { details.push(line); } else { ui.label(line); changed = true; }
     }
-    if let Some(p) = v.parent_id.as_ref().and_then(|id| db.versions.get(id)).filter(|_| !model) {
-        let source = if tree_names::is_model_root(db, &p.id) { "模型" } else { "上一版" };
-        if v.snapshot_id.is_some() && v.snapshot_id == p.snapshot_id {
-            ui.weak(format!("沿用了{source}的实现架构。"));
+    if let Some(parent)=v.parent_id.as_ref() {
+        ui.strong(format!("相比父版本 · {}",tree_names::version_caption(db,parent)));
+        let mut extra=Vec::new();
+        for (kind,detail) in rc_core::studio::version_changes(db,&v.id) {
+            if matches!(kind.as_str(),"说明"|"接口"|"缺记录"){extra.push((kind,detail));}
+            else{highlight(ui,&kind,&detail);}
+            changed=true;
         }
-        if v.params != p.params && !v.params.is_null() && !p.params.is_null() {
-            ui.label(format!("记录的参数与{source}不同。"));
-            changed = true;
+        if !extra.is_empty(){
+            ui.collapsing(format!("组件细节与待核对参数 · {}",extra.len()),|ui|{
+                for (k,d) in extra {highlight(ui,&k,&d);}
+            });
         }
     }
     if !changed && !v.changes_summary.is_empty() {

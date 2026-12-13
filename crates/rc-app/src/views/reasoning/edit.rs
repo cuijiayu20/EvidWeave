@@ -144,6 +144,33 @@ fn name(k: Kind) -> &'static str {
 }
 
 impl Canvas {
+    pub(crate) fn has_draft(&self) -> bool {
+        self.draft.is_some()
+    }
+    pub(crate) fn edit_on_board(
+        &mut self,
+        ui: &mut Ui,
+        graph: &Graph,
+        members: BTreeSet<Id>,
+        db: &mut Db,
+        submit: &mut Submit,
+    ) -> Result<Option<Id>, String> {
+        self.show_editor(ui, graph, db, submit, members)?;
+        Ok(self.pending.take())
+    }
+    pub(crate) fn research_menu(&mut self, ui: &mut Ui, graph: &Graph, source: &str) {
+        self.selected = source.to_owned();
+        self.create_menu(ui, graph);
+        if graph.nodes.get(source).is_some_and(|n| can_link(n.kind))
+            && ui
+                .button("登记研究关系…")
+                .on_hover_text("在研究记录中保存假设、实验证据等正式关系")
+                .clicked()
+        {
+            self.draft = Some(Draft::link(source));
+            ui.close();
+        }
+    }
     pub(super) fn create_menu(&mut self, ui: &mut Ui, graph: &Graph) {
         ui.menu_button("＋ 新建卡片 ▾", |ui| {
             let current = graph.nodes.get(&self.selected).map(|n| n.kind);
@@ -176,7 +203,19 @@ impl Canvas {
         if self.draft.is_none() {
             return Ok(());
         }
-        let members = self.members(graph);
+        self.show_editor(ui, graph, db, submit, self.members(graph))
+    }
+    fn show_editor(
+        &mut self,
+        ui: &mut Ui,
+        graph: &Graph,
+        db: &mut Db,
+        submit: &mut Submit,
+        members: BTreeSet<Id>,
+    ) -> Result<(), String> {
+        if self.draft.is_none() {
+            return Ok(());
+        }
         let d = self.draft.as_mut().unwrap();
         let mut save = false;
         let mut cancel = false;

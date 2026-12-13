@@ -11,10 +11,10 @@ fn cable(ui: &egui::Painter, a: egui::Pos2, b: egui::Pos2, color: Color32, weigh
     ));
 }
 fn index(scene: Scene) -> usize {
-    if scene == Scene::Mixed {
-        0
-    } else {
-        1
+    match scene {
+        Scene::Mixed => 0,
+        Scene::Reasoning => 3,
+        _ => 1,
     }
 }
 impl Desk {
@@ -35,18 +35,9 @@ impl Desk {
             .fold(if function { 112. } else { 32. }, f32::max);
         Point { x, y }
     }
-    pub(super) fn catalog(&mut self, ui: &mut Ui, g: &Library, st: &Studio) {
+    pub(super) fn catalog(&mut self, ui: &mut Ui, db: &Db, g: &Library, st: &Studio) {
         let p = Palette::from_ui(ui);
         let scene = self.scene().unwrap();
-        ui.horizontal(|ui| {
-            if link(ui, "项目总览") {
-                self.action = Some(Go::Mode(Mode::Home));
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.menu_button("更多 ▾", |ui| self.switcher(ui));
-            });
-        });
-        ui.add_space(6.);
         if self.focus_search {
             self.functions_open = false;
             self.outline_open = false;
@@ -90,10 +81,17 @@ impl Desk {
             self.focus_search = false;
         }
         let (suggestion, relevant) = g.palette(scene, here.as_deref());
+        let category = |c: &Face| {
+            if db.baselines.contains_key(&c.id) || db.versions.contains_key(&c.id) {
+                Some("模型与版本")
+            } else {
+                None
+            }
+        };
         let cats = g
             .cards
             .iter()
-            .map(|c| c.label.as_str())
+            .map(|c| category(c).unwrap_or(c.label.as_str()))
             .collect::<BTreeSet<_>>();
         let label = match self.category.as_str() {
             "" => format!("本画布 · {suggestion}"),
@@ -122,7 +120,7 @@ impl Desk {
             g.cards
                 .iter()
                 .filter(|c| {
-                    (self.category == "*" || c.label == self.category)
+                    (self.category == "*" || category(c).unwrap_or(&c.label) == self.category)
                         && !here
                             .as_deref()
                             .is_some_and(|id| g.tree.would_cycle(id, &c.id))
@@ -132,10 +130,10 @@ impl Desk {
         let mut items = list
             .into_iter()
             .filter(|c| {
-                q.is_empty()
-                    || format!("{} {} {}", c.title, c.label, c.body)
-                        .to_lowercase()
-                        .contains(&q)
+                q.is_empty() || {
+                    let haystack = format!("{} {} {}", c.title, c.label, c.body).to_lowercase();
+                    q.split_whitespace().all(|word| haystack.contains(word))
+                }
             })
             .peekable();
         if items.peek().is_none() {
@@ -147,15 +145,11 @@ impl Desk {
             return;
         }
         egui::ScrollArea::vertical()
-            .id_salt((
-                "canvas-library",
-                scene == Scene::Lab,
-                &here,
-                &self.category,
-                &q,
-            ))
+            .id_salt(("canvas-library", index(scene), &here, &self.category, &q))
             .show(ui, |ui| {
-                for c in items {
+                let items = items.collect::<Vec<_>>();
+                let mut draw = |ui: &mut Ui, c: &Face| {
+                    let version = db.versions.contains_key(&c.id);
                     let on = board.contains_key(&c.id);
                     let (r, hit) = ui.allocate_exact_size(
                         vec2(ui.available_width(), 64.),
@@ -173,7 +167,9 @@ impl Desk {
                         cell(
                             ui,
                             Rect::from_min_size(inside.min, vec2(inside.width(), 18.)),
-                            &c.label,
+                            &if c.status.starts_with("来源实验") || c.status.starts_with("参照实验") {
+                                format!("{} · {}",c.label,c.status)
+                            } else { c.label.clone() },
                             12.,
                             p.flow,
                         );
@@ -190,34 +186,89 @@ impl Desk {
                                 inside.min + vec2(0., 18.),
                                 inside.max + vec2(0., 2.),
                             ),
-                            &c.title,
+                            &if version {
+                                crate::views::tree_names::version_caption(db, &c.id)
+                            } else {
+                                c.title.clone()
+                            },
                             13.,
                             p.ink,
                             2,
                         );
                     }
                     hit.dnd_set_drag_payload(Drag(c.id.clone()));
-                    if hit.clicked() {
+                    let plus = !on
+                        && hit
+                            .interact_pointer_pos()
+                            .is_some_and(|pt| pt.x > r.right() - 34. && pt.y < r.top() + 30.);
+                    let mut add = hit.clicked() && plus;
+                    if hit.double_clicked() && !plus {
+                        self.action = Some(
+                            g.framework_version(db, &c.id, None)
+                                .and_then(|v| crate::views::project_tree::architecture(db, &v))
+                                .map(Go::Jump)
+                                .unwrap_or_else(|| Go::Dive(c.id.clone())),
+                        );
+                    } else if hit.clicked() && !plus {
                         if on {
                             self.selection = vec![c.id.clone()];
                             self.reveal = Some(c.id.clone());
-                        } else {
-                            self.action = Some(Go::Edit(
-                                scene,
-                                Edit::Place(c.id.clone(), self.free(st, g, scene, c.function)),
-                            ));
                         }
+                        self.defer_title(ui, &c.id);
                     }
-                    hit.context_menu(|ui| card_menu(ui, c, &mut self.action));
+                    hit.context_menu(|ui| {
+                        if !on && ui.button("放到画布").clicked() {
+                            add = true;
+                            ui.close();
+                        }
+                        card_menu(ui, c, &mut self.action);
+                        library::records(
+                            ui,
+                            db,
+                            g,
+                            std::slice::from_ref(&c.id),
+                            false,
+                            &mut self.action,
+                            &mut self.links_filter,
+                        );
+                    });
+                    if add {
+                        self.action = Some(Go::Edit(
+                            scene,
+                            Edit::Place(c.id.clone(), self.free(st, g, scene, c.function)),
+                        ));
+                    }
                     hit.on_hover_cursor(egui::CursorIcon::Grab)
                         .on_hover_text(format!(
-                            "{}\n拖到画布 · 单击添加或定位 · 右键看记录",
-                            c.title
+                            "{}\n单击看报告 · 双击{} · 拖动或点 ＋ 放到画布",
+                            c.title,
+                            if category(c).is_some() {
+                                "查看框架"
+                            } else {
+                                "进入子层"
+                            }
                         ));
+                };
+                let mut folders_shown = false;
+                for c in &items {
+                    if category(c).is_some() {
+                        if !folders_shown {
+                            crate::views::graph_canvas::version_folders(
+                                ui,
+                                db,
+                                &items,
+                                !q.is_empty(),
+                                &mut draw,
+                            );
+                            folders_shown = true;
+                        }
+                    } else {
+                        ui.push_id(&c.id, |ui| draw(ui, c));
+                    }
                 }
             });
     }
-    pub(super) fn canvas_bar(&mut self, ui: &mut Ui, _db: &Db, _g: &Library, st: &Studio) {
+    pub(super) fn canvas_bar(&mut self, ui: &mut Ui, _db: &Db, g: &Library, st: &Studio) {
         let idx = if self.is_inside() {
             2
         } else {
@@ -238,12 +289,24 @@ impl Desk {
                 {
                     self.action = Some(Go::NewFunction(api::Tool::Compare, None));
                 }
-                if ui.available_width() > 205. && button(ui, "组卡") {
+                if ui.available_width() > 205. && button(ui, "归纳 / 组卡") {
                     self.action = Some(Go::Group);
                 }
             }
 
-            if !(self.selection.len() >= 2 && ui.available_width() < 220.)
+            if self.mode == Mode::Lab && self.selection.len() < 2 && button(ui,"记录失败样例") {
+                let key = self.selection.first().filter(|id| _db.experiments.contains_key(*id)).cloned().unwrap_or_default();
+                self.action = Some(Go::Sample(key,None));
+            }
+            if self.mode == Mode::Reasoning && self.selection.len() < 2 {
+                self.research_editor.research_menu(
+                    ui,
+                    &g.graph,
+                    self.selection.first().map(String::as_str).unwrap_or(""),
+                );
+            }
+            if self.mode != Mode::Reasoning
+                && !(self.selection.len() >= 2 && ui.available_width() < 220.)
                 && button(
                     ui,
                     if self.is_inside() {
@@ -256,6 +319,7 @@ impl Desk {
                 self.action = Some(Go::NewNote);
             }
             if !self.is_inside()
+                && self.mode != Mode::Reasoning
                 && self.selection.len() < 2
                 && ui.available_width() > 142.
                 && button(ui, "＋ 实验")
@@ -328,13 +392,17 @@ impl Desk {
             self.focus_set.clear();
         }
         paint.rect_filled(area, 12, p.bg);
-        if bg.drag_started() && ui.input(|i| i.modifiers.shift) {
+        if bg.drag_started() && ui.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift) {
+            self.pending_title = None;
+            self.moving = None;
+            self.wire = None;
             self.marquee = ui.input(|i| i.pointer.press_origin());
         }
         if bg.dragged() && self.marquee.is_none() {
             self.pan[idx] += bg.drag_delta();
         }
         if bg.clicked() {
+            crate::views::graph_canvas::request(ui, crate::views::graph_canvas::Inspect::Close);
             self.selection.clear();
             self.wire = None;
         }
@@ -351,7 +419,10 @@ impl Desk {
             }
         }
         let mouse = ui.input(|i| i.pointer.interact_pos());
-        if self.quick.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        if self.quick.is_none()
+            && ui.memory(|m| m.top_modal_layer().is_none())
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
             self.wire = None;
             self.selection.clear();
         }
@@ -411,7 +482,7 @@ impl Desk {
                 if self.is_inside() {
                     "从左边拖入组件，或双击空白处添加"
                 } else {
-                    "双击空白处添加 · 拖到功能卡上连线"
+                    "拖动圆点连线 · 双击线写关系 · 重叠组卡"
                 },
                 FontId::proportional(14.),
                 p.muted,
@@ -471,12 +542,42 @@ impl Desk {
             })
             .map(|(id, _)| (id, api::report(db, g, st, id)))
             .collect::<BTreeMap<_, _>>();
+        let sockets = rects
+            .keys()
+            .flat_map(|dst| {
+                let manual = st
+                    .connections
+                    .iter()
+                    .filter(move |(_, targets)| targets.contains(dst))
+                    .map(|(src, _)| src);
+                st.functions
+                    .get(dst)
+                    .into_iter()
+                    .flatten()
+                    .chain(manual)
+                    .filter(|src| rects.contains_key(*src))
+                    .map(move |src| (src.clone(), dst.clone()))
+            })
+            .enumerate()
+            .map(|(i, (a, b))| (i.to_string(), a, b))
+            .collect::<Vec<_>>();
+        let describe = |a: &str, b: &str| {
+            format!(
+                "{} → {}",
+                g.find(a).map_or("来源卡片", |c| c.title.as_str()),
+                g.find(b).map_or("目标卡片", |c| c.title.as_str())
+            )
+        };
         for ((a, b), name) in &g.links {
             let (Some(l), Some(r)) = (rects.get(a), rects.get(b)) else {
                 continue;
             };
-            let is_function = st.functions.get(b).is_some_and(|ids| ids.contains(a));
-            if !is_function && a > b && g.links.contains_key(&(b.clone(), a.clone())) {
+            let manual = st.connections.get(a).is_some_and(|ids| ids.contains(b));
+            let is_function = manual || st.functions.get(b).is_some_and(|ids| ids.contains(a));
+            if !is_function
+                && (st.connections.get(b).is_some_and(|s| s.contains(a))
+                    || (a > b && g.links.contains_key(&(b.clone(), a.clone()))))
+            {
                 continue;
             }
             if !is_function && scene == Scene::Compare {
@@ -511,11 +612,11 @@ impl Desk {
                     (r.right_center(), l.left_center())
                 } else {
                     let end = if is_function {
-                        let inputs = &st.functions[b];
+                        let incoming = sockets.iter().filter(|e| &e.2 == b).collect::<Vec<_>>();
                         crate::views::graph_canvas::port_at(
                             *r,
-                            inputs.iter().position(|x| x == a).unwrap_or(0),
-                            inputs.len(),
+                            incoming.iter().position(|e| &e.1 == a).unwrap_or(0),
+                            incoming.len(),
                         )
                     } else {
                         r.left_center()
@@ -525,24 +626,45 @@ impl Desk {
                 cable(&paint, s, e, color, weight);
                 (s, e)
             };
-            if focus && !is_function {
-                let mid = start.lerp(end, 0.5);
-                let label = name.split(" · ").next().unwrap_or(name);
-                paint.rect_filled(
-                    Rect::from_center_size(
-                        mid,
-                        vec2(label.chars().count() as f32 * 13. + 12., 22.),
-                    ),
-                    4,
-                    p.panel,
-                );
-                paint.text(
-                    mid,
-                    Align2::CENTER_CENTER,
-                    label,
-                    FontId::proportional(12.5),
-                    color,
-                );
+            let vertical = !is_function && (l.center().x - r.center().x).abs() < 190. * z;
+            let bend = if vertical {
+                vec2(0., (end.y - start.y) * 0.5)
+            } else {
+                vec2(((start.x - end.x).abs() * 0.5).clamp(38., 190.), 0.)
+            };
+            let value = st.connection_label(a, b).unwrap_or("");
+            let shown = if value.is_empty() && !is_function && focus {
+                name.split(" · ").next().unwrap_or(name)
+            } else {
+                value
+            };
+            let key = ui.make_persistent_id(("wire-text", index(scene), self.parent(), a, b));
+            if let Some(change) = crate::views::graph_canvas::edge_text(
+                ui,
+                &paint,
+                key,
+                [start, start + bend, end - bend, end],
+                shown,
+                value,
+                if is_function { p.flow } else { p.hyp },
+                !manual,
+                is_function,
+                || describe(a, b),
+            ) {
+                use crate::views::graph_canvas::WireEdit;
+                let edit = match change {
+                    WireEdit::Disconnect => Edit::Connect {
+                        src: a.clone(),
+                        dst: b.clone(),
+                        add: false,
+                    },
+                    WireEdit::Label(label) => Edit::Label {
+                        src: a.clone(),
+                        dst: b.clone(),
+                        label,
+                    },
+                };
+                self.action = Some(Go::Edit(scene, edit));
             }
         }
         if let (Some(a), Some(m)) = (self.wire.as_ref().and_then(|id| rects.get(id)), mouse) {
@@ -559,7 +681,7 @@ impl Desk {
                     .map(|p| &p.0)
             })
             .or_else(|| payload.as_ref().map(|d| &d.0))
-            .filter(|id| !st.functions.contains_key(*id))
+            .filter(|id| self.wire.is_some() || !st.functions.contains_key(*id))
             .cloned();
         let target = mouse
             .filter(|m| area.contains(*m) && source.is_some())
@@ -567,9 +689,23 @@ impl Desk {
                 rects
                     .iter()
                     .rev()
-                    .find(|(k, r)| st.functions.contains_key(*k) && r.contains(m))
+                    .find(|(k, r)| {
+                        source.as_ref() != Some(*k)
+                            && (self.wire.is_some() || st.functions.contains_key(*k))
+                            && r.expand(9.).contains(m)
+                    })
                     .map(|(k, _)| k.clone())
             });
+        let grouping = self.moving.as_ref().and_then(|(src, _)| {
+            if self.wire.is_some()
+                || group_delta.is_some()
+                || target.is_some()
+                || st.functions.contains_key(src)
+            {
+                return None;
+            }
+            crate::views::graph_canvas::overlap(&rects, src).map(|dst| (src.clone(), dst))
+        });
         for (id, r) in &rects {
             let Some(c) = g.find(id) else { continue };
             let selected = self.selection.contains(id);
@@ -624,27 +760,11 @@ impl Desk {
             };
             textline(16., 12., 20., &c.label, 12.5, color, 1);
             let count = g.tree.children(id).len();
-            let note_zone =
-                Rect::from_min_size(r.right_top() + vec2(-160., 5.) * z, vec2(54., 28.) * z);
-            let note_hot = mouse.is_some_and(|pt| note_zone.contains(pt));
-            if hover || selected || note_hot {
-                clip.text(
-                    note_zone.center(),
-                    Align2::CENTER_CENTER,
-                    "记录",
-                    FontId::proportional(12.5 * z),
-                    if note_hot { p.flow } else { p.muted },
-                );
-            }
-            if count > 0 || hover || selected {
+            if count > 0 {
                 clip.text(
                     r.right_top() + vec2(-14., 12.) * z,
                     Align2::RIGHT_TOP,
-                    if count == 0 {
-                        "进入子层  →".to_owned()
-                    } else {
-                        format!("{} 张子卡  →", count)
-                    },
+                    format!("{} 张子卡", count),
                     FontId::proportional(12.5 * z),
                     p.muted,
                 );
@@ -664,11 +784,17 @@ impl Desk {
                 let Some(table) = summaries.get(id) else {
                     continue;
                 };
+                let sources=inputs.iter().filter_map(|key|g.find(key)).filter_map(|input|{
+                    if input.experiment {Some(input.title.clone())}
+                    else if input.status.starts_with("来源实验")||input.status.starts_with("参照实验"){Some(input.status.trim_start_matches("来源实验 · ").to_owned())}
+                    else {None}
+                }).collect::<Vec<_>>();
                 textline(
                     16.,
                     68.,
                     22.,
-                    &format!("{} 张输入卡", inputs.len()),
+                    &if sources.is_empty(){format!("{} 张输入卡",inputs.len())}
+                        else {format!("实验 · {}",sources.join(" / "))},
                     13.,
                     p.muted,
                     1,
@@ -749,7 +875,8 @@ impl Desk {
                 };
                 if let Some((_, name, value)) = show {
                     let (value, model) = value.split_once('\n').unwrap_or((value.as_str(), ""));
-                    textline(16., 80., 20., name, 13., p.muted, 1);
+                    let source=c.status.starts_with("来源实验") || c.status.starts_with("参照实验");
+                    textline(16., 80., 20., if source {&c.status} else {name}, 13., p.muted, 1);
                     textline(16., 103., 27., value, 16., p.flow, 1);
                     textline(16., 136., 22., model, 12.5, p.ink, 1);
                 } else {
@@ -789,7 +916,7 @@ impl Desk {
                     self.wire = Some(id.clone());
                 }
                 plug.on_hover_cursor(egui::CursorIcon::Crosshair)
-                    .on_hover_text("拖到功能卡连接，拖到空白处新建功能卡");
+                    .on_hover_text("拖到另一张卡片连线，拖到功能卡作为输入");
             }
             if hit.dragged() {
                 let at = to_point(r.min + hit.drag_delta());
@@ -808,30 +935,22 @@ impl Desk {
                     self.action = Some(Go::Edit(scene, edit));
                 }
             }
-            let count_hit =
-                mouse.is_some_and(|m| m.x >= r.right() - 102. * z && m.y < r.top() + 33. * z);
-            if hit.double_clicked()
-                || hit.clicked()
-                    && count_hit
-                    && !ui.input(|i| i.modifiers.shift || i.modifiers.command)
-            {
-                self.action = Some(Go::Dive(id.clone()));
-            } else if hit.clicked()
-                && note_hot
-                && !ui.input(|i| i.modifiers.command || i.modifiers.shift)
-            {
-                self.action = Some(Go::Open(id.clone()));
-            } else if hit.clicked()
-                && over_title
-                && !ui.input(|i| i.modifiers.command || i.modifiers.shift)
-            {
-                self.defer_title(ui, id);
-            } else if hit.clicked() {
-                toggle(
-                    &mut self.selection,
-                    id,
-                    ui.input(|i| i.modifiers.command || i.modifiers.shift),
+            if hit.double_clicked() {
+                self.pending_title = None;
+                self.action = Some(
+                    g.framework_version(db, id, None)
+                        .and_then(|v| crate::views::project_tree::architecture(db, &v))
+                        .map(Go::Jump)
+                        .unwrap_or_else(|| Go::Dive(id.clone())),
                 );
+            } else if hit.clicked() {
+                if ui.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift) {
+                    self.pending_title = None;
+                    toggle(&mut self.selection, id, true);
+                } else {
+                    self.selection = vec![id.clone()];
+                    self.defer_title(ui, id);
+                }
             }
             hit.context_menu(|ui| {
                 card_menu(ui, c, &mut self.action);
@@ -858,33 +977,75 @@ impl Desk {
                     self.action = Some(Go::NewFunction(api::Tool::Compare, None));
                     ui.close();
                 }
+                if g.links.keys().any(|(a,b)|a!=b && map.contains_key(a) && map.contains_key(b) && (a==id || b==id))
+                    && ui.button(if ids.len()>1 {"将所选存为关系卡"} else {"将整组连线存为关系卡"}).clicked(){
+                    let mut linked=ids.into_iter().collect::<std::collections::BTreeSet<_>>();
+                    if linked.len()==1 {
+                        // One connected component of the current layer only.
+                        let mut stack=vec![id.clone()];
+                        while let Some(key)=stack.pop(){
+                            for (a,b) in g.links.keys() {
+                                let other=if a==&key {b} else if b==&key {a} else {continue};
+                                if map.contains_key(other) && linked.insert(other.clone()){ stack.push(other.clone()); }
+                            }
+                        }
+                    }
+                    self.selection=linked.into_iter().collect();
+                    self.start_group();
+                    if let Some(draft)=self.group.as_mut() {
+                        draft.category="关系".into();
+                        draft.title=format!("{} · 关联",c.title);
+                    }
+                    ui.close();
+                }
+                if self.mode == Mode::Reasoning {
+                    self.research_editor.research_menu(ui, &g.graph, id);
+                }
+                if g.graph.nodes.contains_key(id) && ui.button("以此为中心查看关联").clicked()
+                {
+                    self.action = Some(Go::Explore(id.clone()));
+                    ui.close();
+                }
+                if (db.baselines.contains_key(id) || db.versions.contains_key(id))
+                    && ui.button("查看关联实验").clicked()
+                {
+                    self.action = Some(Go::ViewFor(id.clone()));
+                    ui.close();
+                }
                 if db.versions.contains_key(id) && ui.button("本版实测").clicked() {
                     self.action = Some(Go::Jump(Jump::VersionExperiments(id.clone())));
                     ui.close();
                 }
                 if self.selection.len() >= 2
                     && self.selection.contains(id)
-                    && ui.button("组成卡片").clicked()
+                    && ui.button("归纳 / 组卡").clicked()
                 {
                     self.action = Some(Go::Group);
                     ui.close();
                 }
-                if st.names.contains_key(id)
-                    && !c.function
+                if (st.names.contains_key(id) || st.sources.contains_key(id))
+                    && (!c.function || st.is_sample_set(id))
                     && count > 0
                     && ui
-                        .button("展开到本层")
+                        .button(if c.label=="关系卡" {"还原为子卡片"}else{"展开到本层"})
                         .on_hover_text("子卡回到本层，组合卡及其记录保留在卡片库")
                         .clicked()
                 {
                     self.action = Some(Go::Edit(scene, Edit::Spread(id.clone())));
                     ui.close();
                 }
-                if ui
+                if self.selection.len()>1 && self.selection.contains(id) {
+                    if ui.button(format!("从本层移除所选 {} 张卡片",self.selection.len())).on_hover_text("保留原卡、资料和关联，可撤销").clicked() {
+                        self.action=Some(Go::Edit(scene,Edit::RemoveSet(self.selection.clone())));
+                        ui.close();
+                    }
+                } else if ui
                     .button(if self.is_inside() {
                         "从本层移除"
                     } else {
-                        "从画布移除"
+                        if st.names.contains_key(id) || st.sources.contains_key(id) || db.phenomena.contains_key(id) || db.hypotheses.contains_key(id) || db.anomalies.contains_key(id) {
+                            "归档到视图"
+                        } else {"从画布移除"}
                     })
                     .clicked()
                 {
@@ -892,22 +1053,30 @@ impl Desk {
                     ui.close();
                 }
             });
-            hit.on_hover_cursor(if over_title || count_hit || note_hot {
+            hit.on_hover_cursor(if over_title {
                 egui::CursorIcon::PointingHand
             } else {
                 egui::CursorIcon::Grab
             })
-            .on_hover_text("点标题看记录 · 双击进子卡 · ⌘E 写笔记 · 按住 ⌘ 多选");
+            .on_hover_text(
+                if db.baselines.contains_key(id) || db.versions.contains_key(id) {
+                    "单击看报告 · 双击查看框架 · 右键进入子卡片"
+                } else {
+                    "单击看报告 · 双击进入子层 · 拖动圆点连线 · 卡片重叠组卡"
+                },
+            );
         }
-        let sockets = rects
-            .keys()
-            .filter_map(|dst| st.functions.get(dst).map(|list| (dst, list)))
-            .flat_map(|(dst, list)| list.iter().map(move |src| (src.clone(), dst.clone())))
-            .enumerate()
-            .map(|(i, (a, b))| (i.to_string(), a, b))
-            .collect::<Vec<_>>();
+        if let Some((src, dst)) = grouping {
+            crate::views::graph_canvas::group_hint(&paint, rects[&dst], p);
+            if ui.input(|i| i.pointer.primary_released()) {
+                self.moving = None;
+                self.selection = vec![dst, src];
+                self.action = Some(Go::Group);
+                crate::views::graph_canvas::request(ui, crate::views::graph_canvas::Inspect::Close);
+            }
+        }
         if let Some(crate::views::graph_canvas::Wiring::Remove(slot)) =
-            crate::views::graph_canvas::wire_handles(ui, area, &rects, &sockets, false)
+            crate::views::graph_canvas::wire_handles(ui, area, &rects, &sockets, false, describe)
         {
             if let Some((_, src, dst)) = slot.parse::<usize>().ok().and_then(|k| sockets.get(k)) {
                 self.action = Some(Go::Edit(
@@ -940,10 +1109,22 @@ impl Desk {
         if let (Some(src), Some(dst)) = (source, target) {
             let r = rects[&dst];
             paint.rect_stroke(r, 12, Stroke::new(2.5, p.flow), egui::StrokeKind::Inside);
-            let label = if st.functions[&dst].contains(&src) {
+            let label = if st
+                .functions
+                .get(&dst)
+                .is_some_and(|inputs| inputs.contains(&src))
+                || st
+                    .connections
+                    .get(&src)
+                    .is_some_and(|targets| targets.contains(&dst))
+            {
                 "已连接"
             } else {
-                "松开即可连接"
+                if st.functions.contains_key(&dst) {
+                    "松开作为输入"
+                } else {
+                    "松开连接"
+                }
             };
             let hint = r.center_top() + vec2(0., 19.);
             paint.rect_filled(Rect::from_center_size(hint, vec2(122., 25.)), 8, p.flow_bg);
@@ -1006,6 +1187,9 @@ impl Desk {
             }
         }
         bg.context_menu(|ui| {
+            if self.mode == Mode::Reasoning {
+                self.research_editor.research_menu(ui, &g.graph, "");
+            }
             let ids = map.keys().cloned().collect::<Vec<_>>();
             library::records(
                 ui,
@@ -1028,11 +1212,19 @@ impl Desk {
                 }
                 ui.close();
             }
-            if ui.button("适配全部卡片").clicked() {
+            if self.selection.len()>1 && ui.button("移出所选卡片    Delete").clicked() {
+                self.action=Some(Go::Edit(scene, Edit::RemoveSet(self.selection.clone())));
+                ui.close();
+            }
+            if !self.selection.is_empty() && ui.button("定位所选卡片    Shift+2").clicked() {
+                self.focus_set = self.selection.clone();
+                ui.close();
+            }
+            if ui.button("适配全部卡片    Shift+1").clicked() {
                 self.fit = true;
                 ui.close();
             }
-            if self.selection.len() >= 2 && ui.button("组成卡片   ⌘G").clicked() {
+            if self.selection.len() >= 2 && ui.button("归纳 / 组卡   ⌘G").clicked() {
                 self.action = Some(Go::Group);
                 ui.close();
             }

@@ -254,6 +254,7 @@ impl Canvas {
         }
     }
 
+    #[allow(dead_code)]
     pub fn sidebar(&mut self, ui: &mut Ui, db: &Db, space: &Db) {
         let graph = self.index(ui, db, space);
         self.ensure(&graph);

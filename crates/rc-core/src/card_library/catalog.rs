@@ -398,6 +398,9 @@ impl CardLibrary {
                     "信息流"
                 };
                 self.connect(&node(&e.from), &node(&e.to), label);
+                if let Some(caption)=e.label.as_deref().filter(|s|!s.trim().is_empty()) {
+                    self.connect(&node(&e.from), &node(&e.to), caption);
+                }
             }
             for mapping in &map.mappings {
                 let id = node(&mapping.node_id);
@@ -717,12 +720,16 @@ impl CardLibrary {
         let mut groups: std::collections::BTreeMap<_, Vec<_>> = Default::default();
         for a in db.anomalies.values() {
             for eid in a.owners(db) {
+                self.connect(eid, &a.id, "失败样例");
                 groups.entry(eid).or_default().push(a);
             }
         }
+        let Some(st) = db.project.as_ref().map(|p|&p.studio) else {return};
+        // Resolve previously placed or annotated legacy groups only.
         for (eid, rows) in groups {
             let e = &db.experiments[eid];
             let id = key(&["issues", eid]);
+            if !st.references(&id) {continue;}
             self.nodes.insert(
                 id.clone(),
                 Entry {
@@ -737,7 +744,7 @@ impl CardLibrary {
             self.issue_cards.insert(id.clone(), eid.clone());
             self.connect(eid, &id, "实验错误");
             for a in rows {
-                self.issue_details.insert(a.id.clone());
+
                 self.aliases
                     .entry(id.clone())
                     .or_default()

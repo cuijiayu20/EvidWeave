@@ -51,10 +51,10 @@ fn click_drag_and_double_click_do_not_mutate_project_records() {
         let _ = ctx.run_ui(egui::RawInput {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1260., 760.))),
             time: Some(t), events, ..Default::default()
-        }, |ui| b.grid(ui, &db, false));
+        }, |ui| b.arranged(ui, &db,&db,None));
     };
     let a = pos2(144., 75.);
-    let b = pos2(760., 75.); // Inside the second card with or without the inspector.
+    let b = pos2(932., 75.);
     let hit = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
     render(&mut board, 0., vec![]);
     render(&mut board, 0.5, vec![Event::PointerMoved(b), hit(b, true)]);
@@ -64,13 +64,14 @@ fn click_drag_and_double_click_do_not_mutate_project_records() {
     render(&mut board, 1., vec![Event::PointerMoved(a), hit(a, true)]);
     render(&mut board, 1.1, vec![Event::PointerMoved(b)]);
     render(&mut board, 1.2, vec![hit(b, false)]);
-    assert_eq!(board.cards, [second.clone(),first]);
+    assert_eq!(board.cards, [first.clone(),second]);
     for t in [2., 2.12] {
         render(&mut board, t, vec![Event::PointerMoved(a),hit(a,true)]);
         render(&mut board, t+0.04, vec![hit(a,false)]);
     }
-    assert_eq!(board.stack, [second]);
-    assert!(matches!(board.stack.first(),Some(Card::Metric(id)) if id=="cmp_budget"));
+    assert!(board.stack.is_empty());
+    assert_eq!(board.selected.as_ref(),Some(&first));
+    assert!(matches!(ctx.data(|d|d.get_temp::<crate::views::graph_canvas::Inspect>(egui::Id::unique("graph-article"))),Some(crate::views::graph_canvas::Inspect::Dive(id)) if id==first.id()));
     assert_eq!(db.experiments, before);
 }
 
@@ -81,11 +82,11 @@ fn right_click_result_and_enter_stay_on_one_evaluation() {
     let (_,db)=rc_core::workspace::create_demo(&space).unwrap();
     let ctx=egui::Context::default();
     let exact=Card::Evaluation("run_a0".into(),"eval_a0_v1".into());
-    let mut board=Board{cards:vec![exact.clone(),Card::Evaluation("run_a0".into(),"eval_a0_lat".into())],hide_properties:true,..Default::default()};
+    let mut board=Board{cards:vec![exact.clone(),Card::Evaluation("run_a0".into(),"eval_a0_lat".into())],..Default::default()};
     let frame=|board:&mut Board,events|ctx.run_ui(egui::RawInput{
         screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,vec2(900.,560.))),
         events,..Default::default()
-    },|ui|board.grid(ui,&db,false));
+    },|ui|board.arranged(ui,&db,&db,None));
     frame(&mut board,vec![]);
     let pos=pos2(110.,67.);
     for pressed in [true,false]{
@@ -101,5 +102,5 @@ fn right_click_result_and_enter_stay_on_one_evaluation() {
     frame(&mut board,vec![]);
     assert!(!egui::Popup::is_any_open(&ctx));
     frame(&mut board,vec![key(egui::Key::Enter)]);
-    assert_eq!(board.stack,vec![exact]);
+    assert!(matches!(ctx.data(|d|d.get_temp::<crate::views::graph_canvas::Inspect>(egui::Id::unique("graph-article"))),Some(crate::views::graph_canvas::Inspect::Dive(id)) if id==exact.id()));
 }

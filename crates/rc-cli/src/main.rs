@@ -119,16 +119,17 @@ fn resolved(path: &Path) -> Result<PathBuf, String> {
     Ok(resolved(parent)?.join(path.file_name().ok_or("无效目标路径")?))
 }
 
-const AI_HELP:&str=r#"研脉 · 仅编辑卡片与项目总览
-  rc-cli ai <项目> list [--search 关键词]  查找卡片
-  rc-cli ai <项目> get <ID>                查看正文、关系、计算图和梯度
+const AI_HELP:&str=r#"研脉 · 卡片、画布与项目总览
+  rc-cli ai <项目> list [--search 关键词]  查找卡片与分类
+  rc-cli ai <项目> get <ID>                查看报告、正文、来源、关系、计算图和梯度
   rc-cli ai <项目> overview                获取项目总览及配置
-  rc-cli ai <项目> example --json           输出含计算图和总览的计划，不写入
+  rc-cli ai <项目> example --json           预览示例计划，空白演示项目另含三种画布和分类归档
   rc-cli ai <项目> preview @plan.json      预览，校验后不写入
   rc-cli ai <项目> apply @plan.json        按 revision 原子提交
   rc-cli overview <项目>                   查看总览
 可加 --json 读取完整数据。ai 子命令可加 --space <目录>。
 计划字段为 revision 和 steps。允许 card、record、computation、overview、reset_overview。
+画布支持 create、place、connect、label、group、synthesize、spread、remove。顶层 scene 选 mixed、reasoning 或 lab，子层指定 parent。
 示例见 skills/evidweave-cli/references/plan.md。"#;
 fn show_ai(v:&serde_json::Value,json:bool){
     if json {println!("{}",serde_json::to_string_pretty(v).unwrap());return}

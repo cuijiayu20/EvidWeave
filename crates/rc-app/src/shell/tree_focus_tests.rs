@@ -122,6 +122,8 @@ fn tree_focus_navigation_survives_windows_and_back_but_not_project_changes() {
         "cmp_full".into(),
         "cmp_rerank".into(),
     ])));
+    assert_eq!(app.desk.mode,super::studio::Mode::Lab);
+    app.return_to_previous();
     assert_eq!((app.page, app.focus.clone(), app.trail.len()), before);
 
     // The hypothesis belongs to another experiment and remains visible in research.
@@ -276,7 +278,7 @@ fn project_navigation_opens_the_experiment_desk_and_results() {
     .unwrap();
     assert_eq!(app.page, Page::Overview);
     assert!(app.on_tree_home());
-    app.desk.mode=super::studio::Mode::Book;
+    app.tree.show_experiments();
 
     let frame = |app: &mut App, events| {
         ctx.run_ui(
@@ -307,7 +309,7 @@ fn project_navigation_opens_the_experiment_desk_and_results() {
             rect.is_positive().then(|| (t.galley.text(), rect))
         })
         .collect();
-    for label in ["实验笔记","视图","版本树","推理画布","更多","复制汇报","观察记录"] {
+    for label in ["版本树","推理画布","工作画布","实验画布","实验视图","现象视图","假设视图","错误视图","分类视图","方法与架构"] {
         assert!(
             labels.iter().any(|(text, _)| text.trim().starts_with(label)),
             "首页缺少入口「{label}」"
@@ -333,25 +335,7 @@ fn project_navigation_opens_the_experiment_desk_and_results() {
             pos:experiment_list,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::default()
         }]);
     }
-    assert!(app.in_notebook());
-    assert_eq!(app.book.selected.as_deref(), Some("exp_distinguish"));
-    let desk=frame(&mut app,vec![]);
-    let pos = row_action(&desk,"固定切分");
-    for pressed in [true, false] {
-        frame(
-            &mut app,
-            vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::default(),
-                },
-            ],
-        );
-    }
-    assert_eq!(app.page, Page::RunsCompare);
+    assert_eq!(app.page,Page::RunsCompare);
     assert!(!app.on_tree_home());
     assert_eq!(
         app.focus.as_ref().and_then(Focus::experiment),
@@ -417,7 +401,7 @@ fn version_scope_from_map_to_measured_cards_never_inherits_a_peer() {
     let _=frame(&mut app);
     let shown=frame(&mut app);
     for value in &expected{assert!(shown.contains(value),"missing {value}: {shown:?}");}
-    assert_eq!(shown.iter().filter(|s|s.as_str()=="原始记录 →").count(),expected.len());
+    assert_eq!(shown.iter().filter(|s|expected.contains(s)).count(),expected.len());
     eprintln!("{} => {} · {} evaluations",version,experiment,expected.len());
 }
 
@@ -452,18 +436,27 @@ fn scoped_menu_click_to_cards() {
     };
     frame(&mut app,vec![]);
     let home=labels(frame(&mut app,vec![]));
-    let y=home.iter().find(|(txt,_)|txt.contains(&caption)).unwrap_or_else(||panic!("{caption} not in {home:?}")).1.y;
-    let pos=home.iter().find(|(txt,p)|txt=="···"&&(p.y-y).abs()<6.).expect("版本的更多菜单").1;
-    let menu=click(&mut app,pos);
+    let pos=home.iter().find(|(txt,_)|txt.contains(&caption)).unwrap_or_else(||panic!("{caption} not in {home:?}")).1;
+    for pressed in [true,false] {
+        frame(&mut app,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{
+            pos,button:egui::PointerButton::Secondary,pressed,modifiers:egui::Modifiers::default()
+        }]);
+    }
+    frame(&mut app,vec![]);
+    let menu=labels(frame(&mut app,vec![]));
     let open=menu.iter().find(|(t,_)|t=="查看实验").expect("查看实验").1;
     let result=click(&mut app,open);
-    assert_eq!(app.page,Page::Experiments);
-    assert_eq!(app.focus.as_ref().and_then(Focus::version),Some(version));
+    assert!(app.in_studio());
+    assert_eq!(app.desk.mode,super::studio::Mode::Results);
+    assert_eq!(app.desk.view_version.as_deref(),Some(version));
     let db=&app.project.as_ref().unwrap().1;
-    let exp=app.choices.experiment.as_deref().unwrap();
-    let actual=crate::views::cards::metric_groups(db,exp,Some(version)).values().sum::<usize>();
-    assert!(actual>0);
-    assert_eq!(result.iter().filter(|(t,_)|t=="原始记录 →").count(),actual);
+    let rows=rc_core::studio::experiment_view(db,app.desk.view_model.as_deref(),Some(version),"");
+    assert!(!rows.is_empty());
+    for (id,versions) in rows {
+        assert_eq!(versions,[version]);
+        let title=&db.experiments[&id].title;
+        assert!(result.iter().any(|(t,_)|t.contains(title)), "未显示 {title} · {result:?}");
+    }
 }
 
 #[test]

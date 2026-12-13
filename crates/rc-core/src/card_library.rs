@@ -64,7 +64,7 @@ pub struct Entry {
 pub struct CardLibrary {
     pub computations: BTreeMap<Id, crate::studio::flow::Flow>,
     pub issue_cards: BTreeMap<Id, Id>,
-    issue_details: std::collections::BTreeSet<Id>,
+
     pub frameworks: BTreeMap<Id, Framework>,
     pub locations: BTreeMap<Id, Location>,
     /// Keep the scope of an implementation edge even when its endpoints are reused.
@@ -350,6 +350,13 @@ impl CardLibrary {
         g.shared_papers(db, space);
         g.index_frameworks(db, space);
         g.index_issues(db);
+        if let Some(project) = &db.project {
+            for (target, sources) in &project.studio.sources {
+                for source in sources {
+                    g.connect(source, target, "归纳来源");
+                }
+            }
+        }
         // Arrange the reasoning path left to right. Labels describe the actual saved relation.
         for l in db.links.iter() {
             let (a, b) = (&l.from, &l.to);

@@ -482,14 +482,17 @@ impl App {
                     return Err("请先打开一个项目".into());
                 }
                 if page == Page::Metro && self.page != page {
-                    let origin = self.focus.as_ref().map(Focus::id)
-                        .or(self.tree.context.as_deref().filter(|_| self.page == Page::Overview));
-                    if let Some(id) = origin.filter(|id| self.project.as_ref().is_some_and(|(_,db)|
-                        db.experiments.contains_key(*id) || db.questions.contains_key(*id)
-                        || db.hypotheses.contains_key(*id) || db.claims.contains_key(*id)
-                        || db.observations.contains_key(*id) || db.phenomena.contains_key(*id))) {
-                        self.reasoning.focus(id);
-                    }
+                    let origin = self.sheet.as_ref().map(|(_,id)|id.as_str())
+                        .or_else(|| if self.in_studio() {self.desk.active_card()}
+                            else if self.in_notebook(){self.book.selected.as_deref()}
+                            else {None})
+                        .or_else(||match (&self.page,&self.focus) {
+                            (Page::RunsCompare,Some(Focus::Experiment(e)))=>self.cards.results.selected_id(e),
+                            (Page::Experiments,Some(Focus::Version{..}))=>self.choices.experiment.as_deref().and_then(|e|self.cards.results.selected_id(e)),
+                            _=>None,
+                        }).or_else(||self.focus.as_ref().map(Focus::id));
+                    if let Some(id)=origin.map(str::to_owned) { self.reasoning.focus(&id); }
+                    self.sheet=None;
                     self.remember_location();
                     self.focus = None;
                     self.choices = Choices::default();
@@ -622,7 +625,7 @@ impl App {
                 JumpTarget::LibraryCard(id)|JumpTarget::Question(id)|JumpTarget::Hypothesis(id)
                 |JumpTarget::Phenomenon(id)|JumpTarget::Observation(id)|JumpTarget::Claim(id)
                 |JumpTarget::Solution(id)|JumpTarget::Gap(id)|JumpTarget::ModelTree(id)
-                |JumpTarget::ExperimentResults(id)=>Some(id.clone()),
+                =>Some(id.clone()),
                 _=>None
             };
             if let Some(id)=card.filter(|id|self.project.as_ref().is_some_and(|(_,db)|db.contains(id))){
@@ -728,21 +731,14 @@ impl App {
                 return;
             }
             JumpTarget::CompareExperiments(ids) => {
-                if from_tree && self.page==Page::Overview && !self.in_studio() && self.focus.is_none() {
-                    self.compare_on_board(ids.clone());
-                    return;
-                }
-                if let Some((_, db)) = &self.project {
-                    self.cards.open_experiments(db, ids);
-                    if let (Page::Experiments,Some(Focus::Version{id,..}),Some(eid))=
-                        (self.page,&self.focus,&self.choices.experiment) {
-                        self.cards.scope_comparison(eid,id);
-                    }
-                }
+                let scope=self.focus.as_ref().and_then(Focus::version).zip(self.choices.experiment.as_ref())
+                    .filter(|(_,e)|ids.contains(e)).map(|(v,e)|(e.clone(),v.to_owned()));
+                self.compare_on_board(ids.clone());
+                self.desk.compare_scope=scope;
                 return;
             }
             JumpTarget::CompareWindows(ids) => {
-                self.open_comparisons(ids,from_tree);
+                if ids.len()>1{self.compare_on_board(ids.clone());}else{self.open_comparisons(ids,from_tree);}
                 return;
             }
             JumpTarget::Comparison(id) if from_tree || matches!(self.page, Page::Statistics | Page::RunsCompare)
@@ -837,6 +833,7 @@ impl App {
                 self.page=Page::Research;
             }
             JumpTarget::ExperimentResults(id) => {
+                self.book.select(id.clone());
                 self.focus=Some(Focus::Experiment(id.clone()));
                 self.choices=Choices::default();
                 self.cards.results=Default::default();
@@ -1021,10 +1018,10 @@ impl App {
     }
 
     fn content(&mut self, ui: &mut Ui) {
+        self.nav_path(ui);
         if self.in_studio(){self.studio_page(ui);}else if self.in_notebook() {
             self.book_page(ui);
         } else {
-            self.nav_path(ui);
             self.page_content(ui);
         }
         if self.on_tree_home() && self.book.version.is_some() {
@@ -1094,7 +1091,7 @@ impl App {
                                 || (self.focus.is_some() && tree_focus::local(self.page))
                             {
                                 if !matches!(self.page,Page::Baselines|Page::MethodMaps|Page::Metro) {
-                                ui.menu_button("关联记录 ▾", |ui| {
+                                crate::views::graph_canvas::relations_menu(ui, |ui| {
                                     related_action = self.records_menu(ui, db);
                                     if related_action.is_some() {
                                         ui.close();
@@ -1295,10 +1292,12 @@ impl App {
                             Some(&self.space_db),
                         )
                     }
-                    Page::Metro => self.reasoning.show(
-                        ui, db, &self.space_db, &mut |db, c| self.history.submit(store, db, c)
-                    ).map(|j| jump = j),
+                    Page::Metro => {
+                        jump = self.reasoning.relations_view(ui, db, &self.space_db);
+                        Ok(())
+                    },
                     Page::MethodMaps => {
+                        self.method_maps.active_version=self.focus.as_ref().and_then(Focus::version).map(str::to_owned);
                         self.method_maps.framework_mode=self.choices.framework.is_some() && matches!(self.focus,Some(Focus::Map{..}));
                         self.method_maps.set_project_root(self.prefs.source_root(store.root()).to_path_buf());
                         match self.method_maps.show(
@@ -1368,7 +1367,7 @@ impl App {
                     }
                     Page::Experiments if matches!(self.focus, Some(Focus::Version { lineage: None, .. })) => {
                         if let (Some(vid), Some(eid)) = (self.focus.as_ref().and_then(Focus::version), self.choices.experiment.as_deref()) {
-                            jump = self.cards.results.show(ui, store, db, self.prefs.source_root(store.root()), Some(vid), eid, &mut self.choices.metric, false);
+                            jump = self.cards.results.show(ui, store, db, self.prefs.source_root(store.root()), Some(vid), eid, &mut self.choices.metric, &self.space_db);
                         }
                         Ok(())
                     }
@@ -1403,7 +1402,7 @@ impl App {
                     }
                     Page::RunsCompare if matches!(self.focus,Some(Focus::Experiment(_))) => {
                         let eid=self.focus.as_ref().and_then(Focus::experiment).unwrap();
-                        jump=self.cards.results.show(ui,store,db,self.prefs.source_root(store.root()),None,eid,&mut self.choices.metric,false);
+                        jump=self.cards.results.show(ui,store,db,self.prefs.source_root(store.root()),None,eid,&mut self.choices.metric,&self.space_db);
                         Ok(())
                     }
                     Page::RunsCompare => {
@@ -1684,7 +1683,7 @@ impl eframe::App for App {
             if let Some((origin, target)) = action {
                 // The originating experiment can differ from the current main view.
                 match target {
-                    JumpTarget::CompareWindows(ids) => self.cards.open_metrics(db, origin.as_deref(), &ids),
+                    JumpTarget::CompareWindows(ids) => self.compare_on_board(ids),
                     JumpTarget::Comparison(id) => self.cards.open_metrics(db, origin.as_deref(), &[id]),
                     other => {
                         self.tree.context = origin;
@@ -1698,13 +1697,17 @@ impl eframe::App for App {
             self.tree.show_editor(ui.ctx(), db, store, &mut self.history);
         }
         if let Some((id,deep))=self.reasoning.card_request.take(){
-            self.desk.change(studio::Mode::Home);
-            self.desk.reason_origin=true;
-            self.go_section(None);
-            if deep{self.desk.descend(id);}else{self.desk.reader=Some(id);}
+            if deep {
+                self.desk.change(studio::Mode::Home);
+                self.desk.reason_origin=true;
+                self.go_section(None);
+                self.desk.descend(id);
+            } else {
+                crate::views::graph_canvas::request(ui,crate::views::graph_canvas::Inspect::Read(id));
+            }
         }
         if let Some(eid)=self.tree.created_experiment.take(){
-            if self.in_studio(){self.desk.reader=Some(eid);}else if self.in_notebook() {
+            if self.in_studio(){crate::views::graph_canvas::request(ui,crate::views::graph_canvas::Inspect::Edit(eid));}else if self.in_notebook() {
                 self.book.filter.clear();
                 self.book.select(eid);
             } else if let (Some(v),Some((_,db))) = (self.focus.as_ref().and_then(Focus::version), &self.project) {

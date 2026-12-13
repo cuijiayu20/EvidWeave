@@ -1,5 +1,6 @@
 //! The project library backs both free layouts and focused views of direct relationships.
 mod edit;
+mod explore;
 pub(crate) mod layout;
 mod library;
 pub(crate) mod model;
@@ -37,6 +38,7 @@ pub(crate) struct Canvas {
     center: Id,
     selected: Id,
     picked: bool,
+    relation_filter: String,
     previous: Vec<Visit>,
     query: String,
     filter: library::Filter,
@@ -150,6 +152,7 @@ impl Canvas {
         self.expanded || rc_core::card_library::is_research(graph.nodes[id].kind)
     }
 
+    #[allow(dead_code)] // Compatibility renderer for legacy layouts and migration fixtures.
     pub fn show(
         &mut self,
         ui: &mut Ui,

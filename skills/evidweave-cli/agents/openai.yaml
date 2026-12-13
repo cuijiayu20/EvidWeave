@@ -1,4 +1,4 @@
 interface:
-  display_name: "研脉 · 卡片与总览"
-  short_description: "查询研究证据，按个人习惯编辑卡片、计算图动画和项目总览"
-  default_prompt: "用 $evidweave-cli 查阅现有研究卡片，只通过 ai 入口预览并完成我授权的卡片和总览更新。"
+  display_name: "研脉 · 卡片、画布与总览"
+  short_description: "查询研究证据，按个人习惯编排研究画布和组合卡，编辑计算图与项目总览"
+  default_prompt: "用 $evidweave-cli 查阅现有研究卡片，涉及实验时遵守完整文章模板，列齐来源、模型和实测表，正文不跳转。只通过 ai 入口预览并完成我授权的卡片、画布和总览更新。"

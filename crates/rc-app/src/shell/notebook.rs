@@ -51,7 +51,7 @@ fn actions(ui: &mut Ui, id: &str, jump: &mut Option<Jump>) {
         ("查看全部结果", Jump::ExperimentResults(id.into())),
         ("比较实验…", Jump::CompareExperiments(vec![id.into()])),
         ("记录指标比较", Jump::NewComparison(Some(id.into()))),
-        ("实验错误", Jump::ExperimentErrors(id.into())),
+        ("失败样例", Jump::ExperimentErrors(id.into())),
         ("实验详情", Jump::Experiment(id.into())),
         ("编辑实验", Jump::EditTree(Edit::Record(id.into()))),
         ("关联版本和运行", Jump::EditExperimentLinks(id.into())),
@@ -290,7 +290,6 @@ impl App {
         }
     }
     pub(super) fn book_side(&mut self, ui: &mut Ui) {
-        use super::rail::{row, Icon};
         let Some((_, db)) = &self.project else { return };
         if let Some(mode) = self.desk.return_to {
             let label = if self.desk.reader.is_some() { "←  返回卡片" } else { "←  返回画布" };
@@ -308,21 +307,6 @@ impl App {
         if let Some(jump) = action {
             self.jump_from_tree(jump);
         }
-        ui.add_space(7.);
-        ui.separator();
-        ui.spacing_mut().item_spacing.y = 1.;
-        if row(ui, Icon::Canvas, "推理画布", false).clicked() {
-            self.dispatch(Action::Page(Page::Metro));
-        }
-        let menu = row(ui, Icon::More, "更多", false);
-        egui::Popup::menu(&menu).show(|ui| {
-            self.tools(ui);
-            ui.separator();
-            if ui.button("设置").clicked() {
-                self.dispatch(Action::Page(Page::Settings));
-                ui.close();
-            }
-        });
     }
 
     pub(super) fn book_page(&mut self, ui: &mut Ui) {
@@ -380,7 +364,6 @@ impl App {
         let rows = present(&page, &labels);
         let width = (ui.available_width() - 38.).clamp(210., 940.);
         let inset = ((ui.available_width() - width) / 2.).max(0.);
-        let mut place = None;
         let mut report = false;
         let now = ui.input(|i| i.time);
         let was_copied = self
@@ -390,22 +373,8 @@ impl App {
             .is_some_and(|(id, until)| *id == page.id && now < *until);
         ui.horizontal(|ui| {
             ui.add_space(inset.min(22.));
-            let (r, hit) = ui.allocate_exact_size(vec2(22., 26.), Sense::click());
-            let rect = Rect::from_center_size(r.center(), vec2(18., 14.));
-            let stroke = Stroke::new(1.4, if hit.hovered() { p.flow } else { p.muted });
-            ui.painter()
-                .rect_stroke(rect, 3, stroke, egui::StrokeKind::Inside);
-            ui.painter().vline(rect.left() + 6., rect.y_range(), stroke);
-            if hit
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("收起或展开侧栏   ⌘B")
-                .clicked()
-            {
-                self.rail_hidden = !self.rail_hidden;
-            }
-            let menu = ui.add(Button::new(text("实验笔记  ▾", 14.)).frame(false));
+            let menu = ui.add(Button::new(text("操作  ▾", 14.)).frame(false));
             egui::Popup::menu(&menu).show(|ui| actions(ui, &page.id, &mut jump));
-            place = views_menu(ui);
             if ui.available_width() > 300.
                 && ui
                     .add(Button::new(text("比较…", 14.)).frame(false))
@@ -532,9 +501,6 @@ impl App {
                 }
                 Err(msg) => draft.error = Some(msg),
             }
-        }
-        if let Some(target) = place {
-            self.show_place(target);
         }
         if let Some(target) = jump {
             self.jump_from_tree(target);
@@ -1119,46 +1085,100 @@ fn markdown(page: &Sheet, rows: &[Row]) -> String {
     out
 }
 
-// Flat destinations. Home always restores the last experiment, even from a
-// specialist tool opened several steps away.
+// Keep the project menu in one place, irrespective of the current workspace.
+#[derive(Clone,Copy,PartialEq,Eq)]
 pub(super) enum Destination {
+    Mode(super::studio::Mode),
+    Results,
     Section(Option<View>),
     Page(Page),
     Progress,
     Search,
 }
-pub(super) fn views_menu(ui: &mut Ui) -> Option<Destination> {
-    let mut target = None;
-    let hit = ui.add(Button::new(text("视图  ▾", 14.)).frame(false));
-    egui::Popup::menu(&hit).show(|ui| {
-        ui.set_min_width(166.);
-        for (label, place) in [
-            ("实验笔记", Destination::Section(None)),
-            ("项目实验", Destination::Section(Some(View::Experiments))),
-            ("版本树", Destination::Section(Some(View::Versions))),
-            ("研究问题", Destination::Section(Some(View::Questions))),
-            ("组件目录", Destination::Section(Some(View::Components))),
-            ("研究进展", Destination::Progress),
-            ("推理画布", Destination::Page(Page::Metro)),
-            ("统计分析", Destination::Page(Page::Statistics)),
-            ("导入材料", Destination::Page(Page::Submissions)),
-            ("导出成果", Destination::Page(Page::Outputs)),
-            ("搜索卡片    ⌘K", Destination::Search),
-        ] {
-            if matches!(label, "研究进展" | "导入材料" | "搜索卡片    ⌘K") {
-                ui.separator();
+impl Destination {
+    pub(super) fn title(self)->&'static str {
+        match self {
+            Self::Mode(m)=>m.name(),
+            Self::Results=>"实验视图",
+            Self::Section(None)=>"指标明细",
+            Self::Section(Some(View::Versions))=>"版本树",
+            Self::Section(Some(View::Questions))=>"问题树",
+            Self::Section(Some(View::Experiments))=>"实验树",
+            Self::Section(Some(View::Components))=>"组件目录",
+            Self::Page(Page::Submissions)=>"导入材料",
+            Self::Page(Page::Outputs)=>"导出成果",
+            Self::Page(Page::Statistics)=>"统计分析",
+            Self::Page(p)=>p.name(),
+            Self::Progress=>"研究进展",
+            Self::Search=>"搜索卡片    ⌘K",
+        }
+    }
+}
+pub(super) fn destinations(ui:&mut Ui,current:Destination)->Option<Destination>{
+    use super::studio::Mode;
+    use Destination as D;
+    ui.set_min_width(176.);
+    let mut target=None;
+    let groups=[
+        ("视图",&[D::Mode(Mode::Home),D::Results,D::Mode(Mode::Samples),D::Mode(Mode::Phenomena),D::Mode(Mode::Hypotheses),D::Mode(Mode::Methods),D::Mode(Mode::Collections),D::Progress,D::Page(Page::Statistics),D::Page(Page::Metro)][..]),
+        ("画布",&[D::Mode(Mode::Mixed),D::Mode(Mode::Reasoning),D::Mode(Mode::Lab)][..]),
+        ("追踪",&[D::Section(Some(View::Versions)),D::Section(Some(View::Questions)),D::Section(Some(View::Experiments)),D::Section(Some(View::Components))][..]),
+        ("工具",&[D::Page(Page::Submissions),D::Page(Page::Outputs),D::Search][..]),
+    ];
+    egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height()-125.).clamp(220.,690.)).show(ui,|ui|{
+        for (group,items) in groups {
+            ui.weak(group);
+            for &item in items {
+                if ui.selectable_label(current==item,item.title()).clicked(){target=Some(item);ui.close();}
             }
-            if ui.button(label).clicked() {
-                target = Some(place);
-                ui.close();
-            }
+            ui.separator();
+        }
+        if ui.button("刷新卡片与总览").clicked(){
+            ui.ctx().data_mut(|d|d.insert_temp(egui::Id::unique("refresh-cards"),true));
+            ui.ctx().request_repaint();ui.close();
         }
     });
     target
 }
+pub(super) fn views_menu(ui:&mut Ui,current:Destination)->Option<Destination>{
+    let mut target=None;
+    let hit=ui.add(Button::new(text(format!("{}  ▾",current.title()),14.)).frame(false));
+    egui::Popup::menu(&hit).show(|ui|target=destinations(ui,current));
+    target
+}
 impl App {
+    pub(super) fn current_destination(&self)->Destination{
+        if self.in_studio(){return if self.desk.mode==super::studio::Mode::Results{Destination::Results}else{Destination::Mode(self.desk.mode)};}
+        if self.in_notebook(){return Destination::Section(None);}
+        if self.page==Page::Overview {
+            if self.tree.analysis{return Destination::Progress;}
+            if let Some((_,db))=&self.project{return Destination::Section(self.tree.section(db));}
+        }
+        if matches!((&self.page,&self.focus),(Page::RunsCompare,Some(Focus::Experiment(_)))|(Page::Experiments,Some(Focus::Version{lineage:None,..}))) {return Destination::Results;}
+        Destination::Page(self.page)
+    }
     pub(super) fn show_place(&mut self, place: Destination) {
+        if place==Destination::Page(Page::Metro) {
+            self.dispatch(Action::Page(Page::Metro));
+            return;
+        }
+        self.sheet=None;
+        let experiment=self.focus.as_ref().and_then(Focus::experiment).map(str::to_owned)
+            .or_else(||self.choices.experiment.clone())
+            .or_else(||self.book.selected.clone());
         match place {
+            Destination::Mode(m)=>self.studio_mode(m),
+            Destination::Section(None)=>{
+                if let Some(id)=experiment {self.book.select(id);}
+                self.studio_mode(super::studio::Mode::Book);
+            }
+            Destination::Results=>{
+                if let Some(v)=self.focus.as_ref().and_then(Focus::version).map(str::to_owned){
+                    self.desk.view_model=self.project.as_ref().and_then(|(_,db)|db.versions.get(&v)).and_then(|v|v.baseline_id.clone());
+                    self.desk.view_version=Some(v);
+                }
+                self.studio_mode(super::studio::Mode::Results);
+            }
             Destination::Page(p) => {
                 if p == Page::Statistics {
                     self.statistics.path = false;
@@ -1220,7 +1240,7 @@ impl App {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(text(&group.title, 16.).strong());
                                 ui.label(text(&group.role, 13.).color(p.muted));
-                                if ui.link("实验笔记").clicked() {
+                                if ui.link("实验报告").clicked() {
                                     open = Some(group.id.clone());
                                 }
                             });
@@ -1302,13 +1322,10 @@ impl App {
             },
         );
         if close || modal.should_close() || open.is_some() || advanced.is_some() {
+            if let Some(e) = open {
+                crate::views::graph_canvas::request(ui,crate::views::graph_canvas::Inspect::Related(e,Some(version.clone())));
+            }
             self.book.version = None;
-        }
-        if let Some(e) = open {
-            self.desk.mode=super::studio::Mode::Book;
-            self.book.select(e);
-            self.book.filter.clear();
-            self.go_section(None);
         }
         if let Some(action) = advanced {
             self.jump_from_tree(action);

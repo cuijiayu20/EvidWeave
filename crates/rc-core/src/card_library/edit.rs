@@ -207,7 +207,7 @@ pub fn link_command(db: &Db, link: Link, adding: bool) -> Result<Option<Command>
     if adding {
         validate_new(db, &link)?;
         if !after
-            .insert_checked(link, db.layer())
+            .insert_checked(link.clone(), db.layer())
             .map_err(|e| e.to_string())?
         {
             return Ok(None);
@@ -225,14 +225,27 @@ pub fn link_command(db: &Db, link: Link, adding: bool) -> Result<Option<Command>
     } else {
         "解除卡片关联"
     };
-    Ok(Some(Command::new(
-        db,
-        label,
-        vec![Change::Links {
-            before: db.links.clone(),
-            after,
-        }],
-    )))
+    let mut changes = vec![Change::Links {
+        before: db.links.clone(),
+        after,
+    }];
+    if !adding && link.role == crate::Role::RelatedComponent {
+        if let Some(before) = db.project.as_ref().map(|p| &p.studio).filter(|s| {
+            s.connection_label(&link.from, &link.to).is_some()
+                && !s
+                    .connections
+                    .get(&link.from)
+                    .is_some_and(|v| v.contains(&link.to))
+        }) {
+            let mut after = before.clone();
+            after.set_label(&link.from, &link.to, "");
+            changes.push(Change::Studio {
+                before: before.clone(),
+                after,
+            });
+        }
+    }
+    Ok(Some(Command::new(db, label, changes)))
 }
 
 /// Keep the card and all its initial relations in one undoable command.

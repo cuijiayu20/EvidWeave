@@ -35,6 +35,21 @@ pub(super) fn samples(n: u32) -> String {
     }
 }
 
+pub(super) fn measurement_label<'a>(db: &Db, r: &'a Run) -> Option<&'a str> {
+    let title = record_title(r)?;
+    let caption = super::super::tree_names::version_caption(db, &r.version_id);
+    let detail = caption
+        .split_once(" · ")
+        .map_or(caption.as_str(), |(_, d)| d);
+    Some(
+        title
+            .strip_prefix(&caption)
+            .or_else(|| title.strip_prefix(detail))
+            .and_then(|rest| rest.strip_prefix(" · "))
+            .unwrap_or(title),
+    )
+}
+
 pub(super) fn short_run(db: &Db, r: &Run) -> String {
     let caption = super::super::tree_names::version_caption(db, &r.version_id);
     let name = if caption == "原模型" {
@@ -44,7 +59,8 @@ pub(super) fn short_run(db: &Db, r: &Run) -> String {
     };
     match record_title(r) {
         Some(title) if !name.contains(title) && !title.contains(&name) => {
-            format!("{name} · {title}")
+            let suffix = measurement_label(db, r).unwrap_or(title);
+            format!("{name} · {suffix}")
         }
         _ => name,
     }
@@ -97,54 +113,27 @@ pub(crate) struct Results {
     key: Option<(Id, Option<Id>, Option<String>)>,
     board: Board,
     mode: Mode,
-    marking: bool,
 }
 
 impl Results {
-    pub(crate) fn records(&self, ui: &mut Ui, db: &Db, id: &str) -> Option<Jump> {
-        use super::super::tree_focus::{Focus, Relations, RelationsUi};
-        if self.board.origin.as_deref() == Some(id) {
-            let version = self.key.as_ref().and_then(|k| k.1.as_deref());
-            if self.mode != Mode::Analysis
-                && (self.board.selected.is_some()
-                    || !self.board.stack.is_empty()
-                    || !self.board.cards.is_empty())
-            {
-                return self.board.records(ui, db, version);
-            }
-            if let Some(v) = version {
-                let ids = runs(db, id, Some(v))
-                    .iter()
-                    .map(|r| r.id.clone())
-                    .collect::<Vec<_>>();
-                return Relations::result_menu(db, &ids, Some(id), Some(v)).scoped(
-                    ui,
-                    db,
-                    "本版结果",
-                );
-            }
+    pub(crate) fn selected_id(&self, experiment: &str) -> Option<&str> {
+        if self.board.origin.as_deref() != Some(experiment) || self.mode == Mode::Analysis {
+            return None;
         }
-        let focus = Focus::Experiment(id.into());
-        Relations::for_menu(db, db, &focus).scoped(
-            ui,
-            db,
-            &format!("整个画布 · {}", experiment_name(db, id)),
-        )
+        self.board.selected_record().map(Card::id)
     }
-
-    pub(super) fn back(&mut self) -> bool {
-        if self.board.stack.pop().is_some() {
-            return true;
+    pub(crate) fn records(&self, ui: &mut Ui, db: &Db, space: &Db, id: &str) {
+        let active = self.board.origin.as_deref() == Some(id);
+        let version = self
+            .key
+            .as_ref()
+            .filter(|k| k.0 == id)
+            .and_then(|k| k.1.as_deref());
+        if active && self.mode != Mode::Analysis && !self.board.cards.is_empty() {
+            self.board.records(ui, db, space, version);
+        } else {
+            super::super::graph_canvas::result_records(ui, db, space, &[id.to_owned()], version);
         }
-        if self.mode == Mode::Analysis {
-            self.mode = if self.key.as_ref().is_some_and(|k| k.1.is_some()) {
-                Mode::Evaluations
-            } else {
-                Mode::Summary
-            };
-            return true;
-        }
-        false
     }
 
     pub(crate) fn show(
@@ -156,7 +145,7 @@ impl Results {
         version: Option<&str>,
         eid: &str,
         metric: &mut Option<String>,
-        nested: bool,
+        space: &Db,
     ) -> Option<Jump> {
         let Some(_) = db.experiments.get(eid) else {
             ui.weak("找不到这个实验");
@@ -168,6 +157,9 @@ impl Results {
         }
         let key = (eid.to_owned(), version.map(str::to_owned), metric.clone());
         if self.key.as_ref() != Some(&key) {
+            if self.key.is_some() {
+                super::super::graph_canvas::request(ui, super::super::graph_canvas::Inspect::Close);
+            }
             let mode = if version.is_some()
                 || (self.mode == Mode::Evaluations
                     && self
@@ -184,7 +176,6 @@ impl Results {
                 mode,
                 board: Board {
                     origin: Some(eid.into()),
-                    hide_properties: true,
                     ..Default::default()
                 },
                 ..Default::default()
@@ -197,8 +188,7 @@ impl Results {
         }
         if !board.stack.is_empty() {
             ui.horizontal(|ui| board.back(ui));
-            if !nested
-                && ui.memory(|m| m.top_modal_layer().is_none() && m.focused().is_none())
+            if ui.memory(|m| m.top_modal_layer().is_none() && m.focused().is_none())
                 && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
             {
                 board.stack.pop();
@@ -255,74 +245,75 @@ impl Results {
         }
         let before = view;
         let p = Palette::from_ui(ui);
-        let protocols=all_runs.iter().flat_map(|r| r.evals.iter()).filter(|ev|matches(ev))
-            .map(|ev|ev.protocol.trim()).collect::<BTreeSet<_>>();
-        let filters=|ui:&mut Ui,metric:&mut Option<String>,board:&mut Board,view:&mut Mode|{
-            let mut modes = vec![];
-            if !saved.is_empty() {
-                modes.push((
-                    Mode::Summary,
-                    format!(
-                        "{} · {}",
-                        if version.is_some() {
-                            "本版相关比较"
-                        } else {
-                            "核心结果"
-                        },
-                        saved.len()
-                    ),
-                ));
-            }
-            if !evaluations.is_empty() {
-                modes.push((
-                    Mode::Evaluations,
-                    format!(
-                        "{} · {}",
-                        if version.is_some() {
-                            if version.is_some_and(|v| {
-                                rc_core::card_library::relations::usage(db, v, eid)
-                                    == Some(rc_core::card_library::relations::Usage::Reference)
-                            }) {
-                                "参考评测"
+        let protocols = all_runs
+            .iter()
+            .flat_map(|r| r.evals.iter())
+            .filter(|ev| matches(ev))
+            .map(|ev| ev.protocol.trim())
+            .collect::<BTreeSet<_>>();
+        let filters =
+            |ui: &mut Ui, metric: &mut Option<String>, _board: &mut Board, view: &mut Mode| {
+                let mut modes = vec![];
+                if !saved.is_empty() {
+                    modes.push((
+                        Mode::Summary,
+                        format!(
+                            "{} · {}",
+                            if version.is_some() {
+                                "本版相关比较"
                             } else {
-                                "本版实测"
-                            }
-                        } else {
-                            "全部评测"
-                        },
-                        evaluations.len()
-                    ),
-                ));
-            }
-            modes.push((Mode::Runs, format!("运行记录 · {}", all_runs.len())));
-            egui::ComboBox::from_id_salt("result_view")
-                .width(139.)
-                .selected_text(&modes.iter().find(|(m, _)| *m == *view).unwrap().1)
-                .show_ui(ui, |ui| {
-                    for (m, name) in modes {
-                        ui.selectable_value(view, m, name);
-                    }
-                });
-            if before != Mode::Runs && (groups.len() > 1 || metric.is_some()) {
-                egui::ComboBox::from_id_salt("result_metric")
-                    .width(154.)
-                    .truncate()
-                    .selected_text(metric.as_deref().map(metric_label).unwrap_or("全部指标"))
+                                "核心结果"
+                            },
+                            saved.len()
+                        ),
+                    ));
+                }
+                if !evaluations.is_empty() {
+                    modes.push((
+                        Mode::Evaluations,
+                        format!(
+                            "{} · {}",
+                            if version.is_some() {
+                                if version.is_some_and(|v| {
+                                    rc_core::card_library::relations::usage(db, v, eid)
+                                        == Some(rc_core::card_library::relations::Usage::Reference)
+                                }) {
+                                    "参考评测"
+                                } else {
+                                    "本版实测"
+                                }
+                            } else {
+                                "全部评测"
+                            },
+                            evaluations.len()
+                        ),
+                    ));
+                }
+                modes.push((Mode::Runs, format!("运行记录 · {}", all_runs.len())));
+                egui::ComboBox::from_id_salt("result_view")
+                    .width(139.)
+                    .selected_text(&modes.iter().find(|(m, _)| *m == *view).unwrap().1)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(metric, None, "全部指标");
-                        for (m, n) in &groups {
-                            let label = format!("{}  ·  {n} 条评测", metric_label(m));
-                            ui.selectable_value(metric, Some(m.clone()), label);
+                        for (m, name) in modes {
+                            ui.selectable_value(view, m, name);
                         }
                     });
-            }
-            if !board.hide_properties && (version.is_none() || ui.available_width()>242.) {
-                board.toggle(ui);
-            }
-
-        };
+                if before != Mode::Runs && (groups.len() > 1 || metric.is_some()) {
+                    egui::ComboBox::from_id_salt("result_metric")
+                        .width(154.)
+                        .truncate()
+                        .selected_text(metric.as_deref().map(metric_label).unwrap_or("全部指标"))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(metric, None, "全部指标");
+                            for (m, n) in &groups {
+                                let label = format!("{}  ·  {n} 条评测", metric_label(m));
+                                ui.selectable_value(metric, Some(m.clone()), label);
+                            }
+                        });
+                }
+            };
         ui.horizontal(|ui| {
-            let reserve = if nested { 58. } else { 165. };
+            let reserve = 172.;
             if version.is_none() {
                 let name = experiment_name(db, eid);
                 let (r, response) = ui.allocate_exact_size(
@@ -332,16 +323,21 @@ impl Results {
                 super::super::project_tree::desk::cell(ui, r, &name, 18., p.ink);
                 response.on_hover_text(name);
             } else {
-                if !all_runs.is_empty(){filters(ui,metric,board,&mut view);}
+                if !all_runs.is_empty() {
+                    filters(ui, metric, board, &mut view);
+                }
                 if let Some(v) = version {
-                    let usage=participation(db,v,eid).unwrap_or_default();
-                    if ui.available_width()>reserve+168. && protocols.len()==1 {
-                        let protocol=*protocols.first().unwrap();
-                        let label=format!("{usage}  ·  {protocol}");
-                        let (rect,response)=ui.allocate_exact_size(vec2((ui.available_width()-reserve).max(12.),27.),Sense::hover());
-                        super::super::project_tree::desk::cell(ui,rect,&label,12.,p.muted);
+                    let usage = participation(db, v, eid).unwrap_or_default();
+                    if ui.available_width() > reserve + 168. && protocols.len() == 1 {
+                        let protocol = *protocols.first().unwrap();
+                        let label = format!("{usage}  ·  {protocol}");
+                        let (rect, response) = ui.allocate_exact_size(
+                            vec2((ui.available_width() - reserve).max(12.), 27.),
+                            Sense::hover(),
+                        );
+                        super::super::project_tree::desk::cell(ui, rect, &label, 12., p.muted);
                         response.on_hover_text(label);
-                    }else if ui.available_width()>reserve+64.{
+                    } else if ui.available_width() > reserve + 64. {
                         ui.weak(usage);
                     }
                 }
@@ -362,8 +358,14 @@ impl Results {
                             ui.close();
                         }
                     }
-                    if ui.button("实验详情").clicked() {
-                        go = Some(Jump::Experiment(eid.into()));
+                    if ui.button("实验详情与笔记").clicked() {
+                        super::super::graph_canvas::request(
+                            ui,
+                            super::super::graph_canvas::Inspect::Related(
+                                eid.into(),
+                                version.map(str::to_owned),
+                            ),
+                        );
                         ui.close();
                     }
                     if version.is_some() && ui.button("查看完整实验结果").clicked() {
@@ -382,14 +384,6 @@ impl Results {
                         view = Mode::Analysis;
                         ui.close();
                     }
-                    if !nested
-                        && saved.len() > 1
-                        && before == Mode::Summary
-                        && ui.button("并排选择指标卡片").clicked()
-                    {
-                        self.marking = true;
-                        ui.close();
-                    }
                     ui.separator();
                     for (label, target) in [
                         ("编辑记录", Jump::EditTree(Edit::Record(eid.into()))),
@@ -402,7 +396,7 @@ impl Results {
                         }
                     }
                 });
-                if !nested {
+                {
                     if let Some(action) =
                         super::super::experiment_scope::compare_button(ui, db, Some(eid))
                     {
@@ -449,12 +443,11 @@ impl Results {
             return go;
         }
         if version.is_none() {
-            ui.horizontal_wrapped(|ui|filters(ui,metric,board,&mut view));
+            ui.horizontal_wrapped(|ui| filters(ui, metric, board, &mut view));
         }
         if view != before {
             board.selected = None;
             self.mode = view;
-            self.marking = false;
             board.marked.clear();
             ui.ctx().request_repaint();
             return go;
@@ -468,32 +461,8 @@ impl Results {
                 .collect(),
             Mode::Analysis => unreachable!(),
         });
-        if self.marking {
-            ui.horizontal(|ui| {
-                let n = board.marked.len();
-                if ui
-                    .add_enabled(n >= 2, egui::Button::new(format!("并排查看 {n} 项")))
-                    .clicked()
-                {
-                    go = Some(Jump::CompareWindows(
-                        board
-                            .cards
-                            .iter()
-                            .filter(|c| board.marked.contains(c.id()))
-                            .map(|c| c.id().into())
-                            .collect(),
-                    ));
-                    self.marking = false;
-                    board.marked.clear();
-                }
-                if ui.small_button("取消选择").clicked() {
-                    self.marking = false;
-                    board.marked.clear();
-                }
-            });
-        }
-        ui.add_space(4.);
-        board.grid(ui, db, self.marking);
+        ui.add_space(6.);
+        board.arranged(ui, db, space, version);
         go
     }
 }

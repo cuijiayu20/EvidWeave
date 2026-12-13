@@ -433,3 +433,57 @@ fn typed_experiment_errors_and_minor_versions_round_trip() {
     }
     ok(p,"validate",&[]);
 }
+
+#[test]
+fn demo_archived_cards_and_code_trace_survive_reopening() {
+    let temp = std::env::temp_dir().join(rc_core::new_id(rc_core::Kind::Project));
+    std::fs::create_dir(&temp).unwrap();
+    let space = Demo(temp);
+    ok(&space.0, "demo", &[]);
+    let project = space.0.join("projects/long-context-demo");
+    let ai = |args: &[&str]| -> Value {
+        serde_json::from_slice(&ok(&project, "ai", args)).unwrap()
+    };
+    let example = ai(&["example"]);
+    let path = space.0.join("plan.json");
+    let plan = format!("@{}", path.display());
+    std::fs::write(&path, example.to_string()).unwrap();
+    assert_eq!(ai(&["preview", &plan])["saved"], false);
+    assert_eq!(ai(&["list"])["revision"], example["revision"]);
+    ai(&["apply", &plan]);
+    let index = ai(&["list"]);
+    let cards = index["cards"].as_array().unwrap();
+    let find = |kind: &str| {
+        cards.iter().find(|c| c["type"] == kind).unwrap()["id"].as_str().unwrap()
+    };
+    let review = find("自定 · 证据复核");
+    assert_eq!(index["categories"]["自定 · 证据复核"], 1);
+    assert!(index["mixed"].get(review).is_none());
+    assert_eq!(ai(&["get", review])["sources"], json!(["cmp_budget","obs_budget"]));
+    assert!(ai(&["get","obs_budget"])["related"].get(review).is_some());
+    let errors = ai(&["get", find("失败样例汇总")]);
+    for id in ["exp_distinguish","exp_verify"] {
+        assert!(errors["related"].get(id).is_some());
+    }
+    let exp = ai(&["get","exp_distinguish"]);
+    assert!(exp["report"].as_array().unwrap().iter().any(|r|r.get("metrics").is_some()));
+    assert!(exp["traceability"].as_array().unwrap().len() >= 6);
+    let article=exp["report"].as_array().unwrap();
+    assert!(article.iter().any(|r|r["table"][0][0]=="版本、轮次与切片"));
+    assert!(!article.iter().any(|r|r.get("details").is_some()));
+    assert!(ai(&["get","cmp_budget"])["body"].as_str().unwrap().contains("来源实验"));
+    let update = json!({"revision":index["revision"],"steps":[
+        {"op":"place","scene":"lab","id":review},
+        {"op":"record","id":"exp_distinguish","original":exp["doc"],"doc":{
+            "properties":[["GitHub 编号","example/model#42"],["改动说明","修改预算"]],
+            "blocks":[{"paragraph":"只比较固定切片。"}]
+        }}
+    ]});
+    std::fs::write(&path, update.to_string()).unwrap();
+    ai(&["apply", &plan]);
+    let updated = ai(&["list"]);
+    assert!(updated["lab"].get(review).is_some());
+    assert_eq!(updated["cards"].as_array().unwrap().len(), cards.len());
+    assert!(ai(&["get","exp_distinguish"])["traceability"].to_string().contains("example/model#42"));
+    assert!(!invoke(&project, "ai", &["apply", &plan]).status.success());
+}

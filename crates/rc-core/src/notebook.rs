@@ -148,7 +148,7 @@ pub fn by_version(db: &Db, version: &str) -> Vec<VersionGroup> {
         })
         .collect()
 }
-fn measurements(db: &Db, id: &str, version: Option<&str>) -> Vec<Measurement> {
+pub fn measurements(db: &Db, id: &str, version: Option<&str>) -> Vec<Measurement> {
     let mut measurements = Vec::new();
     let mut runs: Vec<_> = db
         .links

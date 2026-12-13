@@ -71,6 +71,6 @@ pub fn components(db: &Db, eid: &str) -> Vec<(Id, String, JumpTarget)> {
 /// The canvas itself is the experiment picker. Opening it never changes the source page.
 pub(super) fn compare_button(ui:&mut egui::Ui,db:&Db,current:Option<&str>)->Option<JumpTarget>{
     if db.experiments.len()<2 {return None;}
-    ui.button("比较实验").on_hover_text("在画布上选择实验，并排查看实测结果").clicked()
+    ui.button("放入比较卡").on_hover_text("在实验画布连接当前实验和比较卡，可继续拖入实验").clicked()
         .then(||JumpTarget::CompareExperiments(current.into_iter().map(str::to_owned).collect()))
 }

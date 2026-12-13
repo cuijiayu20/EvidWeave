@@ -192,6 +192,53 @@ pub fn for_experiment<'a>(db: &'a Db, eid: &str) -> Vec<&'a Anomaly> {
     rows.sort_by_key(|a| std::cmp::Reverse(a.issue.as_ref().map_or(0, |i| i.created_at)));
     rows
 }
+/// A free-form sample uses the same article and project attachments as every other card.
+pub fn sample_article(
+    db:&Db, store:&crate::Store, experiment:&str, version:Option<&str>, number:&str,
+    doc:crate::studio::Document,
+) -> Result<(Id,crate::history::Command),String> {
+    use crate::{history::{Change,Command},studio::Content};
+    let mut studio=db.project.as_ref().ok_or("请先打开项目")?.studio.clone();
+    let mut photo=false;
+    let mut body=String::new();
+    for block in &doc.blocks {
+        match block {
+            Content::Picture(path) => {
+                crate::studio::image_path(store.root(),path)?;
+                photo=true;
+                let n=studio.pictures.len()+1;
+                studio.pictures.entry(path.clone()).or_insert_with(||format!("失败样例 · 图 {n}"));
+            }
+            Content::Heading(s) | Content::Paragraph(s) | Content::Formula(s) if body.is_empty() => {
+                body=s.trim().to_string();
+            }
+            Content::Table(rows) if body.is_empty() => {
+                body=rows.iter().flatten().find(|s|!s.trim().is_empty()).cloned().unwrap_or_default();
+            }
+            _ => {}
+        }
+    }
+    if !photo && body.is_empty() {return Err("写下发现或粘贴失败样例后再保存".into());}
+    let kind=if photo { IssueKind::Image } else {IssueKind::Text};
+    let mut issue=ExperimentIssue::new(experiment,kind);
+    issue.version_id=version.unwrap_or_default().into();
+    issue.actual=body.clone();
+    issue.validate_source(db,"")?;
+    let id=crate::new_id(crate::Kind::Anomaly);
+    let key=if photo && number.trim().is_empty() {
+        let first=doc.blocks.iter().find_map(|b|if let Content::Picture(p)=b {Some(p)}else{None}).unwrap();
+        format!("图-{}", &blake3::hash(first.as_bytes()).to_hex()[..12])
+    } else {number.trim().to_string()};
+    let a=Anomaly {
+        id:id.clone(),issue:Some(issue),sample_key:key,run_id:String::new(),sample_ref:String::new(),
+        description:if body.is_empty() {"图像样例".into()} else {body.lines().next().unwrap_or_default().chars().take(55).collect()},
+        conditions:String::new(),provenance:Default::default(),observed_lineage_id:None,
+        observed_graph_node:None,slice_id:None,
+    };
+    studio.documents.insert(id.clone(),doc);
+    let changes=vec![Change::put(db,a),Change::Studio {before:db.project.as_ref().unwrap().studio.clone(),after:studio}];
+    Ok((id,Command::new(db,"记录失败样例",changes)))
+}
 pub fn summary(rows: &[&Anomaly]) -> String {
     IssueKind::ALL
         .into_iter()
@@ -208,7 +255,7 @@ mod tests {
     use super::*;
     use crate::{card_library::CardLibrary, workspace, Store};
     #[test]
-    fn errors18_groups_by_experiment_not_run() {
+    fn errors18_samples_belong_to_their_experiment() {
         let dir = crate::testutil::tmpdir("issue-cards");
         let (space, _) = Store::init_space(&dir, "示例").unwrap();
         let (_, mut db) = workspace::create_demo(&space).unwrap();
@@ -239,22 +286,10 @@ mod tests {
         assert_eq!(for_experiment(&db, "exp_distinguish").len(), before);
         let g = CardLibrary::build(&db);
         let ids = g.library_ids();
-        assert_eq!(
-            ids.iter()
-                .filter(|id| g.issue_cards.get(**id).is_some_and(|e| e == eid))
-                .count(),
-            1
-        );
-        let card = g
-            .issue_cards
-            .iter()
-            .find(|(_, e)| e.as_str() == eid)
-            .unwrap()
-            .0;
-        assert!(g.neighbours[eid].contains(card));
+        assert!(g.issue_cards.is_empty());
         for a in group {
-            assert!(!ids.contains(&&a.id));
-            assert!(g.neighbours[&a.id].contains(card));
+            assert!(ids.contains(&&a.id));
+            assert!(g.neighbours[&a.id].contains(eid));
         }
     }
     #[test]

@@ -87,7 +87,19 @@ pub(super) fn records(
     action: &mut Option<Go>,
     filter: &mut String,
 ) {
-    let menu = ui.menu_button("关联记录 ▾", |ui| {
+    scoped_records(ui, db, g, ids, whole, action, filter, None);
+}
+pub(super) fn scoped_records(
+    ui: &mut Ui,
+    db: &Db,
+    g: &Library,
+    ids: &[Id],
+    whole: bool,
+    action: &mut Option<Go>,
+    filter: &mut String,
+    scope: Option<&str>,
+) {
+    let menu = crate::views::graph_canvas::relations_menu(ui, |ui| {
         ui.set_width(339.);
         let title = if whole {
             format!("整个画布 · {} 张卡", ids.len())
@@ -98,82 +110,11 @@ pub(super) fn records(
             format!("所选 {} 张卡", ids.len())
         };
         ui.add(egui::Label::new(text(title, 14.).strong()).truncate());
-        let related = g.linked(db, ids);
-        if related.is_empty() {
-            ui.weak("暂无直接关联");
-            return;
+        if let Some((id, v)) =
+            crate::views::graph_canvas::record_rows(ui, db, g, ids, scope, filter)
+        {
+            *action = Some(Go::Related(id, v));
         }
-        if related.len() > 8 || !filter.is_empty() {
-            ui.add(
-                egui::TextEdit::singleline(filter)
-                    .hint_text("查找名称、类型或关系")
-                    .desired_width(f32::INFINITY),
-            );
-        }
-        let q = filter.trim().to_lowercase();
-        let mut groups: BTreeMap<&str, Vec<(&Face, String)>> = BTreeMap::new();
-        for (key, why) in related {
-            let Some(c) = g.find(&key) else { continue };
-            let why = why.into_iter().collect::<Vec<_>>().join(" · ");
-            if !q.is_empty()
-                && !format!("{} {} {}", c.title, c.label, why)
-                    .to_lowercase()
-                    .contains(&q)
-            {
-                continue;
-            }
-            groups.entry(&c.label).or_default().push((c, why));
-        }
-        let small = groups.len() <= 3;
-        if groups.is_empty() {
-            ui.weak("没有匹配的关联记录");
-        }
-        egui::ScrollArea::vertical()
-            .max_height(420.)
-            .id_salt(("relation-list", ids, &q))
-            .show(ui, |ui| {
-                let mut rows = groups.into_iter().collect::<Vec<_>>();
-                rows.sort_by_key(|(label, _)| match *label {
-                    "实验" => 0,
-                    "模型版本" => 1,
-                    "结果比较" => 2,
-                    "观察" => 3,
-                    "评测结果" => 4,
-                    _ => 5,
-                });
-                for (label, cards) in rows {
-                    egui::CollapsingHeader::new(format!("{} · {}", label, cards.len()))
-                        .id_salt((ids, label, &q))
-                        .default_open(!q.is_empty() || small || cards.len() <= 2 || label == "实验")
-                        .show(ui, |ui| {
-                            for (c, why) in cards {
-                                let title = format!("{}    ·    {}", c.title, why);
-                                let hit = ui
-                                    .add(Button::new(&title).frame(false).truncate())
-                                    .on_hover_text(&title);
-                                if hit.clicked() {
-                                    *action = Some(
-                                        if !whole
-                                            && ids.len() == 1
-                                            && c.experiment
-                                            && db.versions.contains_key(&ids[0])
-                                            && rc_core::card_library::relations::versions(db, &c.id)
-                                                .contains(&ids[0])
-                                        {
-                                            Go::Jump(Jump::VersionExperiment {
-                                                version: ids[0].clone(),
-                                                experiment: c.id.clone(),
-                                            })
-                                        } else {
-                                            Go::Open(c.id.clone())
-                                        },
-                                    );
-                                    ui.close();
-                                }
-                            }
-                        });
-                }
-            });
     });
     if menu.inner.is_none() {
         filter.clear();

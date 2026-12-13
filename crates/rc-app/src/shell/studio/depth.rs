@@ -18,8 +18,10 @@ impl LayerVisit {
     }
 }
 pub(super) struct GroupDraft {
-    title: String,
+    pub(super) title: String,
     ids: Vec<Id>,
+    pub(super) category: String,
+    archive: bool,
     request_focus: bool,
 }
 impl Desk {
@@ -101,6 +103,27 @@ impl Desk {
         {
             return;
         }
+        if self.scene().is_some() {
+            if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Num1)) {
+                self.fit = true;
+            }
+            if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Num2))
+                && !self.selection.is_empty()
+            {
+                self.focus_set = self.selection.clone();
+            }
+            if !self.selection.is_empty() && self.moving.is_none() && self.marquee.is_none()
+                && ui.input_mut(|i| {
+                    i.consume_key(Modifiers::NONE, Key::Delete)
+                        || i.consume_key(Modifiers::NONE, Key::Backspace)
+                })
+            {
+                self.action = Some(Go::Edit(
+                    self.scene().unwrap(),
+                    Edit::RemoveSet(self.selection.clone()),
+                ));
+            }
+        }
         if self.selection.len() >= 2
             && (self.scene().is_some() || self.mode == Mode::Lab)
             && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::G))
@@ -126,66 +149,70 @@ impl Desk {
             self.action = Some(Go::Up(self.path.len() - 1));
         }
     }
+    pub(in crate::shell::studio) fn crumbs(&mut self, ui: &mut Ui, g: &Library) {
+        let len = self.path.len();
+        let current = self.path[len - 1].id.clone();
+        let p = Palette::from_ui(ui);
+        let title = |key: &str| g.find(key).map_or("已移除", |f| f.title.as_str());
+        if ui
+            .small_button("上层")
+            .on_hover_text("返回上一层")
+            .clicked()
+        {
+            self.action = Some(Go::Up(len - 1));
+        }
+        if link(ui, "/") {
+            self.action = Some(Go::Root);
+        }
+        let w = ui.available_width();
+        let from = if w < 500. {
+            len.saturating_sub(1)
+        } else {
+            len.saturating_sub(2)
+        };
+        if from > 0 {
+            ui.menu_button("···", |ui| {
+                for (i, v) in self.path[..from].iter().enumerate() {
+                    if ui.button(title(&v.id)).clicked() {
+                        self.action = Some(Go::Up(i + 1));
+                        ui.close();
+                    }
+                }
+            });
+        }
+        for (i, v) in self.path.iter().enumerate().skip(from) {
+            if i > 0 {
+                ui.weak("/");
+            }
+            let t = title(&v.id);
+            let last = i + 1 == len;
+            let r = ui
+                .add_sized(
+                    [
+                        ((w - 106.) / (len - from) as f32)
+                            .clamp(68., 246.)
+                            .min((t.chars().count() as f32 * 13.5 + 16.).max(48.)),
+                        24.,
+                    ],
+                    Button::new(text(t, 13.).color(if last { p.ink } else { p.flow }))
+                        .truncate()
+                        .frame(false),
+                )
+                .on_hover_text(if last { "查看本卡记录" } else { t });
+            if r.clicked() {
+                self.action = Some(if last {
+                    Go::Open(current.clone())
+                } else {
+                    Go::Up(i + 1)
+                });
+            }
+        }
+    }
     pub(super) fn header(&mut self, ui: &mut Ui, db: &Db, g: &Library, st: &Studio) {
         let len = self.path.len();
         let current = self.path[len - 1].id.clone();
         let p = Palette::from_ui(ui);
         let title = |key: &str| g.find(key).map_or("已移除", |f| f.title.as_str());
-        ui.horizontal(|ui| {
-            if button(ui, "← 上一层") {
-                self.action = Some(Go::Up(len - 1));
-            }
-            ui.separator();
-            let root = if self.reason_origin {
-                "推理画布"
-            } else {
-                self.mode.name()
-            };
-            if link(ui, root) {
-                self.action = Some(Go::Root);
-            }
-            let w = ui.available_width();
-            let from = if w < 500. {
-                len.saturating_sub(1)
-            } else {
-                len.saturating_sub(2)
-            };
-            if from > 0 {
-                ui.menu_button("···", |ui| {
-                    for (i, v) in self.path[..from].iter().enumerate() {
-                        if ui.button(title(&v.id)).clicked() {
-                            self.action = Some(Go::Up(i + 1));
-                            ui.close();
-                        }
-                    }
-                });
-            }
-            for (i, v) in self.path.iter().enumerate().skip(from) {
-                ui.weak("/");
-                let t = title(&v.id);
-                let last = i + 1 == len;
-                let r = ui
-                    .add_sized(
-                        [
-                            ((w - 106.) / (len - from) as f32)
-                                .clamp(68., 246.)
-                                .min((t.chars().count() as f32 * 13.5 + 16.).max(48.)),
-                            24.,
-                        ],
-                        Button::new(text(t, 13.).color(if last { p.ink } else { p.flow }))
-                            .truncate()
-                            .frame(false),
-                    )
-                    .on_hover_text(if last { "查看本卡记录" } else { t });
-                if r.clicked() {
-                    self.action = Some(if last {
-                        Go::Open(current.clone())
-                    } else {
-                        Go::Up(i + 1)
-                    });
-                }
-            }
-        });
         ui.add_space(5.);
         ui.horizontal(|ui| {
             let label = title(&current);
@@ -229,7 +256,7 @@ impl Desk {
                 self.action = Some(Go::Edit(Scene::Mixed, Edit::ResetLayer));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(text("点标题看记录    ·    双击进入子卡", 12.5).color(p.muted));
+                ui.label(text("单击写笔记    ·    双击进入子层", 12.5).color(p.muted));
             });
         });
         ui.add_space(6.);
@@ -239,22 +266,41 @@ impl Desk {
             self.group = Some(GroupDraft {
                 title: String::new(),
                 ids: self.selection.clone(),
+                category: String::new(),
+                archive: false,
                 request_focus: true,
             });
         }
     }
     pub(super) fn group_modal(&mut self, ui: &mut Ui, g: &Library) {
-        let from_lab = false;
         let Some(d) = &mut self.group else { return };
         let mut accept = false;
         let mut cancel = false;
         let win = egui::Modal::new(egui::Id::unique("make-composite-card")).show(ui.ctx(), |ui| {
             ui.set_width(375.);
-            ui.heading("组成一张卡片");
+            ui.heading("归纳 / 组卡");
+            ui.horizontal_wrapped(|ui| {
+                for name in ["组合","关系","现象","假设","失败样例汇总"] {
+                    if ui.selectable_label(d.category == name || (name == "组合" && d.category.is_empty()),name).clicked() {
+                        d.category = if name == "组合" {String::new()} else {name.into()};
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut d.category).hint_text("自定义类别").desired_width(200.));
+                let categories = g.cards.iter().filter_map(|c|c.label.strip_prefix("自定 · ")).collect::<std::collections::BTreeSet<_>>();
+                if !categories.is_empty() {
+                    ui.menu_button("已有类别",|ui|{
+                        for label in categories {
+                            if ui.button(label).clicked() {d.category=label.to_owned();ui.close();}
+                        }
+                    });
+                }
+            });
             ui.add_space(9.);
             let r = ui.add(
                 egui::TextEdit::singleline(&mut d.title)
-                    .hint_text("给组合卡起个名字")
+                    .hint_text("标题或归纳内容")
                     .desired_width(f32::INFINITY),
             );
             if d.request_focus {
@@ -271,18 +317,15 @@ impl Desk {
                 ui.weak(format!("共 {} 张卡", d.ids.len()));
             }
             ui.add_space(8.);
-            ui.weak(if from_lab {
-                "组合卡放入综合画布，原实验保留。"
-            } else {
-                "本层只保留组合卡。双击可进入，子卡的记录和关联不变。"
-            });
+            if d.category.trim()=="关系" {ui.weak("复用原卡和连线，右键可按相对位置还原。");}
+            ui.checkbox(&mut d.archive,"归档到视图，收起本层所选卡片");
             ui.add_space(10.);
             ui.horizontal(|ui| {
                 if ui.button("取消").clicked() {
                     cancel = true;
                 }
                 let placed = ui
-                    .add_enabled(!d.title.trim().is_empty(), Button::new("创建组合卡"))
+                    .add_enabled(!d.title.trim().is_empty(), Button::new(if d.archive {"创建并归档"} else {"创建卡片"}))
                     .clicked();
                 accept = !d.title.trim().is_empty()
                     && (placed || r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
@@ -292,12 +335,7 @@ impl Desk {
             let draft = self.group.take().unwrap();
             self.action = Some(Go::Edit(
                 self.scene().unwrap_or(Scene::Mixed),
-                Edit::Group {
-                    id: api::fresh(),
-                    title: draft.title,
-                    children: draft.ids,
-                    from_lab,
-                },
+                Edit::synthesize(draft.category,draft.title,draft.ids,draft.archive),
             ));
         } else if cancel || win.should_close() {
             self.group = None;
@@ -363,12 +401,10 @@ impl Desk {
                                 .frame(false),
                             );
 
-                            if hit.clicked() {
-                                self.action = Some(if children.is_empty() {
-                                    Go::Open(id.clone())
-                                } else {
-                                    Go::Follow(route.clone())
-                                });
+                            if hit.double_clicked() {
+                                self.action = Some(Go::Follow(route.clone()));
+                            } else if hit.clicked() {
+                                self.defer_title(ui, &id);
                             }
                             hit.context_menu(|ui| card_menu(ui, card, &mut self.action));
                             hit.on_hover_text(format!(

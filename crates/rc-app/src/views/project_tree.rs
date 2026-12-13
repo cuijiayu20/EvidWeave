@@ -182,11 +182,7 @@ pub(crate) fn architecture(db: &Db, id: &str) -> Option<Jump> {
 }
 
 fn version(db: &Db, id: &str, kind: &'static str) -> Branch {
-    let target = if tree_names::is_model_root(db, id) {
-        db.versions[id].baseline_id.clone().map(Jump::ModelTree)
-    } else {
-        architecture(db, id)
-    };
+    let target = architecture(db,id);
     let mut row = Branch::new(kind, id, tree_names::version_title(db, id), target);
     if let Some(v) = db.versions.get(id) {
         // A map may be attached in both directions and have several mapped steps.
@@ -1591,7 +1587,7 @@ impl ProjectTree {
                                     toggle = true;
                                 }
                             } else if let Some(target) = &item.target {
-                                if ui
+                                let title_hit = ui
                                     .add(egui::Button::new(label).frame(false).min_size(vec2(42., 23.)))
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .on_hover_text(match target {
@@ -1610,16 +1606,18 @@ impl ProjectTree {
                                             "在独立窗口中打开这组比较".to_owned()
                                         }
                                         _ => format!("查看{} · {}", item.kind, item.title),
-                                    })
-                                    .clicked()
-                                {
+                                    });
+                                if let Some(tools) = &item.tools {
+                                    title_hit.context_menu(|ui|tools.menu(ui, &mut dest));
+                                }
+                                if title_hit.clicked() {
                                     dest = Some(target.clone());
                                 }
                             } else {
                                 ui.label(label);
                             }
                             if let Some(experiment) = &item.experiment {
-                                if ui.small_button("对比").on_hover_text("在工作画布添加比较卡").clicked() {
+                                if ui.small_button("对比").on_hover_text("在实验画布添加比较卡").clicked() {
                                     dest=Some(Jump::CompareExperiments(vec![experiment.clone()]));
                                 }
                                 ui.menu_button("···",|ui|desk::more(ui,experiment,&mut dest));
@@ -1695,6 +1693,8 @@ mod tests {
         mini: bool,
         label: &str,
     ) -> Option<Jump> {
+        let secondary=label.starts_with("right:");
+        let label=label.strip_prefix("right:").unwrap_or(label);
         let mut frame = |events| {
             let mut jump = None;
             let output = ctx.run_ui(
@@ -1724,7 +1724,7 @@ mod tests {
         }).unwrap_or_else(|| panic!("找不到可见的「{label}」"));
         frame(vec![egui::Event::PointerMoved(pos)]);
         let click = |pressed| egui::Event::PointerButton {
-            pos, button: egui::PointerButton::Primary, pressed,
+            pos, button: if secondary {egui::PointerButton::Secondary} else {egui::PointerButton::Primary}, pressed,
             modifiers: egui::Modifiers::default(),
         };
         frame(vec![click(true)]);
@@ -1751,15 +1751,15 @@ mod tests {
                 let bid = db.baselines.keys().next().unwrap();
                 assert_eq!(click("稠密检索"), Some(Jump::ModelTree(bid.clone())));
                 assert_eq!(click("模型"), Some(Jump::ModelTree(bid.clone())));
-                assert_eq!(click("···"),None);
+                assert_eq!(click("right:稠密检索"),None);
                 assert_eq!(click("方法流程"), Some(Jump::VersionMap { version: vid.clone(), map: map.clone() }));
-                assert_eq!(click("···"),None);
+                assert_eq!(click("right:稠密检索"),None);
                 assert!(matches!(click("实现架构"), Some(Jump::BaselineComponent {version_id, ..}) if version_id == vid));
-                assert_eq!(click("···"),None);
+                assert_eq!(click("right:稠密检索"),None);
                 assert_eq!(click("修改关系"), Some(Jump::EditTree(Edit::Relations(vid.clone()))));
-                assert_eq!(click("···"),None);
+                assert_eq!(click("right:稠密检索"),None);
                 assert_eq!(click("新建改进版"), Some(Jump::EditTree(Edit::Version(vid.clone()))));
-                assert_eq!(click("···"),None);
+                assert_eq!(click("right:稠密检索"),None);
                 assert_eq!(click("新建实验"), Some(Jump::EditTree(Edit::Experiment(Some(vid.clone())))));
             }
             assert_eq!(click(if mini {"＋"}else{"更多 ▾"}), None);
@@ -1840,7 +1840,7 @@ mod tests {
         for mini in [false, true] {
             let ctx = egui::Context::default();
             let label = "v1 · q";
-            let expected=if mini {architecture(&db,"mv_a1")}else{Some(Jump::VersionExperiments("mv_a1".into()))};
+            let expected=architecture(&db,"mv_a1");
             assert_eq!(experiment46_click(&ctx, &mut tree, &db, mini, label), expected);
         }
     }
@@ -1870,11 +1870,9 @@ mod tests {
             db.links.insert(Link::uses("exp_only", run, role)).unwrap();
         }
         let exp = experiment(&db, "exp_only", vec![]);
-        assert_eq!(exp.children.iter().filter(|n| n.label()=="模型").count(), 1);
-        assert_eq!(exp.children.iter().filter(|n| n.label()=="版本").count(), 0);
-        assert_eq!(exp.children[0].title, "DenseRAG");
+        assert_eq!(exp.children.iter().filter(|n| n.label()=="版本").count(), 1);
         let v = &exp.children[0];
-        assert_eq!(v.target, Some(Jump::ModelTree("bl_dense".into())));
+        assert_eq!(v.target, architecture(&db,"mv_a0"));
         assert_eq!(v.children.iter().filter(|n| n.kind=="运行").count(), 2);
         let question = exp.children.iter().find(|n| n.kind=="问题").unwrap();
         let component = question.children.iter().find(|n| n.key == "组件:lin_a_ret").unwrap();
@@ -1999,7 +1997,7 @@ mod tests {
             assert_eq!(experiment46_click(&ctx, &mut tree, &db, mini, title),
                 Some(Jump::ExperimentResults("exp_empty".into())));
             if !mini {
-                assert_eq!(experiment46_click(&ctx, &mut tree, &db, false, "···"), None);
+                assert_eq!(experiment46_click(&ctx, &mut tree, &db, false, "right:新实验计划"), None);
                 assert_eq!(experiment46_click(&ctx, &mut tree, &db, false, "关联版本和运行"),
                     Some(Jump::EditExperimentLinks("exp_empty".into())));
             }
@@ -2033,8 +2031,10 @@ mod tests {
         db.comparisons.clear();
         let ctx = egui::Context::default();
         let mut tree=ProjectTree {view:Some(View::Experiments),query:experiment_name(&db,"exp_verify"),..Default::default()};
-        assert_eq!(experiment46_click(&ctx,&mut tree,&db,false,"比较实验"),Some(Jump::CompareExperiments(vec![])));
-        assert_eq!(experiment46_click(&ctx,&mut tree,&db,false,"对比"),Some(Jump::CompareExperiments(vec!["exp_verify".into()])));
+        assert_eq!(experiment46_click(&ctx,&mut tree,&db,false,"放入比较卡"),Some(Jump::CompareExperiments(vec![])));
+        let label=format!("right:{}",experiment_name(&db,"exp_verify"));
+        assert_eq!(experiment46_click(&ctx,&mut tree,&db,false,&label),None);
+        assert_eq!(experiment46_click(&ctx,&mut tree,&db,false,"在实验画布比较"),Some(Jump::CompareExperiments(vec!["exp_verify".into()])));
     }
 
 
