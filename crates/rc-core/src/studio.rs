@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 mod article;
 mod origins;
 mod changes;
-pub use changes::version_changes;
+pub use changes::{run_changes, version_changes};
 pub use article::ReportLine;
 pub mod dashboard;
 mod explorer;

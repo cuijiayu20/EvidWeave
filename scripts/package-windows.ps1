@@ -23,7 +23,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 }
 
 # Read workspace version from Cargo.toml.
-$Version = "2.0.14"
+$Version = "2.1.0"
 $CargoToml = Get-Content (Join-Path $RepoRoot "Cargo.toml") -Raw
 if ($CargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
     $Version = $Matches[1]
@@ -86,6 +86,12 @@ Copy-Item $StageCli $CliExe -Force
 Remove-Item -LiteralPath $StageApp, $StageCli -Force
 if (-not (Get-ChildItem -LiteralPath $StageDir -Force)) { Remove-Item -LiteralPath $StageDir }
 
+# Include only the runner module, never local test or cache files.
+$Recorder = Join-Path $BundleDir "resources\python\rc"
+New-Item -ItemType Directory -Force -Path $Recorder | Out-Null
+foreach ($file in @("__init__.py","recorder.py")) {
+    Copy-Item -LiteralPath (Join-Path $RepoRoot "python\rc\$file") -Destination $Recorder
+}
 # Bundle matching AI skill and docs.
 $SkillDst = Join-Path $BundleDir "skills\evidweave-cli"
 New-Item -ItemType Directory -Force -Path $SkillDst | Out-Null

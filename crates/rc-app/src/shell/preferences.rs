@@ -426,6 +426,21 @@ impl App {
                 if tab==Tab::Commands {
                     let card=ui.scope(|ui|self.preferences.cli.show(ui,&mut self.clipboard));
                     onboarding::mark(ui,onboarding::Spot::Cli,card.response.rect);
+                    if let Some(root)=std::env::current_exe().ok().and_then(|p|p.parent().map(Path::to_owned)) {
+                        #[cfg(windows)]
+                        let path=root.join("resources/python");
+                        #[cfg(target_os="macos")]
+                        let path=root.parent().unwrap_or(&root).join("Resources/python");
+                        if path.join("rc/recorder.py").is_file(){
+                            ui.horizontal_wrapped(|ui|{
+                                ui.label("Python 运行记录器");
+                                if ui.link("复制模块目录").on_hover_text(display_path(&path)).clicked(){
+                                    self.clipboard.copy(ui.ctx(),display_path(&path),"记录器模块目录");
+                                }
+                                if ui.link("打开文件位置").clicked(){if let Err(e)=settings::reveal_in_file_manager(&path.join("rc/recorder.py")){self.preferences.error=e;}}
+                            });
+                        }
+                    }
                     divider(ui);
                 }
                 let Some((store, db)) = &self.project else {

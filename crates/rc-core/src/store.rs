@@ -675,6 +675,8 @@ struct RcRunFile {
     #[serde(default)]
     diff_hash: Option<String>,
     #[serde(default)]
+    source_files: Vec<String>,
+    #[serde(default)]
     seed: i64,
     #[serde(default)]
     params: serde_json::Value,
@@ -714,28 +716,52 @@ impl RcRunFile {
         }
 
         let fingerprint = fingerprint::fingerprint(&self.commit, self.diff_hash.as_deref(), &self.params);
+        let snapshot = RecordedCode {
+            commit: self.commit.clone(), dirty: self.dirty,
+            diff_hash: self.diff_hash.clone(), files: self.source_files,
+        };
+        let known = snapshot.identifiable();
+        let existing = db.runs.get(&self.run_id);
+        let recorded_code = (!snapshot.commit.is_empty() || snapshot.dirty || !snapshot.files.is_empty())
+            .then_some(snapshot);
         let version_id = if let Some(id) = self.version_id {
             let version = db.versions.get(&id).ok_or_else(|| format!("版本 {id} 不存在"))?;
             if self.baseline_id.is_some() && self.baseline_id != version.baseline_id {
                 return Err(format!("指定基线与版本 {id} 所属基线不一致"));
             }
             id
-        } else if let Some(v) = db.versions.values().find(|v| v.fingerprint == fingerprint && v.baseline_id == self.baseline_id) {
+        } else if let Some(previous) = existing {
+            // Re-reading the same run must remain idempotent, even for old or incomplete snapshots.
+            let version = db.versions.get(&previous.version_id).ok_or("原运行版本已移除")?;
+            if version.fingerprint != fingerprint || version.baseline_id != self.baseline_id {
+                return Err(format!("运行 {} 的代码或参数已变化，请创建新运行", self.run_id));
+            }
+            previous.version_id.clone()
+        } else if let Some(v) = db.versions.values().find(|v| known && v.reproducible()
+            && v.dirty == self.dirty && v.fingerprint == fingerprint && v.baseline_id == self.baseline_id) {
             v.id.clone()
         } else {
             let id = new_id(Kind::Version);
             db.put(ModelVersion { id: id.clone(), parent_id: None,
-                label: Some(format!("rc-{}", self.commit.chars().take(7).collect::<String>())),
+                label: Some(if known {
+                    let suffix = self.diff_hash.as_ref().map(|s| format!(" + {}",s.chars().take(7).collect::<String>())).unwrap_or_default();
+                    format!("rc-{}{suffix}", self.commit.chars().take(7).collect::<String>())
+                } else { format!("待核对 · {}", self.run_id.chars().take(12).collect::<String>()) }),
                 commit: self.commit, params: self.params.clone(), diff_hash: self.diff_hash, dirty: self.dirty,
                 fingerprint, note: "由 rc 运行记录器自动建版".into(), created_at: self.started_at,
                 baseline_id: self.baseline_id, snapshot_id: None, method_map_id: None, changes_summary: vec![], borrows_from: vec![], planned_changes: vec![] });
             id
         };
-        let mut incoming = Run { id: self.run_id, version_id, seed: self.seed, params: self.params,
+        let mut incoming = Run { recorded_code, id: self.run_id, version_id, seed: self.seed, params: self.params,
             metrics: self.metrics, curves_ref: self.curves_ref, artifacts: self.artifacts, provenance: Provenance::Rc,
             finished: self.finished, started_at: self.started_at, evals: self.evals,
             parent_run_id: self.parent_run_id, rerun_scope: self.rerun_scope };
         let Some(old) = db.runs.get(&incoming.id) else { return Ok(incoming) };
+        // A completed legacy run has no independent snapshot. Do not rewrite its history.
+        if old.recorded_code.is_none() && old.finished { incoming.recorded_code = None; }
+        if old.recorded_code.is_some() && old.recorded_code != incoming.recorded_code {
+            return Err(format!("运行 {} 的源码快照已变化，请创建新运行",incoming.id));
+        }
         if old.provenance != Provenance::Rc || old.started_at != incoming.started_at ||
             old.version_id != incoming.version_id || old.seed != incoming.seed ||
             old.params != incoming.params || old.parent_run_id != incoming.parent_run_id || old.rerun_scope != incoming.rerun_scope {
@@ -888,6 +914,32 @@ mod tests {
         assert!(db.runs["run_fresh"].finished);
         assert_eq!(db.runs["run_fresh"].artifacts.len(),1);
         assert_eq!(db.runs["run_fresh"].metrics["score"],0.42);
+    }
+
+    #[test]
+    fn source_identity_respects_incomplete_patches_and_explicit_versions() {
+        let (space,_) = Store::init_space(tmpdir("code-audit"),"space").unwrap();
+        let (store,mut db) = crate::workspace::create_demo(&space).unwrap();
+        for (name,hash) in [("one","abc"),("two","def"),("repeat","abc"),
+            ("old","e4a6a0577479b2b4"),("old2","e4a6a0577479b2b4"),("explicit","abc")] {
+            let mut data = serde_json::json!({"run_id":format!("run_{name}"),"baseline_id":"bl_dense",
+                "commit":"beef123","dirty":true,"diff_hash":hash,"source_files":["new.py"],
+                "params":{"top_k":77},"started_at":1,"finished":true});
+            if name=="explicit" { data["version_id"]="mv_a0".into(); }
+            write_json(&store.root().join(format!("runs/{name}/rc_run.json")),&data).unwrap();
+        }
+        assert_eq!(store.import_rc_runs(&mut db).unwrap().len(),6);
+        assert!(store.import_rc_runs(&mut db).unwrap().is_empty());
+        assert_ne!(db.runs["run_one"].version_id,db.runs["run_two"].version_id);
+        assert_eq!(db.runs["run_one"].version_id,db.runs["run_repeat"].version_id);
+        assert_ne!(db.runs["run_old"].version_id,db.runs["run_old2"].version_id);
+        let (db,_) = store.load().unwrap();
+        let issues = crate::validate::validate(&db);
+        let actual=db.runs["run_explicit"].recorded_code.as_ref().unwrap();
+        assert_eq!(actual.files,["new.py"]);
+        assert_eq!(actual.commit,"beef123");
+        assert!(actual.warning(&db.versions["mv_a0"]).is_some());
+        assert!(issues.iter().any(|i| i.at=="run_explicit"));
     }
 
     #[test]

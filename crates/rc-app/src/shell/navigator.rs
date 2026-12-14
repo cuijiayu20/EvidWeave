@@ -370,7 +370,7 @@ impl App {
         });
         let h=(ui.available_height()-49.).max(80.);
         if expanded {
-            let nav_height=if side_detail {self.nav_height.unwrap_or((h*0.46).min(402.)).clamp(72.,(h-100.).max(72.))}else{h};
+            let nav_height=if side_detail {self.nav_height.unwrap_or(if ui.ctx().content_rect().height()<695.{226.}else{255.}).clamp(72.,(h-100.).max(72.))}else{h};
             egui::ScrollArea::vertical().id_salt(("workspace_rail",self.tour.is_some()))
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                 .max_height(nav_height).auto_shrink([false,!side_detail]).show(ui,|ui|self.rail(ui));

@@ -1991,7 +1991,7 @@ dependencies = [
 
 [[package]]
 name = "rc-app"
-version = "2.0.14"
+version = "2.1.0"
 dependencies = [
  "arboard",
  "blake3",
@@ -2018,7 +2018,7 @@ dependencies = [
 
 [[package]]
 name = "rc-cli"
-version = "2.0.14"
+version = "2.1.0"
 dependencies = [
  "rc-core",
  "serde_json",
@@ -2026,7 +2026,7 @@ dependencies = [
 
 [[package]]
 name = "rc-core"
-version = "2.0.14"
+version = "2.1.0"
 dependencies = [
  "blake3",
  "crc32fast",

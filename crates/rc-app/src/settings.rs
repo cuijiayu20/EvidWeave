@@ -34,6 +34,8 @@ pub struct Preferences {
     pub source_roots: std::collections::BTreeMap<PathBuf, PathBuf>,
     // Local project selection per space; never stored in a shared project.
     pub recent_projects: std::collections::BTreeMap<PathBuf, String>,
+    // ID and question tab per local project. Titles and data stay in the project.
+    pub resume: std::collections::BTreeMap<PathBuf, (String, usize)>,
 }
 pub fn user_home_dir() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]

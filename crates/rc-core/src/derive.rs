@@ -1761,6 +1761,7 @@ mod tests {
         finished: bool,
     ) {
         db.put(Run {
+            recorded_code: None,
             id: id.into(),
             version_id: version.into(),
             seed,

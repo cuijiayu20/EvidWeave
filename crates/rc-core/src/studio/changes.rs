@@ -55,6 +55,18 @@ fn parameters(out: &mut Rows, key: &str, old: Option<&Value>, new: Option<&Value
     ));
 }
 
+/// Compare declared and observed values without guessing unrecorded values.
+pub fn run_changes(version: &crate::ModelVersion, run: &crate::Run) -> Rows {
+    let mut rows = Vec::new();
+    if let Some(code) = &run.recorded_code {
+        if let Some(reason) = code.warning(version) {
+            rows.push(("待核对".into(), format!("{reason} · {} → {}", version.commit, code.commit)));
+        }
+    }
+    parameters(&mut rows, "", Some(&version.params), Some(&run.params));
+    rows
+}
+
 fn component_map(s: &StructureSnapshot) -> BTreeMap<&str, &crate::BaselineComponent> {
     s.components
         .iter()

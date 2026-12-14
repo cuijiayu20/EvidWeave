@@ -1105,13 +1105,15 @@ impl Destination {
     pub(super) fn title(self)->&'static str {
         match self {
             Self::Mode(m)=>m.name(),
-            Self::Results=>"实验视图",
+            Self::Results=>"实验记录",
             Self::Section(None)=>"指标明细",
             Self::Section(Some(View::Versions))=>"版本树",
             Self::Section(Some(View::Questions))=>"问题树",
             Self::Section(Some(View::Experiments))=>"实验树",
             Self::Section(Some(View::Components))=>"组件目录",
-            Self::Page(Page::Submissions)=>"导入材料",
+            Self::Page(Page::Compare)=>"领域与理想模型",
+        Self::Page(Page::Claims)=>"结论与决策",
+        Self::Page(Page::Submissions)=>"导入材料",
             Self::Page(Page::Outputs)=>"导出成果",
             Self::Page(Page::Statistics)=>"统计分析",
             Self::Page(p)=>p.name(),
@@ -1130,9 +1132,10 @@ pub(super) fn destinations(ui:&mut Ui,current:Destination)->Option<Destination>{
     ui.set_min_width(176.);
     let mut target=None;
     let groups=[
+        ("追踪",&[D::Section(Some(View::Versions)),D::Section(Some(View::Questions)),D::Section(Some(View::Experiments)),D::Section(Some(View::Components))][..]),
         ("视图",&[D::Mode(Mode::Home),D::Mode(Mode::Study),D::Results,D::Mode(Mode::Samples),D::Mode(Mode::Phenomena),D::Mode(Mode::Hypotheses),D::Mode(Mode::Methods),D::Mode(Mode::Collections),D::Progress,D::Page(Page::Statistics),D::Page(Page::Metro)][..]),
         ("画布",&[D::Mode(Mode::Mixed),D::Mode(Mode::Reasoning),D::Mode(Mode::Lab)][..]),
-        ("追踪",&[D::Section(Some(View::Versions)),D::Section(Some(View::Questions)),D::Section(Some(View::Experiments)),D::Section(Some(View::Components))][..]),
+        ("研究",&[D::Page(Page::Compare),D::Page(Page::Domain),D::Page(Page::Ideal),D::Page(Page::Research),D::Page(Page::Claims)][..]),
         ("工具",&[D::Page(Page::Submissions),D::Page(Page::Outputs),D::Search][..]),
     ];
     egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height()-125.).clamp(220.,690.)).show(ui,|ui|{

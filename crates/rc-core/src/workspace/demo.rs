@@ -1182,6 +1182,7 @@ pub fn create_demo(space: &Store) -> Result<(Store, Db), StoreError> {
 
         // 运行、切片评测（eval_id）、异常与 Trace
         db.put(Run {
+            recorded_code: None,
             id: "run_a0".into(),
             version_id: "mv_a0".into(),
             seed: 42,
@@ -1224,6 +1225,7 @@ pub fn create_demo(space: &Store) -> Result<(Store, Db), StoreError> {
             rerun_scope: None,
         });
         db.put(Run {
+            recorded_code: None,
             id: "run_a1".into(),
             version_id: "mv_a1".into(),
             seed: 42,
@@ -1251,6 +1253,7 @@ pub fn create_demo(space: &Store) -> Result<(Store, Db), StoreError> {
             rerun_scope: None,
         });
         db.put(Run {
+            recorded_code: None,
             id: "run_a2".into(),
             version_id: "mv_a2".into(),
             seed: 42,
@@ -1293,6 +1296,7 @@ pub fn create_demo(space: &Store) -> Result<(Store, Db), StoreError> {
             rerun_scope: None,
         });
         db.put(Run {
+            recorded_code: None,
             id: "run_a2_abl".into(),
             version_id: "mv_a2_abl".into(),
             seed: 42,
@@ -1320,6 +1324,7 @@ pub fn create_demo(space: &Store) -> Result<(Store, Db), StoreError> {
             rerun_scope: None,
         });
         db.put(Run {
+            recorded_code: None,
             id: "run_b1".into(),
             version_id: "mv_b1".into(),
             seed: 42,

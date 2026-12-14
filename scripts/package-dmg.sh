@@ -25,6 +25,7 @@ hdiutil attach -readonly -nobrowse -mountpoint "$stage/mount" "$out"
 app="$stage/mount/EvidWeave.app"
 [ "$(readlink "$stage/mount/Applications")" = /Applications ]
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version" ]
+test -f "$app/Contents/Resources/python/rc/recorder.py"
 codesign --verify --strict "$app"
 [ "$("$app/Contents/MacOS/rc-cli" --version)" = "rc-cli $version" ]
 echo "Verified macOS $version DMG: app, Applications link, signature and CLI."

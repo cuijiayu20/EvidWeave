@@ -287,14 +287,18 @@ impl App {
         let current_view = self.current_destination();
         let mut go = None;
         for (label, items) in [
-            ("",&[(D::Mode(Mode::Home),Icon::Pulse)][..]),
-            ("研究",&[(D::Mode(Mode::Study),Icon::Question),(D::Page(Page::Compare),Icon::Book),(D::Mode(Mode::Mixed),Icon::Grid),(D::Mode(Mode::Reasoning),Icon::Canvas)][..]),
-            ("实验",&[(D::Section(Some(View::Versions)),Icon::Branch),(D::Mode(Mode::Methods),Icon::Grid),(D::Results,Icon::Lab),(D::Mode(Mode::Lab),Icon::Canvas),(D::Mode(Mode::Samples),Icon::Inbox),(D::Page(Page::Statistics),Icon::Chart)][..]),
-            ("成果",&[(D::Progress,Icon::Pulse),(D::Page(Page::Claims),Icon::Book)][..]),
+            ("",&[(D::Mode(Mode::Home),Icon::Pulse),
+                  (D::Mode(Mode::Study),Icon::Question),
+                  (D::Section(Some(View::Versions)),Icon::Branch),
+                  (D::Results,Icon::Lab),
+                  (D::Mode(Mode::Samples),Icon::Inbox)][..]),
+            ("分析",&[(D::Page(Page::Compare),Icon::Book),(D::Mode(Mode::Methods),Icon::Grid),
+                    (D::Page(Page::Statistics),Icon::Chart),(D::Page(Page::Claims),Icon::Book)][..]),
+            ("画布",&[(D::Mode(Mode::Mixed),Icon::Grid),(D::Mode(Mode::Reasoning),Icon::Canvas),
+                     (D::Mode(Mode::Lab),Icon::Canvas)][..]),
         ] {
-            if label == "研究" {
-                self.tour_link(ui);
-            }
+            // Give the contextual tree the full lower part of the sidebar.
+            if !label.is_empty() && (self.desk.has_catalog() || (self.in_notebook() && !self.in_studio()) || self.page==Page::Metro || self.focus.is_some()) {continue;}
             if !label.is_empty() {
                 ui.add_space(5.);
                 ui.label(theme::text(format!("   {label}"),12.).color(theme::Palette::from_ui(ui).muted));
@@ -322,17 +326,9 @@ impl App {
             }
         }
         ui.separator();
-        let secondary=[
-            D::Section(Some(View::Questions)),D::Section(Some(View::Experiments)),D::Section(Some(View::Components)),
-            D::Mode(Mode::Hypotheses),D::Mode(Mode::Phenomena),D::Mode(Mode::Collections),
-            D::Page(Page::Research),D::Page(Page::Domain),D::Page(Page::Ideal),D::Page(Page::Today)
-        ];
-        let menu=row(ui,Icon::Folder,"全部视图",secondary.contains(&current_view));
+        let menu=row(ui,Icon::Folder,"全部视图",false);
         egui::Popup::menu(&menu).show(|ui|{
-            ui.set_min_width(170.);
-            for dest in secondary {
-                if ui.selectable_label(current_view==dest,dest.title()).clicked(){go=Some(dest);ui.close();}
-            }
+            if let Some(target)=super::notebook::destinations(ui,current_view) {go=Some(target);}
         });
         if let Some(dest)=go {self.show_place(dest);ui.ctx().request_repaint();}
         let explore=row(ui,Icon::Relations,"关联探索",self.page==Page::Metro);

@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.14/EvidWeave-2.0.14-Windows-x64-Setup.exe"><strong>Windows x64 · EXE</strong></a> ·
-  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.14/EvidWeave-2.0.14-macOS-arm64.dmg"><strong>macOS Apple Silicon · DMG</strong></a> ·
+  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.1.0/EvidWeave-2.1.0-Windows-x64-Setup.exe"><strong>Windows x64 · EXE</strong></a> ·
+  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.1.0/EvidWeave-2.1.0-macOS-arm64.dmg"><strong>macOS Apple Silicon · DMG</strong></a> ·
   <a href="#安装">安装</a> · <a href="#将-cli-加入-path">CLI 加入 PATH</a> · <a href="#试用示例">试用示例</a> ·
   <a href="#接入-codex">接入 Codex</a> · <a href="docs/guide.md">使用手册</a> ·
   <a href="CHANGELOG.md">更新记录</a>
@@ -22,6 +22,14 @@
 研脉把研究问题、竞争假设、模型版本和实验结果关联起来。改代码前，你能把要检验的假设和允许改动的范围交给 AI。跑完实验后，你能从一个分数查回运行记录、Git 提交、组件和参数，再决定要做哪一组消融。
 
 训练和评测继续用你自己的脚本。研脉在本地保存研究记录，可以单独使用，也可以让 Codex 通过随附的 `rc-cli` 读取项目、整理卡片。
+
+## 继续上次的研究
+
+打开「项目总览」，从上次的实验、问题或版本继续。点「待核对实验」查缺测版本、对照条件和代码差异。每个项目单独记住上次查看的记录。
+
+在「实验记录」单击一项，右侧会列出实际运行、登记版本、代码改动、指标和关联假设。点版本名查看完整报告，点「结构与源码」定位组件。勾选两项或多项实验，点「比较所选」。窄窗口中详情移到列表下方。
+
+<img src="docs/images/experiment-review.png" alt="实验列表和同一窗口中的实际运行、代码与评测详情，使用长文本推理模拟数据" width="100%">
 
 ## 围绕一个问题管理实验
 
@@ -66,14 +74,14 @@
 
 ## 安装
 
-- **Windows x64**　下载 [安装程序 EXE](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.14/EvidWeave-2.0.14-Windows-x64-Setup.exe)，退出旧版后运行，从桌面或开始菜单打开研脉。
-- **macOS · Apple Silicon**　打开 [磁盘映像 DMG](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.14/EvidWeave-2.0.14-macOS-arm64.dmg)，将研脉拖到「应用程序」，从那里启动。
+- **Windows x64**　下载 [安装程序 EXE](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.1.0/EvidWeave-2.1.0-Windows-x64-Setup.exe)，退出旧版后运行，从桌面或开始菜单打开研脉。
+- **macOS · Apple Silicon**　打开 [磁盘映像 DMG](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.1.0/EvidWeave-2.1.0-macOS-arm64.dmg)，将研脉拖到「应用程序」，从那里启动。
 
 首次打开时，跟随高亮区域点「下一步」。按 `Esc` 跳过，随时可从「帮助 → 重新开始新手引导」重看。按 `F1` 搜索使用手册。
 
 从「文件 → 新建空间」选择保存位置，再新建或关联项目。左上角可以切换项目。需要给项目树留出空间时，拖动左栏分隔条或点「收起导航」。进入子卡片后，点击顶部路径中的名称返回任意上级。
 
-升级前请导出空间备份，另行保存外链文件、源码仓库、原始运行目录和模型权重。Windows 包未做商业代码签名，Mac 包使用本地签名，未经 Apple 公证。[发布页](https://github.com/cuijiayu20/EvidWeave/releases/tag/v2.0.14)另提供 ZIP 包和 `SHA256SUMS.txt`。
+升级前请导出空间备份，另行保存外链文件、源码仓库、原始运行目录和模型权重。Windows 包未做商业代码签名，Mac 包使用本地签名，未经 Apple 公证。[发布页](https://github.com/cuijiayu20/EvidWeave/releases/tag/v2.1.0)另提供 ZIP 包和 `SHA256SUMS.txt`。
 
 ### 将 CLI 加入 PATH
 
@@ -94,7 +102,7 @@ rc-cli ai "$HOME/EvidWeave-Demo/projects/long-context-demo" get mv_a2 --json
 
 ## 接入 Codex
 
-1. [下载配套技能](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.14/evidweave-cli-2.0.14.zip)，把解压后的 `evidweave-cli` 文件夹放进 Codex 的技能目录。默认位置为 Windows 的 `%USERPROFILE%\.codex\skills` 或 macOS 的 `~/.codex/skills`。重新打开 Codex 会话。
+1. [下载配套技能](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.1.0/evidweave-cli-2.1.0.zip)，把解压后的 `evidweave-cli` 文件夹放进 Codex 的技能目录。默认位置为 Windows 的 `%USERPROFILE%\.codex\skills` 或 macOS 的 `~/.codex/skills`。重新打开 Codex 会话。
 2. 从研脉「设置 → 命令行与 AI」复制项目路径。需要核对代码时，同时提供模型仓库的位置。若 Codex 找不到命令，可直接提供 `rc-cli` 的完整路径。
 3. 选择下面一段交给 Codex，把方括号内的内容替换成你的项目资料。
 
@@ -135,7 +143,7 @@ rc-cli ai . preview "@plan.json" --json
 
 ## 把实际运行的代码和结果记下来
 
-已有实验可以从配置、日志、评测表和 Git 差异开始整理。新实验可以在训练或评测脚本里接入 [Python 记录器](python/rc/recorder.py)。将本仓库的 `python/` 目录加入 `PYTHONPATH`，在模型仓库中调用下面的代码，变量取自你的评测脚本。
+已有实验可以从配置、日志、评测表和 Git 差异开始整理。新实验可以在训练或评测脚本里接入 [Python 记录器](python/rc/recorder.py)。在「设置 → 命令行与 AI → Python 运行记录器」复制模块目录，将它或仓库的 `python/` 目录加入 `PYTHONPATH`，在模型仓库中调用下面的代码，变量取自你的评测脚本。
 
 ```python
 import rc
@@ -158,7 +166,9 @@ run.log_eval(
 run.finish()
 ```
 
-在终端执行 `rc-cli import-rc "研脉项目目录"`，回到实验记录关联这次运行。记录器在 `rc.start()` 时读取当前 Git 提交和工作区状态，非空的 `git diff HEAD` 会保存为 `uncommitted.diff`。未被 Git 跟踪的新文件不包含在这份差异中。请另外保留这些文件及原始运行目录。
+点「实验记录 → 导入运行」，再选中对应实验，点「关联运行」。也可在终端执行 `rc-cli import-rc "研脉项目目录"`。
+
+记录器在 `rc.start()` 时读取 Git 提交。已跟踪的改动和未被忽略的常见新增源码（包括 Python、C++ 和 CUDA）会写入本地 `uncommitted.diff`，参与版本识别。请在共享前检查补丁内容。未跟踪的配置、权重和数据请另存，或将应纳入版本的配置加入 Git。新增源码超过 128 个文件、合计超过 8 MiB 或无法完整读取时，会提示核对源码。旧记录缺失的源码无法自动补回。
 
 ## 从源码构建
 

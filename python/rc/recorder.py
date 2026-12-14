@@ -26,39 +26,65 @@ def _short_id(prefix: str, seed_text: str) -> str:
     return f"{prefix}_{digest}"
 
 
-def _git_info(cwd: Path) -> tuple[str, bool, str | None, str | None]:
-    def _run(args: list[str]) -> str | None:
-        try:
-            kwargs: dict[str, Any] = {}
-            if os.name == "nt":
-                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            res = subprocess.run(
-                ["git", *args],
-                cwd=str(cwd),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=5,
-                check=False,
-                **kwargs,
-            )
-            if res.returncode == 0:
-                return res.stdout
-        except Exception:
-            return None
-        return None
+# Untracked model code is absent from "git diff HEAD". Capture only source
+# files, never arbitrary datasets, credentials, ignored files or run outputs.
+_SOURCE = ("py", "pyi", "cpp", "hpp", "c", "h", "cu", "cuh", "rs", "jl", "r",
+           "sh", "ps1", "js", "ts", "tsx", "m", "java", "go")
+_MAX_EXTRA = 8 * 1024 * 1024
 
-    commit = (_run(["rev-parse", "HEAD"]) or "").strip() or "unknown"
-    status = _run(["status", "--porcelain"])
-    dirty = bool(status and status.strip())
-    diff_text = _run(["diff", "HEAD"]) if dirty else None
-    diff_hash = (
-        hashlib.blake2b(diff_text.encode("utf-8"), digest_size=8).hexdigest()
-        if diff_text is not None and dirty
-        else None
-    )
-    return commit, dirty, diff_hash, diff_text
+
+def _snapshot(cwd: Path) -> tuple[str, bool, str | None, str | None, list[str]]:
+    def git(args: list[str], *, new_file: bool = False) -> str:
+        kwargs: dict[str, Any] = {}
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        res = subprocess.run(
+            ["git", *args], cwd=str(cwd), capture_output=True, timeout=8,
+            check=False, **kwargs,
+        )
+        if res.returncode != (1 if new_file else 0):
+            raise ValueError("Git snapshot unavailable")
+        return res.stdout.decode("utf-8")
+
+    commit = "unknown"
+    files: list[str] = []
+    try:
+        cwd = Path(git(["rev-parse", "--show-toplevel"]).rstrip("\r\n"))
+        commit = git(["rev-parse", "--verify", "HEAD"]).strip()
+        names = git(["diff", "--no-ext-diff", "--name-only", "-z", "HEAD", "--"])
+        files = [s for s in names.split("\0") if s]
+        others = git(["ls-files", "--others", "--exclude-standard", "-z", "--",
+                      *(f"*.{s}" for s in _SOURCE)])
+        extra = sorted(s for s in others.split("\0") if s)
+        files.extend(extra)
+        if not files:
+            return commit, False, None, None, []
+        flags = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--full-index"]
+        patches = [git([*flags, "HEAD", "--"])] if names else []
+        if len(extra) > 128:
+            raise ValueError("Too many untracked files")
+        budget = _MAX_EXTRA
+        for rel in extra:
+            path = cwd / rel
+            if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(cwd.resolve()):
+                raise ValueError("Unsafe source path")
+            budget -= path.stat().st_size
+            if budget < 0:
+                raise ValueError("Untracked code exceeds snapshot limit")
+            patches.append(git([*flags, "--no-index", "--", "/dev/null", rel], new_file=True))
+        diff = "".join(patches)
+        if not diff or any(line.startswith(("Binary files ", "Subproject commit "))
+                           for line in diff.splitlines()):
+            raise ValueError("Incomplete patch")
+        digest = hashlib.blake2b(diff.encode("utf-8"), digest_size=8).hexdigest()
+        return commit, True, digest, diff, files
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # Never let an empty or partial patch certify that two sources matched.
+        return commit, True, None, None, files
+
+
+def _git_info(cwd: Path) -> tuple[str, bool, str | None, str | None]:
+    return _snapshot(cwd)[:4]
 
 
 def _hash_file(path: Path) -> str:
@@ -96,7 +122,7 @@ class RunRecorder:
         self.rerun_scope = rerun_scope
 
         cwd = Path(repo_dir).expanduser().resolve() if repo_dir else Path.cwd()
-        self.commit, self.dirty, self.diff_hash, diff_text = _git_info(cwd)
+        self.commit, self.dirty, self.diff_hash, diff_text, self.source_files = _snapshot(cwd)
 
         self.metrics: dict[str, float] = {}
         self.evals: list[dict[str, Any]] = []
@@ -110,9 +136,10 @@ class RunRecorder:
         }
         if self.curves_path.exists():
             raise FileExistsError(f"目录已包含运行曲线：{self.curves_path}")
-        self._flush(create=True)
         if diff_text:
-            (self.run_dir / "uncommitted.diff").write_text(diff_text, encoding="utf-8")
+            with (self.run_dir / "uncommitted.diff").open("xb") as patch:
+                patch.write(diff_text.encode("utf-8"))
+        self._flush(create=True)
 
     def _require_active(self) -> None:
         if self.finished:
@@ -197,6 +224,7 @@ class RunRecorder:
             "commit": self.commit,
             "dirty": self.dirty,
             "diff_hash": self.diff_hash,
+            "source_files": self.source_files,
             "seed": self.seed,
             "params": self.params,
             "metrics": self.metrics,

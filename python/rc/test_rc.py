@@ -58,6 +58,29 @@ class TestRecorder(unittest.TestCase):
             self.assertEqual(len(data["artifacts"]), 1)
             self.assertNotEqual(data["artifacts"][0]["hash"], "missing")
 
+    def test_new_source_is_part_of_version_and_run_outputs_are_not(self) -> None:
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            for args in (["init"], ["-c", "user.name=Demo", "-c", "user.email=demo@example.org",
+                                    "commit", "--allow-empty", "-m", "baseline"]):
+                subprocess.run(["git", *args], cwd=repo, capture_output=True, check=True)
+            code = repo / "模块" / "new layer.py"
+            code.parent.mkdir()
+            (repo / ".env").write_text("not part of code")
+            (repo / ".gitignore").write_text("ignored.py\n")
+            (repo / "ignored.py").write_text("ignore")
+            def record(n):
+                code.write_text(f"scale = {n}\n", encoding="utf-8")
+                run = rc.start(project=str(repo), repo_dir=code.parent)
+                data = json.loads(run.finish().read_text(encoding="utf-8"))
+                self.assertEqual(data["source_files"], ["模块/new layer.py"])
+                self.assertIn(f"+scale = {n}", (run.run_dir / "uncommitted.diff").read_text(encoding="utf-8"))
+                return run.diff_hash
+            first = record(2)
+            self.assertEqual(first, record(2))
+            self.assertNotEqual(first, record(3))
+
     def test_utf8_git_diff_and_chinese_paths_on_windows(self) -> None:
         import subprocess
 

@@ -82,6 +82,7 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
                         result.tab=match p { "matrix"=>11, "conditions"=>12, "decisions"=>13, "traces"=>14, _=>10 };
                         StartPage::Work(shell::Page::Overview)
                     }
+                    Some("experiments_list") => {result.tab=15; StartPage::Work(shell::Page::Overview)}
                     Some("notebook") => {result.tab=5; StartPage::Work(shell::Page::Overview)}
                     Some("subcards") => {result.tab=9; StartPage::Work(shell::Page::Overview)}
                     Some("experiment_canvas") => {result.tab=6; StartPage::Work(shell::Page::Overview)}
@@ -165,9 +166,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     #[cfg(windows)]
     if std::env::args_os().len() == 2 {
-        if let Some(arg) = std::env::args_os().nth(1) {
-            if arg == "--remove-installed-cli" || arg == "--refresh-installed-cli" {
-                cli_setup::maintenance(arg == "--remove-installed-cli")?;
+        if let Some(arg) = std::env::args_os().nth(1).and_then(|s| s.into_string().ok()) {
+            if matches!(arg.as_str(), "--remove-installed-cli" | "--refresh-installed-cli" | "--adopt-installed-cli") {
+                cli_setup::maintenance(&arg)?;
                 return Ok(());
             }
         }

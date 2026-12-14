@@ -1053,9 +1053,9 @@ pub struct ModelVersion {
 }
 
 impl ModelVersion {
-    /// 有未提交改动但拿不到 diff 的，不可复现。
+    /// Legacy recorders hashed the empty patch for untracked-only changes.
     pub fn reproducible(&self) -> bool {
-        !self.dirty || self.diff_hash.is_some()
+        !self.dirty || valid_patch(self.diff_hash.as_deref())
     }
     pub fn is_baseline(&self) -> bool {
         self.parent_id.is_none() && (self.label.is_some() || self.baseline_id.is_some())
@@ -1101,8 +1101,42 @@ pub struct EvalRecord {
     pub created_at: i64,
 }
 
+pub(crate) fn valid_patch(hash: Option<&str>) -> bool {
+    hash.is_some_and(|h| !h.trim().is_empty() && h != "e4a6a0577479b2b4")
+}
+
+/// Immutable evidence from the recorder. A version selected by the user is
+/// a separate assertion and can disagree with this snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecordedCode {
+    pub commit: String,
+    pub dirty: bool,
+    pub diff_hash: Option<String>,
+    #[serde(default)]
+    pub files: Vec<String>,
+}
+impl RecordedCode {
+    pub fn identifiable(&self) -> bool {
+        !matches!(self.commit.trim(), "" | "unknown") &&
+            (!self.dirty || valid_patch(self.diff_hash.as_deref()))
+    }
+    pub fn warning(&self, v: &ModelVersion) -> Option<&'static str> {
+        if !self.identifiable() { return Some("运行缺少可靠的 Git 提交或改动快照，请核对源码"); }
+        let (a,b) = (self.commit.trim(), v.commit.trim());
+        if matches!(b, "" | "unknown") { return Some("关联版本未登记 Git 提交"); }
+        let short = a.len().min(b.len()) >= 7 && (a.starts_with(b) || b.starts_with(a));
+        if a != b && !short { return Some("实际运行的 Git 提交与关联版本不同"); }
+        if self.dirty != v.dirty || self.diff_hash != v.diff_hash {
+            return Some("实际运行的未提交改动与关联版本不同");
+        }
+        None
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Run {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded_code: Option<RecordedCode>,
     pub id: Id,
     pub version_id: Id,
     pub seed: i64,

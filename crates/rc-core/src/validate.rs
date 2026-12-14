@@ -437,7 +437,7 @@ impl Checker<'_> {
                 self.err(&v.id, "版本链成环");
             }
             if !v.reproducible() {
-                self.warn(&v.id, "有未提交改动且没有记录 diff，不可复现");
+                self.warn(&v.id, "未提交改动的快照缺失或为空，无法确认运行代码");
             }
         }
     }
@@ -447,6 +447,9 @@ impl Checker<'_> {
         let mut owners = BTreeMap::new();
         for r in db.runs.values() {
             self.need(&r.id, "version_id", &r.version_id, Kind::Version);
+            if let (Some(code), Some(v)) = (&r.recorded_code, db.versions.get(&r.version_id)) {
+                if let Some(message) = code.warning(v) { self.warn(&r.id, message); }
+            }
             if let Some(parent) = &r.parent_run_id {
                 self.need(&r.id, "parent_run_id", parent, Kind::Run);
             }

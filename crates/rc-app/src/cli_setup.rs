@@ -237,15 +237,17 @@ impl<P: SearchPath> Install<P> {
 }
 
 #[cfg(windows)]
-pub(crate) fn maintenance(remove: bool) -> Result<()> {
+pub(crate) fn maintenance(arg: &str) -> Result<()> {
     let cli = user_install()?;
     if !cli.source.ends_with("resources/rc-cli.bin") {
         return Err("仅安装版支持此操作。".into());
     }
-    if remove {
-        cli.uninstall()
-    } else {
-        cli.refresh()
+    match arg {
+        "--remove-installed-cli" => cli.uninstall(),
+        "--refresh-installed-cli" => cli.refresh(),
+        // Only an explicit migration may take ownership of a manual installation.
+        "--adopt-installed-cli" if cli.state()? == State::Manual => cli.install(true),
+        _ => Err("没有可接管的手动安装。".into()),
     }
 }
 

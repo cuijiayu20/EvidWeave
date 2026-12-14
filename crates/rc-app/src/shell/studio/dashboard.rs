@@ -8,6 +8,7 @@ impl Desk {
         egui::ScrollArea::vertical()
             .id_salt("project-dashboard")
             .show(ui, |ui| {
+                self.daily_start(ui, db, g, &o);
                 for (i, block) in config.panels.iter().enumerate() {
                     ui.push_id(i, |ui| {
                         let title = if !block.title.is_empty() {
@@ -34,46 +35,16 @@ impl Desk {
                         }
                         match block.kind {
                             Stats => {
-                                let cols = if ui.available_width() < 530. { 2 } else { 4 };
-                                let entries = [
-                                    ("研究问题", o.questions, p.hyp),
-                                    ("实验", o.experiments, p.flow),
-                                    ("模型", o.models, p.ok),
-                                    ("观察", o.observations, p.warn),
-                                ];
-                                for (n, ch) in entries.chunks(cols).enumerate() {
-                                    ui.columns(cols, |columns| {
-                                        for (j, (col, (label, count, color))) in
-                                            columns.iter_mut().zip(ch).enumerate()
-                                        {
-                                            let r = panel(col).show(col, |ui| {
-                                                ui.set_width(ui.available_width());
-                                                ui.label(text(*label, 14.).color(p.muted));
-                                                ui.label(
-                                                    text(count.to_string(), 26.)
-                                                        .strong()
-                                                        .color(*color),
-                                                );
-                                            });
-                                            if col
-                                                .interact(
-                                                    r.response.rect,
-                                                    col.scope_id().with(*label),
-                                                    Sense::click(),
-                                                )
-                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                .clicked()
-                                            {
-                                                self.action = Some(match n * cols + j {
-                                                    0 => Go::Mode(Mode::Study),
-                                                    1 => Go::Mode(Mode::Results),
-                                                    2 => Go::Tree(View::Versions),
-                                                    _ => Go::Page(Page::Phenomena),
-                                                });
-                                            }
-                                        }
-                                    });
-                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    for (name, count, action) in [
+                                        ("模型",o.models,Go::Tree(View::Versions)),
+                                        ("实验",o.experiments,Go::Mode(Mode::Results)),
+                                        ("观察",o.observations,Go::Page(Page::Phenomena)),
+                                        ("研究问题",o.questions,Go::Mode(Mode::Study)),
+                                    ] {
+                                        if ui.button(text(format!("{name}   {count}"),13.).color(p.muted)).clicked(){self.action=Some(action);}
+                                    }
+                                });
                             }
                             Progress => {
                                 let t=&o.progress;

@@ -321,6 +321,7 @@ impl App {
                 Page::Overview if opts.tab == 2 => app.tree.show_experiments(),
                 Page::Overview if opts.tab == 3 => app.tree.show_components(None),
                 Page::Overview if opts.tab == 4 => app.tree.analysis=true,
+                Page::Overview if opts.tab == 15 => app.desk.mode=studio::Mode::Results,
                 Page::Overview if opts.tab == 5 => app.desk.mode=studio::Mode::Book,
                 Page::Overview if opts.tab == 6 => app.initial_canvas(studio::Mode::Lab),
                 Page::Overview if opts.tab == 7 => app.initial_canvas(studio::Mode::Compare),
@@ -453,6 +454,7 @@ impl App {
         self.tree_collapsed = false;
         self.book.switch(&root);
         self.desk=Default::default();
+        self.desk.resume=self.prefs.resume.get(&root).cloned();
         self.sheet=None;
         self.project = Some((Store::new(root), db));
         if self.prefs.continue_project_tour && self.pref_dir.is_some() && self.tour.is_none() {
@@ -1662,6 +1664,7 @@ impl eframe::App for App {
                 }
             }
         }
+        self.remember_research();
         self.top_menu(ui);
         if self.rail_hidden {
             #[cfg(target_os = "macos")]

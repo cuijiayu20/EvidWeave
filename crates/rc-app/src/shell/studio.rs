@@ -13,6 +13,7 @@ use theme::{text, Palette};
 mod article;
 mod canvas;
 mod dashboard;
+mod daily;
 mod workbench;
 mod depth;
 mod explorer;
@@ -43,12 +44,12 @@ impl Mode {
         match self {
             Self::Home => "项目总览",
             Self::Study => "问题工作台",
-            Self::Results => "实验视图",
+            Self::Results => "实验记录",
             Self::Lab => "实验画布",
             Self::Compare | Self::Mixed => "工作画布",
             Self::Reasoning => "推理画布",
             Self::Book => "指标明细",
-            Self::Samples => "错误视图",
+            Self::Samples => "异常样本",
             Self::Collections => "分类视图",
             Self::Phenomena => "现象视图",
             Self::Hypotheses => "假设视图",
@@ -75,6 +76,11 @@ pub(super) struct Desk {
     pub(super) view_model: Option<Id>,
     pub(super) view_version: Option<Id>,
     pub(super) view_query: String,
+    pub(super) resume: Option<(Id, usize)>,
+    pub(super) preview: Option<Id>,
+    cards_mode: bool,
+    compare_picks: Vec<Id>,
+    only_pending: bool,
     pub(super) return_to: Option<Mode>,
     pub reader: Option<Id>,
     stack: Vec<Id>,
@@ -119,6 +125,9 @@ pub(super) struct Desk {
 }
 enum Go {
     CommitStudy(Box<rc_core::history::Command>, Option<Id>),
+    Study(Id, usize),
+    Review(Option<Id>,bool),
+    ImportRuns,
     Sample(Id,Option<Id>),
     Dive(Id),
     Explore(Id),
@@ -487,6 +496,35 @@ impl App {
         ui.ctx().request_repaint();
         let mut edit = None;
         match action {
+            Go::Study(id, tab) => {
+                desk.change(Mode::Study);
+                if desk.study.selected != id { desk.study.select(&id); }
+                desk.study.tab = tab.min(4);
+            }
+            Go::Review(id, pending) => {
+                desk.change(Mode::Results);
+                desk.cards_mode=false;
+                desk.only_pending=pending;
+                desk.view_query.clear();
+                desk.view_model=None;
+                desk.view_version=None;
+                desk.preview=id;
+            }
+            Go::ImportRuns => {
+                match store.import_rc_runs(db) {
+                    Ok(ids) => {
+                        let warnings=ids.iter().filter(|id| db.runs.get(*id).is_some_and(|r| {
+                            db.versions.get(&r.version_id).is_some_and(|v| r.recorded_code.as_ref().is_some_and(|code|code.warning(v).is_some()))
+                        })).count();
+                        let msg=if ids.is_empty() { "没有新增运行".into() } else {
+                            format!("已导入 {} 条运行，{} 条需核对源码。请在实验中关联运行。",ids.len(),warnings)
+                        };
+                        desk.notify(ui,&msg);
+                    }
+                    Err(e)=>self.error=Some(e.to_string()),
+                }
+                return;
+            }
             Go::CommitStudy(command,focus) => {
                 match self.history.submit(store, db, *command) {
                     Ok(()) => {
@@ -832,7 +870,7 @@ impl App {
                             desk.collection_filter.clear();
                             desk.notify(ui, match kind {
                                 rc_core::Kind::Hypothesis => "已归档到假设视图",
-                                rc_core::Kind::Anomaly => "已归档到错误视图",
+                                rc_core::Kind::Anomaly => "已归档到异常样本",
                                 rc_core::Kind::Card => "已归档到分类视图",
                                 _ => "已归档到现象视图",
                             });
@@ -918,7 +956,7 @@ impl Desk {
             self.origin_page,
             Some(Page::RunsCompare | Page::Experiments)
         ) {
-            "实验视图"
+            "实验记录"
         } else if self.reason_origin {
             "关联探索"
         } else {
@@ -1084,6 +1122,17 @@ impl Desk {
     }
 
     fn experiment_view(&mut self, ui: &mut Ui, db: &Db, g: &Library) {
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("实验记录");
+            ui.add_space(8.);
+            ui.selectable_value(&mut self.cards_mode, false, "列表");
+            ui.selectable_value(&mut self.cards_mode, true, "卡片");
+            ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
+                if theme::primary_button(ui,"＋ 新建实验").clicked(){self.action=Some(Go::Jump(Jump::EditTree(TreeEdit::Experiment(None))));}
+                if ui.button("导入运行").on_hover_text("扫描当前项目 runs 目录与已登记的外部运行目录").clicked(){ self.action=Some(Go::ImportRuns); }
+            });
+        });
+        ui.add_space(6.);
         let before = (
             self.view_model.clone(),
             self.view_version.clone(),
@@ -1179,29 +1228,29 @@ impl Desk {
             )
         {
             self.selection.clear();
+            if self.view_model != before.0 || self.view_version != before.1 {self.compare_picks.clear();}
+            self.preview=None;
             self.pending_title = None;
             crate::views::graph_canvas::request(ui, crate::views::graph_canvas::Inspect::Close);
         }
-        let items = api::experiment_view(
+        let mut items = api::experiment_view(
             db,
             self.view_model.as_deref(),
             self.view_version.as_deref(),
             &self.view_query,
         );
-        self.selection
-            .retain(|k| items.iter().any(|(id, _)| k == id));
-        ui.horizontal(|ui| {
+        self.selection.retain(|k| items.iter().any(|(id, _)| k == id));
+        if !self.cards_mode {
+            self.review_list(ui, db, g, &mut items);
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
             ui.weak(format!("{} 个实验", items.len()));
-            if self.selection.len() > 1
-                && ui
-                    .link(format!("比较所选 {} 项", self.selection.len()))
-                    .clicked()
-            {
-                self.action = Some(Go::Pair(self.selection.clone()));
+            if ui.add_enabled(self.selection.len()>1,Button::new(format!("比较所选 ({})",self.selection.len()))).clicked(){
+                self.action=Some(Go::Pair(self.selection.clone()));
             }
-            if items.is_empty() {
-                ui.weak("没有符合条件的实验");
-            }
+            ui.weak("按住 Shift 或 Ctrl 多选");
+            if items.is_empty() { ui.weak("没有符合条件的实验"); }
         });
         let version = self.view_version.clone();
         egui::ScrollArea::vertical()
