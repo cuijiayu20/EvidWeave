@@ -1,208 +1,191 @@
 <p align="center">
-  <img src="crates/rc-app/assets/app-icon.png" width="86" alt="研脉">
+  <img src="crates/rc-app/assets/app-icon.png" width="78" alt="研脉">
 </p>
 
 <h1 align="center">研脉 · EvidWeave</h1>
 
 <p align="center">
-  <strong>把研究问题、模型版本、实验结果和判断依据放在同一张画布上。</strong><br>
-  本地保存 · 卡片复用 · 计算图回放 · 可编程总览
+  <strong>面向 AI 研究的本地科研管理工具</strong><br>
+  从研究问题追到代码改动，从一次实验回看当时的判断。
 </p>
 
 <p align="center">
-  <a href="https://github.com/cuijiayu20/EvidWeave/releases/tag/v2.0.12"><img alt="2.0.12" src="https://img.shields.io/badge/release-2.0.12-3955CC"></a>
-  <a href="#macos--apple-silicon"><img alt="macOS Apple Silicon" src="https://img.shields.io/badge/macOS-Apple%20Silicon-303744?logo=apple"></a>
-  <a href="#windows--x64"><img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-0078D4?logo=windows"></a>
-  <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-158366"></a>
+  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.12/EvidWeave-2.0.12-Windows-x64.zip"><strong>下载 Windows x64</strong></a> ·
+  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.12/EvidWeave-2.0.12-macOS-arm64.zip"><strong>下载 macOS Apple Silicon</strong></a> ·
+  <a href="#安装">安装</a> · <a href="#将-cli-加入-path">CLI 加入 PATH</a> · <a href="#试用示例">试用示例</a> ·
+  <a href="#接入-codex">接入 Codex</a> · <a href="docs/guide.md">使用手册</a> ·
+  <a href="CHANGELOG.md">更新记录</a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.12/EvidWeave-2.0.12-macOS-arm64.zip"><strong>下载 Mac 版</strong></a> ·
-  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.12/EvidWeave-2.0.12-Windows-x64.zip"><strong>下载 Windows 版</strong></a> ·
-  <a href="#快速上手">快速上手</a> · <a href="#命令行">CLI</a> ·
-  <a href="skills/evidweave-cli/SKILL.md">AI 技能</a> ·
-  <a href="CHANGELOG.md">更新记录</a> · <a href="https://github.com/cuijiayu20/EvidWeave/issues">反馈</a>
-</p>
+你让 AI 优化检索模块，它交回一版代码，召回率提高了。**它改了分块方式，还是加了重排器？这次评测跑的是哪份代码？下一轮该保留哪一处改动？**
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/compare-dark.png">
-  <img src="docs/images/compare.png" alt="研脉的实验比较示例" width="100%">
-</picture>
+研脉把研究问题、竞争假设、模型版本和实验结果关联起来。改代码前，你能把要检验的假设和允许改动的范围交给 AI。跑完实验后，你能从一个分数查回运行记录、Git 提交、组件和参数，再决定要做哪一组消融。
 
-<p align="center"><sub>历史界面示例 · 在相同样本上复核两组实验，追溯具体评测。</sub></p>
+训练和评测继续用你自己的脚本。研脉在本地保存研究记录，可以单独使用，也可以让 Codex 通过随附的 `rc-cli` 读取项目、整理卡片。
 
-## 为什么用研脉
+## 围绕一个问题管理实验
 
-「这个版本解决了哪个问题？精度提高时，哪些样本反而错了？当初为什么放弃另一条路线？」
+在「领域与理想模型」里梳理已有方法、目标能力和部署限制，也可以从一张异常图或一次复现直接提出问题。问题、假设、实验各有自己的卡片，可以连在一起，也可以把值得深入的现象提炼成子问题。
 
-研脉把一次实验、一条观察、一个模型版本或一张计算图保存为可反复引用的卡片。项目总览挑出今天要看的内容，树负责定位，画布用来组合和比较。研究者决定假设是否成立，并保留当时的依据、负面结果和后续修订。
+下面以[长文本推理演示项目](#试用示例)为例。分数、提交号和源码位置均为**模拟数据**。
 
-| 你想做什么 | 从哪里开始 |
+**为什么模型容易漏掉跨段证据？** 可能是固定长度分块切断了论证，也可能只是检索时取回的候选太少。先设计一个实验区分这两种解释。
+
+1. 在「问题工作台」把跨段漏检的样例挂到这个问题下，分别写下两种假设。勾选两条假设，点击「检验勾选的假设」。
+2. 在「预测矩阵」记录预期。保持 512 token 分块不变，把 `top_k` 从 5 调到 10。第一种解释预计召回率提高不到 5 个百分点，第二种预计至少提高 20 个百分点。
+3. 在「条件与证据」核对同一批 200 道跨段题。`recall@5` 从 51% 升到 54%，只提高了 3 个百分点。这削弱了「只要多取候选就够了」的解释。分块边界的作用还需要单独验证。
+4. 在「决策历史」写下下一步和理由。保留这次效果有限的实验，下次换模型或让另一个 AI 接手时，可以查到当初为什么转向分块和重排。
+
+<img src="docs/images/research-workbench.png" alt="问题工作台同时展示两条假设、预测和跨段召回的观测结果" width="100%">
+
+一次实验可以比较多个基线，一个版本也可以参加多项实验。研脉分别保留计划版本和实际运行。看到结果后再填写的预测会标为事后补记。
+
+## AI 到底改了什么
+
+打开「版本树」，找到本次实验实际使用的模型版本，查看「相比父版本」。这里按**实际派生关系**比较组件、连线和参数。比如下面的 v1 和 v2 都从原模型出发，v3 才是从 v2 派生的消融版。
+
+| DenseRAG 版本 | 从哪版改 | 记录中的改动 | Git 提交 | 跨段 recall@5 |
+| --- | --- | --- | --- | ---: |
+| 原模型 | — | 固定分块，`top_k = 5` | `a100001` | 51% |
+| v1 | 原模型 | 只把 `top_k` 从 5 调到 10 | `a100001` | 54% |
+| v2 | 原模型 | 换成语义分段器，增加跨段重排器 | `a200009` | 88% |
+| v3 | v2 | 保留语义分段器，移除重排器 | `a200010` | 71% |
+
+**同一个 Git 提交也能跑出两个结果。** 原模型和 v1 的差别在运行参数里。v2 同时改了两处，仅凭 51% → 88% 无法判断重排器贡献了多少。比较 v2 和 v3，移除重排器后召回率下降了 17 个百分点。完整方案的 P95 延迟却达到 268 ms，超过项目设定的 220 ms 上限。下一轮可以保留语义分段，单独测试更轻量的重排器。
+
+<img src="docs/images/version-changes.png" alt="DenseRAG v2 的版本报告列出替换的分段器、新增的重排器、代码位置及待核对参数" width="100%">
+
+| 想核实什么 | 在研脉里看哪里 |
 | --- | --- |
-| 打开项目就看到待测实验和重点卡片 | 在项目总览按需排列区块，用 CLI 或 AI 调整 |
-| 从模型回查实验 | 版本树中选版本，查看框架和该版本的关联记录 |
-| 对比两个实验 | 将实验和比较卡放在同一画布，连接两个输入 |
-| 记录错误样本和分析 | 打开卡片详情，上方填写属性，下方粘贴文字、截图或表格 |
-| 解释梯度如何传播 | 打开计算图卡片，播放前向、反向，暂停或逐步查看 |
-| 与他人分享研究数据 | 设置中导出空间备份或实验 CSV，按需连接 WebDAV |
+| 具体改了哪个函数？ | 在「方法与架构」沿组件进入子模块。示例中的分段器对应 `rag/semantic_chunker.py:42`，重排器对应 `rag/reranker.py:19`。设置「项目源码位置」后可以预览本地代码，查看旧版时先核对本地提交。 |
+| 计划和实际用的一样吗？ | 对照实验计划、实际运行的配置、权重和日志。比如计划里学习率是 `5e-5`，运行配置是 `1e-4`，把两个值和来源都留下，按实际运行解释结果。比较父子版本时，只在一侧有值的参数会列为待核对。 |
+| 总分上升，哪些样本仍然失败？ | 从实验报告回看切片、评测条件和异常样本。可以给错误图像画框，保留反例，再决定哪些样本值得归为同一种模式。 |
+| 哪一步开始出现异常？ | 在「实测计算图」点算子，查看轨迹提供的节点统计、梯度和源码位置。没有实测轨迹时，结构动画只演示数据依赖。 |
+
+**这些记录从哪里来？** 组件差异依赖已保存的结构快照和源码映射。Git 和运行信息可以由外部脚本记录，也可以根据已有配置、日志和提交补录。研脉不会后台监控 AI 的每次编辑，也无法凭一条提交号判断谁改了哪行代码。
 
 ## 安装
 
-### macOS · Apple Silicon
+- **Windows x64**　下载 [Windows 压缩包](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.12/EvidWeave-2.0.12-Windows-x64.zip)，解压到固定目录，双击 `EvidWeave.exe`。同一文件夹中有 `rc-cli.exe`。
+- **macOS · Apple Silicon**　下载 [Mac 压缩包](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.12/EvidWeave-2.0.12-macOS-arm64.zip)，解压后把 `EvidWeave.app` 拖进「应用程序」。
 
-1. 下载 [EvidWeave 2.0.12 (macOS arm64)](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.12/EvidWeave-2.0.12-macOS-arm64.zip)，解压并将「研脉.app」拖入「应用程序」。
-2. 升级时先用旧版导出空间备份，退出旧应用后替换应用包。项目和偏好保存在应用包之外。
-3. 打开研脉，选择原来的空间或新建项目。该包采用本地签名，未经 Apple 公证。如系统限制运行，请先核对[发布页](https://github.com/cuijiayu20/EvidWeave/releases/tag/v2.0.12)的 `SHA256SUMS.txt` 和来源，或自行构建。
+首次打开 2.0.12，可以用「新手引导」做一次雨天漏检实验。这个独立练习不会写入项目，按 Esc 可跳过，左栏可重看。正式使用时，一个工作区可以管理多个项目。
 
-### Windows · x64
+升级前先导出空间备份，退出旧版后替换程序。外链文件、源码仓库、原始运行目录和模型权重请另行备份。Windows 包未做商业代码签名，Mac 包使用本地签名、未经 Apple 公证。可在[发布页](https://github.com/cuijiayu20/EvidWeave/releases/tag/v2.0.12)核对 `SHA256SUMS.txt`。
 
-1. 下载 [EvidWeave 2.0.12 (Windows x64)](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.12/EvidWeave-2.0.12-Windows-x64.zip)，解压到任意目录，双击运行 `EvidWeave.exe`（便携目录内同时附带 `rc-cli.exe` 与配套 AI 技能）。
-2. 升级时先用旧版导出空间备份，关闭应用后替换目录即可。偏好与默认空间保存在 `%LOCALAPPDATA%\EvidWeave`。
-3. 该包未经商业代码签名。如 Windows Defender SmartScreen 提示未知发布者，请先用 `Get-FileHash .\EvidWeave-2.0.12-Windows-x64.zip -Algorithm SHA256` 核对[发布页](https://github.com/cuijiayu20/EvidWeave/releases/tag/v2.0.12)的 `SHA256SUMS.txt`，确认无误后再运行，或自行从源码构建。
+### 将 CLI 加入 PATH
 
-### 从源码构建
+**Windows**
 
-#### macOS
-
-需要 Rust 稳定版、Cargo 和 macOS 命令行开发工具。在终端执行以下命令。
-
-```sh
-git clone --branch main https://github.com/cuijiayu20/EvidWeave.git
-cd EvidWeave
-sh scripts/package-macos.sh release
-open target/release/EvidWeave.app
-```
-
-#### Windows x64
-
-需要 Rust 稳定版（MSVC 或 GNU + MinGW-w64 工具链）。在 PowerShell 执行以下命令即可生成便携目录与压缩包（内含 `EvidWeave.exe`、`rc-cli.exe` 与配套技能）：
+1. 在文件资源管理器中打开 `rc-cli.exe` 所在文件夹，按 `Ctrl + L`、`Ctrl + C` 复制文件夹路径。
+2. 在开始菜单搜索并打开「编辑账户的环境变量」。在「用户变量」中选中 `Path`，点击「编辑」→「新建」，粘贴刚才的路径，逐层点击「确定」。
+3. 完全退出并重新打开终端和 Codex。在 PowerShell 中运行以下命令。
 
 ```powershell
-git clone --branch main https://github.com/cuijiayu20/EvidWeave.git
-cd EvidWeave
-powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 release
-.\target\release\EvidWeave-2.0.12-Windows-x64\EvidWeave.exe
+where.exe rc-cli
+rc-cli --version
 ```
 
-> 提示：Windows 下快捷键将 `⌘` 对应为 `Ctrl`、`⌥` 对应为 `Alt`（如 `Ctrl+K` 搜索、`Ctrl+,` 设置、`Ctrl+Z` 撤销、`Ctrl+Y` / `Ctrl+Shift+Z` 重做、`Ctrl+O` 打开空间）。应用数据默认保存在 `%LOCALAPPDATA%\EvidWeave`。安装 AI 技能可执行 `powershell -ExecutionPolicy Bypass -File scripts/install-skill.ps1`。
+**macOS（zsh）**
 
-也可单独构建 CLI，执行 `cargo build --locked --release -p rc-cli`。仓库中的命令行程序和桌面应用共用同一个 Rust 后端。
-
-## 第一次使用
-
-首次打开 2.0.12 时，启动动画后会出现「新手引导」。在 WeatherOVD 的模拟场景中，把一次漏检写成研究问题，挑选假设，调整检测阈值，写下预测，再对照正确检出和误检的变化。
-
-这段练习使用临时示例，退出后不保存练习内容，也不改动已有项目。可随时按 Esc 跳过，或从左侧「新手引导」重新开始。完成后可返回原页面、进入当前项目的问题工作台，或在未打开项目时新建项目。
-
-## 从研究问题开始
-
-打开项目后，在左栏点「问题工作台」。新建研究问题，或从问题树选一条已有问题。以下操作都在本机项目里完成。
-
-1. 在「研究概览」添加假设或关联已有现象、实验。勾选需要区分的几种解释，点「检验勾选的假设」，在实验计划中选择模型版本。
-2. 在「预测矩阵」的实验行和假设列交叉处填写预测。结果回来后关联本实验的观察，逐条选择符合、相反或无法判断。已有结果后补写的预测会标记为事后补记。旧预测只有在对应观察能定位到具体实验时才进入表格。
-3. 在「条件与证据」筛选版本、切片和指标，查看每条判定的边界。点「据此记录决策」保留理由及适用条件，也可以在「决策历史」关联版本。局部排除不会全局隐藏其他解释。
-4. 有运行轨迹时，打开「实测计算图」。点算子查看节点统计与代码位置。动画演示依赖方向，真实梯度由轨迹提供。跨版本对照限于同一基线、组件、样本和计算目标，按算子 ID 和操作类型对齐。
-
-首页的「实验实测」要求该实验已有评测且全部计划版本都有已完成的非参考运行及评测。「计划基线」按每项实验分别统计。「对照与消融」检查是否有两组实测，消融还检查同一方案及基线的完整与消融版本。「已作判定」要求假设的每个关联实验都已有判定。仍需由研究员检查控制变量和结论是否成立。
-
-## 从一张实验卡开始
-
-以下示例对应 2.0.12。请先从发布包获取 `rc-cli` 或从源码构建，再运行下列命令。命令创建一个全新的演示空间，不修改已有项目。
+在终端执行以下命令。如果重命名过应用，请替换下面的应用名。
 
 ```sh
-RC="$PWD/target/release/rc-cli"
-DEMO="$(mktemp -d)"
-"$RC" demo "$DEMO"
-P="$DEMO/projects/long-context-demo"
-PLAN="$(mktemp)"
-"$RC" ai "$P" example --json > "$PLAN"
-"$RC" ai "$P" preview "@$PLAN" --json
-"$RC" ai "$P" apply "@$PLAN" --json
-"$RC" ai "$P" get exp_distinguish --json
-printf '在研脉中打开空间 %s\n' "$DEMO"
+path_line='export PATH="/Applications/EvidWeave.app/Contents/MacOS:$PATH"'
+grep -Fqx "$path_line" ~/.zshrc 2>/dev/null || echo "$path_line" >> ~/.zshrc
+source ~/.zshrc
+command -v rc-cli
+rc-cli --version
 ```
 
-打开「固定切分 vs 扩大 top_k 预算区分实验」。报告开头直接列出参照和实测版本，下方表格对齐结果。跨段 200 题中，预算翻倍后召回率从 0.51 升到 0.54。在同一篇文章里读完整结果、条件、误差与结论。外部结果卡显示来源实验，用于可视化和对比。代码溯源可查仓库、Git 提交号、GitHub 编号、改动、配置和来源。AI 和用户都能按证据补写，未知值保留为未记录。
+## 试用示例
 
-| 想做什么 | 入口 |
-| --- | --- |
-| 看全部同类卡片 | 分类视图按实际类别筛选，覆盖研究记录、功能卡和自定义归纳。实验、现象、假设、错误和方法各有专门入口。 |
-| 查看原始证据 | 实验视图选模型与版本，单击读报告，双击进入子层。版本卡可直接打开方法框架。 |
-| 对照结果 | 实验画布已有两项实验、进度与失败样例。拖入比较卡，把输入卡右侧圆点连到比较卡。 |
-| 追踪解释 | 推理画布展示假设、观察和比较。关联探索只读展示直接联系。 |
-| 整理与复用 | 分类视图选择「自定 · 证据复核」，把已归档的卡复制回实验画布，来源和笔记不变。 |
-| 自由组合 | 工作画布可混放各类卡片。按 Shift 框选后选择「归纳 / 组卡」，按需取名、分类、归档。 |
-
-打开派生版本时，先看「相比父版本」。颜色和文字标出新增、移除、修改的组件及参数前后值。只有一边有记录的参数收在待核对项里。现象报告可直接回查来源实验和实际版本。详见[必要属性与关联](skills/evidweave-cli/references/relations.md)和[补录参数示例](skills/evidweave-cli/references/cards.md)。
-
-**框选与关系卡**　按住 Ctrl 或 ⌘ 从画布空白处拖出选择框。拖动任一选中卡可成组移动，Delete 只移出当前层。右键将所选存为关系卡，或右键单卡将整组连线存为关系卡。拖入另一张画布后右键「还原为子卡片」。原卡、连线与标签共用。
-
-## 快速上手
-
-1. 打开项目。首页展示研究计数、实测进度、最近实验、计算图和最近观察。
-2. 从「项目总览」标题的下拉菜单选「新建计算图示例」。这会在当前项目新建一张标为示例的卡片。
-3. 点击「播放」，观察 `y = wx + b`、`L = y²`。示例中 `x = 3`、`w = 2`、`b = -1`，故 `y = 5`，`L = 25`，权重梯度为 `30`。从「梯度回传」可以直接进入反向过程。
-4. 打开「实验视图」，按模型或版本查看自动排列的关联实验。同一实验只出现一次。单击卡片查看属性和写笔记，双击进入子层。按住 Shift 点选多张实验卡，再点「比较所选」。右键选「复制到实验画布」可自由摆放同一张卡，属性与笔记共用。重复复制会定位到已有卡片。
-5. 在左侧滚动导航切换工作画布、推理画布或实验画布，从下方卡片列表拖入已有卡片。单击在右侧写笔记，双击普通卡进入子层。在「模型与版本」按模型展开，双击版本查看对应框架。通过「关联探索」只读查看直接联系，双击邻居切换中心。右键卡片打开「关联记录」，点选目标后可在右侧写笔记，再点「插入当前画布」。已有卡会显示「定位到卡片」。拖圆点到另一张卡连线，双击线写关系，右键可清空文字。断开手动连线或功能卡输入时，右键线身或输入圆点，核对两端名称后选择「断开这条线」。已有研究关系上的文字作为备注保存。拖卡片本体重叠可组合。方法画布右键空白处可添加模块或步骤。用 `[[卡片名]]` 引用其他卡片。粘贴的截图保存到项目资料，可被多张卡引用。
-6. 按 `⌘,` 打开设置，查找源码目录、项目命令和备份选项。
-
-**结构图和实测需要分开解读。** 已有模型结构按依赖关系播放。定义了输入值、算子和求导目标的标量算例会计算数值与梯度。真实训练轨迹由已有运行记录提供。详见[计算图格式](skills/evidweave-cli/references/flow.md)。
-
-## 命令行
-
-应用已内置 `rc-cli`。从「设置 → 命令行与 AI」复制项目路径，替换下面的 `P`。以下命令使用同一个终端会话。
+在 PowerShell 或 macOS 终端里运行以下命令。若主目录下已有 `EvidWeave-Demo`，请把两行命令中的目录名一起换成新名称。
 
 ```sh
-RC="/Applications/研脉.app/Contents/MacOS/rc-cli"
-P="/你的项目目录"
-"$RC" ai --help
-"$RC" overview "$P" --json
-"$RC" ai "$P" list --search "计算图" --json
+rc-cli demo "$HOME/EvidWeave-Demo"
+rc-cli ai "$HOME/EvidWeave-Demo/projects/long-context-demo" get mv_a2 --json
 ```
 
-生成一份使用当前项目修订号的示例计划并预览。全新长文本演示项目包含三种画布和归档示例，其他项目提供计算图与总览示例。预览只读取项目。
+在研脉左上角选择「管理空间 → 打开空间」，打开主目录下的 `EvidWeave-Demo`。从「问题工作台」查看两条预测，再到「版本树」查看 DenseRAG 的分支。上面命令返回的 `report` 是 v2 的版本报告，`traceability` 包含提交号和组件源码位置。
+
+## 接入 Codex
+
+1. [下载配套技能](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.12/evidweave-cli-2.0.12.zip)，把解压后的 `evidweave-cli` 文件夹放进 Codex 的技能目录。默认位置为 Windows 的 `%USERPROFILE%\.codex\skills` 或 macOS 的 `~/.codex/skills`。重新打开 Codex 会话。
+2. 从研脉「设置 → 命令行与 AI」复制项目路径。需要核对代码时，同时提供模型仓库的位置。若 Codex 找不到命令，可直接提供 `rc-cli` 的完整路径。
+3. 选择下面一段交给 Codex，把方括号内的内容替换成你的项目资料。
+
+**动手前，先让 AI 查清楚这轮要验证什么。**
+
+```text
+用 $evidweave-cli 读取 [研脉项目路径]，围绕 [研究问题] 查之前的实验。
+列出已试过的方案、失败条件和仍有分歧的解释。结合 [源码仓库路径]，
+指出这轮要从哪个版本出发，建议只改哪个组件，哪些参数必须固定，
+以及什么结果会让我们放弃这个解释。先给方案，不改代码和记录。
+```
+
+**实验后，核对 AI 实际交付的改动。**
+
+```text
+用 $evidweave-cli 读取 [研脉项目路径] 中的 [实验名]。
+对照 [Git diff、运行配置和评测结果]，逐项列出计划改动、实际改动和出处。
+写清文件、函数、参数前后值、运行提交与评测条件。保留退化和失败样例。
+缺失信息标为未记录，冲突值并列。先预览准备补到实验卡上的内容。
+```
+
+[配套技能](skills/evidweave-cli/SKILL.md)通过 `rc-cli ai` 读取记录、预览修改并按授权更新卡片、画布和项目总览。模型代码仍在你的代码仓库里修改。原始运行、评测和研究判定由各自的记录入口维护。
+
+<details>
+<summary>手动查询、预览和提交卡片修改</summary>
+
+以下命令在项目目录中执行，`plan.json` 是按[计划格式](skills/evidweave-cli/references/plan.md)准备的修改文件。
 
 ```sh
-PLAN="$(mktemp)"
-"$RC" ai "$P" example --json > "$PLAN"
-"$RC" ai "$P" preview "@$PLAN" --json
+rc-cli ai . list --search "top_k" --json
+rc-cli ai . overview --json
+rc-cli ai . preview "@plan.json" --json
 ```
 
-决定保存示例后再执行 `"$RC" ai "$P" apply "@$PLAN" --json`。回到应用后可从总览标题菜单选择「刷新卡片与总览」。如果期间项目已经变化，先重新读取并合并修改。
+确认预览后运行 `rc-cli ai . apply "@plan.json" --json`。如果项目已经变化，重新读取受影响的卡片并合并改动。回到桌面端，从总览标题菜单选择「刷新卡片与总览」。
 
-### 定制总览
+</details>
 
-用 `ai "$P" overview --json` 获取 `revision` 和 `config`，调整区块顺序、标题和条数。下面是一个区块配置示例，完整请求见[计划格式](skills/evidweave-cli/references/plan.md)。
+## 把实际运行的代码和结果记下来
 
-```json
-{
-  "title": "本周研究",
-  "panels": [
-    {"kind": "progress"},
-    {"kind": "pending", "title": "等待验证", "limit": 5},
-    {"kind": "observations", "title": "最近发现"},
-    {"kind": "computations"}
-  ]
-}
+已有实验可以从配置、日志、评测表和 Git 差异开始整理。新实验可以在训练或评测脚本里接入 [Python 记录器](python/rc/recorder.py)。将本仓库的 `python/` 目录加入 `PYTHONPATH`，在模型仓库中调用下面的代码，变量取自你的评测脚本。
+
+```python
+import rc
+
+run = rc.start(
+    project=project_dir,           # 研脉项目目录
+    repo_dir=model_repo,           # 实际执行的模型代码仓库
+    version_id=version_id,         # 项目中已有的模型版本 ID
+    params={"top_k": cfg.top_k},
+    seed=seed,
+)
+
+# 在这里运行你的评测，取得 recall_at_5 和 sample_count
+run.log_eval(
+    dataset_id=dataset_id, dataset_version=dataset_version,
+    slice_id="cross_boundary", slice_version=1,
+    metric="recall@5", value=recall_at_5, sample_count=sample_count,
+    protocol="exact_span_match", eval_script_version=eval_version,
+)
+run.finish()
 ```
 
-计数和卡片列表来自项目实时数据。用 `pinned` 指定已有卡片，用 `reset_overview` 恢复默认总览。
+在终端执行 `rc-cli import-rc "研脉项目目录"`，回到实验记录关联这次运行。记录器在 `rc.start()` 时读取当前 Git 提交和工作区状态，非空的 `git diff HEAD` 会保存为 `uncommitted.diff`。未被 Git 跟踪的新文件不包含在这份差异中。请另外保留这些文件及原始运行目录。
 
-## AI 技能
+## 从源码构建
 
-[下载独立技能包](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.12/evidweave-cli-2.0.12.zip)，把解压后的 `evidweave-cli` 目录放入客户端的技能目录。也可以在源码仓库中执行 `sh scripts/install-skill.sh`（macOS / Linux）或 `powershell -ExecutionPolicy Bypass -File scripts/install-skill.ps1`（Windows）安装到 Codex。重新打开客户端会话后，可直接提出研究需求。
+使用 Rust 稳定版，在仓库根目录执行对应命令。Windows 需要 MSVC 或 MinGW-w64，macOS 需要命令行开发工具。
 
-> 用 $evidweave-cli 把本周待测实验放到总览顶部，保留已有置顶卡。根据我给的模型说明创建一张计算图，讲清楚哪条路径阻断了梯度。先给我看预览。
+| 平台 | 打包桌面程序 | 安装仓库中的 Codex 技能 |
+| --- | --- | --- |
+| Windows PowerShell | `powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 release` | `powershell -ExecutionPolicy Bypass -File scripts/install-skill.ps1` |
+| macOS 终端 | `sh scripts/package-macos.sh release` | `sh scripts/install-skill.sh` |
 
-技能遵循[实验文章模板](skills/evidweave-cli/references/experiment-report.md)，只通过 `rc-cli ai` 修改卡片、画布和总览。2.0.2 支持推理画布、连线文字以及[画布编排和组卡](skills/evidweave-cli/references/canvas.md)。该入口会拒绝混入其他操作的计划。CLI 还包含供维护者使用的完整命令。需要在系统层面限制第三方代理时，应单独限制其文件和命令权限。
+默认输出目录为 `target/release/`。仅构建 CLI 可运行 `cargo build --locked --release -p rc-cli`。
 
-## 数据与开发
-
-- `rc-core` 负责数据、关系、卡片、总览、计算图和原子写入。
-- `rc-app` 负责原生桌面交互、画布、记录页与动画。
-- `rc-cli` 提供项目查询、计划预览与提交。`skills/evidweave-cli` 是同版本的 AI 使用说明。
-- 空间备份包含托管资料。外链文件、代码仓库、原始运行目录和模型权重请单独备份。恢复操作创建独立空间。
-
-参考 [Grafana 的面板模型](https://github.com/grafana/grafana/blob/main/public/app/features/dashboard/state/DashboardModel.ts)、[micrograd 的反向传播](https://github.com/karpathy/micrograd/blob/master/micrograd/engine.py)、[React Flow 的边动画](https://reactflow.dev/examples/edges/animating-edges)、[GitHub CLI](https://github.com/cli/cli)、[OpenAI Skills](https://github.com/openai/skills) 和 [AFFiNE](https://github.com/toeverything/AFFiNE)。
-
-[MIT 许可证](LICENSE)
+[使用手册](docs/guide.md) · [实验报告模板](skills/evidweave-cli/references/experiment-report.md) · [版本与参数记录](skills/evidweave-cli/references/cards.md) · [画布与组卡](skills/evidweave-cli/references/canvas.md) · [计算图](skills/evidweave-cli/references/flow.md) · [反馈问题](https://github.com/cuijiayu20/EvidWeave/issues) · [MIT 许可证](LICENSE)
