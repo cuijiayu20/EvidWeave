@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.12/EvidWeave-2.0.12-Windows-x64.zip"><strong>下载 Windows x64</strong></a> ·
-  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.12/EvidWeave-2.0.12-macOS-arm64.zip"><strong>下载 macOS Apple Silicon</strong></a> ·
+  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.13/EvidWeave-2.0.13-Windows-x64.zip"><strong>下载 Windows x64</strong></a> ·
+  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.13/EvidWeave-2.0.13-macOS-arm64.zip"><strong>下载 macOS Apple Silicon</strong></a> ·
   <a href="#安装">安装</a> · <a href="#将-cli-加入-path">CLI 加入 PATH</a> · <a href="#试用示例">试用示例</a> ·
   <a href="#接入-codex">接入 Codex</a> · <a href="docs/guide.md">使用手册</a> ·
   <a href="CHANGELOG.md">更新记录</a>
@@ -66,12 +66,12 @@
 
 ## 安装
 
-- **Windows x64**　下载 [Windows 压缩包](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.12/EvidWeave-2.0.12-Windows-x64.zip)，解压到固定目录，双击 `EvidWeave.exe`。同一文件夹中有 `rc-cli.exe`。
-- **macOS · Apple Silicon**　下载 [Mac 压缩包](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.12/EvidWeave-2.0.12-macOS-arm64.zip)，解压后把 `EvidWeave.app` 拖进「应用程序」。
+- **Windows x64**　下载 [Windows 压缩包](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.13/EvidWeave-2.0.13-Windows-x64.zip)，解压到固定目录，双击 `EvidWeave.exe`。同一文件夹中有 `rc-cli.exe`。
+- **macOS · Apple Silicon**　下载 [Mac 压缩包](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.13/EvidWeave-2.0.13-macOS-arm64.zip)，解压后把 `EvidWeave.app` 拖进「应用程序」。
 
-首次打开 2.0.12，可以用「新手引导」做一次雨天漏检实验。这个独立练习不会写入项目，按 Esc 可跳过，左栏可重看。正式使用时，一个工作区可以管理多个项目。
+首次打开研脉时，可以用「新手引导」做一次雨天漏检实验。这个独立练习不会写入项目，按 Esc 可跳过，左栏可重看。正式使用时，一个工作区可以管理多个项目。
 
-升级前先导出空间备份，退出旧版后替换程序。外链文件、源码仓库、原始运行目录和模型权重请另行备份。Windows 包未做商业代码签名，Mac 包使用本地签名、未经 Apple 公证。可在[发布页](https://github.com/cuijiayu20/EvidWeave/releases/tag/v2.0.12)核对 `SHA256SUMS.txt`。
+升级前先导出空间备份，退出旧版后替换程序。外链文件、源码仓库、原始运行目录和模型权重请另行备份。Windows 包未做商业代码签名，Mac 包使用本地签名、未经 Apple 公证。可在[发布页](https://github.com/cuijiayu20/EvidWeave/releases/tag/v2.0.13)核对 `SHA256SUMS.txt`。
 
 ### 将 CLI 加入 PATH
 
@@ -111,7 +111,7 @@ rc-cli ai "$HOME/EvidWeave-Demo/projects/long-context-demo" get mv_a2 --json
 
 ## 接入 Codex
 
-1. [下载配套技能](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.12/evidweave-cli-2.0.12.zip)，把解压后的 `evidweave-cli` 文件夹放进 Codex 的技能目录。默认位置为 Windows 的 `%USERPROFILE%\.codex\skills` 或 macOS 的 `~/.codex/skills`。重新打开 Codex 会话。
+1. [下载配套技能](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.13/evidweave-cli-2.0.13.zip)，把解压后的 `evidweave-cli` 文件夹放进 Codex 的技能目录。默认位置为 Windows 的 `%USERPROFILE%\.codex\skills` 或 macOS 的 `~/.codex/skills`。重新打开 Codex 会话。
 2. 从研脉「设置 → 命令行与 AI」复制项目路径。需要核对代码时，同时提供模型仓库的位置。若 Codex 找不到命令，可直接提供 `rc-cli` 的完整路径。
 3. 选择下面一段交给 Codex，把方括号内的内容替换成你的项目资料。
 

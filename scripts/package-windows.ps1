@@ -21,7 +21,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 }
 
 # Read workspace version from Cargo.toml.
-$Version = "2.0.12"
+$Version = "2.0.13"
 $CargoToml = Get-Content (Join-Path $RepoRoot "Cargo.toml") -Raw
 if ($CargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
     $Version = $Matches[1]
