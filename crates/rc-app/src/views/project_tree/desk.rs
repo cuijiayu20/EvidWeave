@@ -222,7 +222,7 @@ impl ProjectTree {
                 });
             }
             for orphan in tree.iter().filter(|row|row.experiment.is_none()) {
-                self.render(ui,orphan,"Experiments",0,None,jump,searching);
+                self.render(ui,orphan,"Experiments",0,None,jump,searching,None);
             }
             ui.add_space(6.);
         });

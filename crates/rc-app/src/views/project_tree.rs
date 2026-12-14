@@ -92,6 +92,12 @@ impl Branch {
             open: false,
         }
     }
+    fn model_card(&self) -> Option<&str> {
+        if self.kind == "基线" {
+            return self.key.strip_prefix("基线:");
+        }
+        self.tools.as_ref().map(|tools| tools.version.as_str())
+    }
     fn label(&self) -> &'static str {
         if matches!(self.target, Some(Jump::ModelTree(_))) { return "模型"; }
         match self.kind {
@@ -163,7 +169,7 @@ fn map_for_version(map: &rc_core::MethodMap, v: &rc_core::ModelVersion) -> bool 
         || map.mappings.iter().any(|m| m.version_id == v.id)
 }
 
-/// Version names open the drawing for that exact version, never a sibling's.
+/// Resolve the drawing for this exact version, never a sibling's.
 pub(crate) fn architecture(db: &Db, id: &str) -> Option<Jump> {
     let v = db.versions.get(id)?;
     let map = db.method_maps.values().filter(|m| map_for_version(m, v))
@@ -765,8 +771,34 @@ fn distinguish_siblings(rows: &mut [Branch]) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ModelCards<'a> {
+    db: &'a Db,
+    space: &'a Db,
+}
+
+impl ModelCards<'_> {
+    fn menu(self, ui: &mut Ui, id: &str) {
+        use crate::views::graph_canvas::{self, Inspect};
+        graph_canvas::related(ui, self.db, self.space, vec![id.to_owned()]);
+        if ui.button("打开写作").clicked() {
+            graph_canvas::request(ui, Inspect::Edit(id.to_owned()));
+            ui.close();
+        }
+        if ui.button("进入子卡").clicked() {
+            graph_canvas::request(ui, Inspect::Dive(id.to_owned()));
+            ui.close();
+        }
+        if ui.button("全部卡片").on_hover_text("包括尚未关联到任何模型的卡片").clicked() {
+            graph_canvas::request(ui, Inspect::AllCards);
+            ui.close();
+        }
+        ui.separator();
+    }
+}
+
 struct MiniState<'a> {
-    switch_experiment_version: bool,
+    cards: Option<ModelCards<'a>>,
     palette: Palette,
     selected: Option<&'a str>,
     searching: bool,
@@ -1059,11 +1091,22 @@ impl ProjectTree {
 
     /// The sidebar reuses the overview's branch keys. Only scroll position and
     /// the last automatic reveal are local to the compact view.
-    pub(crate) fn mini(&mut self, ui: &mut Ui, db: &Db, current: Option<&str>, stay_on_experiments: bool) -> Option<Jump> {
+    pub(crate) fn mini(&mut self, ui: &mut Ui, db: &Db, space: &Db, current: Option<&str>) -> Option<Jump> {
+        self.compact(ui, db, space, current, false)
+    }
+
+    pub(crate) fn side_versions(&mut self, ui: &mut Ui, db: &Db, space: &Db, current: Option<&str>) -> Option<Jump> {
+        self.compact(ui, db, space, current, true)
+    }
+
+    fn compact(&mut self, ui: &mut Ui, db: &Db, space: &Db, current: Option<&str>, versions_only: bool) -> Option<Jump> {
         let mut jump = None;
         let project = db.project.as_ref()?;
         let mut view = self.current_view(db);
         if view==View::Components {view=View::Versions;}
+        if versions_only {
+            view = View::Versions;
+        } else {
         theme::segmented_bar(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.;
@@ -1084,6 +1127,7 @@ impl ProjectTree {
                 }
             });
         });
+        }
         ui.add_space(3.);
         ui.horizontal(|ui| {
             let clear = !self.query.is_empty();
@@ -1142,7 +1186,7 @@ impl ProjectTree {
                     });
                 }
                 let state = MiniState {
-                    switch_experiment_version: view==View::Versions && stay_on_experiments,
+                    cards: (view == View::Versions).then_some(ModelCards { db, space }),
                     palette: p,
                     selected: selected.as_deref(),
                     searching,
@@ -1278,19 +1322,20 @@ impl ProjectTree {
             } else {
                 format!("{} · {}\n{}", item.label(), item.title, item.note)
             };
-            let response = response.on_hover_text(if state.switch_experiment_version && item.tools.is_some() {
-                format!("{detail}\n查看它参与的实验")
+            let card = state.cards.zip(item.model_card());
+            let response = response.on_hover_text(if card.is_some() {
+                format!("{detail}\n{}", crate::views::graph_canvas::CARD_HINT)
             } else if item.label() == "模型" {
                 format!("{detail}\n点击查看版本树")
             } else if item.experiment.is_some() {
                 format!("{detail}\n点击查看实验结果，右键管理实验")
             } else { detail });
             let mut dest = None;
-            if response.clicked() {
+            if let Some((_, id)) = card {
+                crate::views::graph_canvas::card_click(ui, &response, id);
+            } else if response.clicked() {
                 if item.toggles_on_click() { toggle = true; }
-                else if state.switch_experiment_version && item.tools.is_some() {
-                    dest = item.tools.as_ref().map(|tools| Jump::VersionExperiments(tools.version.clone()));
-                } else { dest = item.target.clone(); }
+                else { dest = item.target.clone(); }
             }
             if matches!(dest, Some(Jump::ModelTree(_))) {
                 // A previously collapsed descendant must not hide a later version.
@@ -1299,8 +1344,9 @@ impl ProjectTree {
                 open = true;
                 self.set_branch_open(&key, true, state.searching);
             }
-            if !item.actions.is_empty() || item.tools.is_some() {
+            if card.is_some() || !item.actions.is_empty() || item.tools.is_some() {
                 response.context_menu(|ui| {
+                    if let Some((cards, id)) = card { cards.menu(ui, id); }
                     if let Some(tools) = &item.tools { tools.menu(ui, &mut dest); }
                     for (name, target) in &item.actions {
                         if ui.button(name).clicked() {
@@ -1363,10 +1409,10 @@ impl ProjectTree {
 
     #[cfg(test)]
     pub fn show(&mut self, ui: &mut Ui, db: &Db) -> Option<Jump> {
-        self.home(ui,db,None)
+        self.home(ui,db,&Db::default(),None)
     }
 
-    pub(crate) fn home(&mut self, ui: &mut Ui, db: &Db,root:Option<&std::path::Path>) -> Option<Jump> {
+    pub(crate) fn home(&mut self, ui: &mut Ui, db: &Db,space: &Db,root:Option<&std::path::Path>) -> Option<Jump> {
         let project = db.project.as_ref()?;
         let p = Palette::from_ui(ui);
         let mut jump = None;
@@ -1457,6 +1503,7 @@ impl ProjectTree {
             }
             return jump;
         }
+        let cards = (view == View::Versions).then_some(ModelCards { db, space });
         let tree = self.branches(db, view);
         let searching = !self.query.trim().is_empty();
         if view == View::Experiments {
@@ -1476,7 +1523,7 @@ impl ProjectTree {
             }
             let mut y=root.top();
             for item in tree{
-                let rect=self.render(ui,&item,&format!("{view:?}"),0,None,&mut jump,searching);
+                let rect=self.render(ui,&item,&format!("{view:?}"),0,None,&mut jump,searching,cards);
                 connector(ui,root.left()+13.,y,rect,&p);
                 y=rect.center().y;
             }
@@ -1494,12 +1541,13 @@ impl ProjectTree {
         origin: Option<&str>,
         jump: &mut Option<Jump>,
         searching: bool,
+        cards: Option<ModelCards<'_>>,
     ) -> Rect {
         let key = format!("{parent}/{}", item.key);
         let exp = item.experiment.as_deref().or(origin);
         let searching = searching && !parent.starts_with("Experiments/实验:");
         if item.tools.is_some() {
-            return self.version_row(ui,item,&key,depth,exp,jump,searching);
+            return self.version_row(ui,item,&key,depth,exp,jump,searching,cards);
         }
         let mut open = self.branch_open(&key, item, searching);
         let has_children = !item.children.is_empty();
@@ -1568,7 +1616,7 @@ impl ProjectTree {
                             }
                             if matches!(item.target, Some(Jump::ModelTree(_))) {
                                 if ui.add(egui::Button::new(theme::text("模型", theme::META).color(tone.0))
-                                    .fill(tone.1).corner_radius(6)).on_hover_text("查看模型和版本树").clicked() {
+                                    .fill(tone.1).corner_radius(6)).on_hover_text("查看版本树").clicked() {
                                     dest = item.target.clone();
                                 }
                             } else {
@@ -1580,7 +1628,14 @@ impl ProjectTree {
                             )
                             .strong()
                             .color(p.ink);
-                            if item.toggles_on_click() {
+                            if let Some((cards, id)) = cards.zip(item.model_card()) {
+                                let hit = ui.add(egui::Button::new(label).frame(false).min_size(vec2(42., 23.)))
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(super::graph_canvas::CARD_HINT);
+                                crate::shell::onboarding::mark_card(ui, hit.rect);
+                                super::graph_canvas::card_click(ui, &hit, id);
+                                hit.context_menu(|ui| cards.menu(ui, id));
+                            } else if item.toggles_on_click() {
                                 if ui.add(egui::Button::new(label).frame(false).min_size(vec2(42., 23.)))
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .on_hover_text(if open { "收起分支" } else { "展开分支" }).clicked() {
@@ -1607,9 +1662,6 @@ impl ProjectTree {
                                         }
                                         _ => format!("查看{} · {}", item.kind, item.title),
                                     });
-                                if let Some(tools) = &item.tools {
-                                    title_hit.context_menu(|ui|tools.menu(ui, &mut dest));
-                                }
                                 if title_hit.clicked() {
                                     dest = Some(target.clone());
                                 }
@@ -1655,7 +1707,7 @@ impl ProjectTree {
         if open {
             let mut y = rect.bottom();
             for child in &item.children {
-                let sub = self.render(ui, child, &key, depth + 1, exp, jump, searching);
+                let sub = self.render(ui, child, &key, depth + 1, exp, jump, searching, cards);
                 if sub.left() > rect.left() + 16. {
                     connector(ui, rect.left() + 14., y, sub, &p);
                 }
@@ -1706,7 +1758,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    let action = if mini { tree.mini(ui, db, None, false) } else { tree.show(ui, db) };
+                    let action = if mini { tree.mini(ui, db, &Db::default(), None) } else { tree.show(ui, db) };
                     if action.is_some() { jump = action; }
                 },
             );
@@ -1746,11 +1798,9 @@ mod tests {
             assert_eq!(tree.current_view(&db), View::Versions);
             let mut click = |name| experiment46_click(&ctx, &mut tree, &db, mini, name);
             if mini {
-                assert_eq!(click("模型  稠密检索"), Some(Jump::ModelTree(db.baselines.keys().next().unwrap().clone())));
+                assert_eq!(click("模型  稠密检索"), None);
             } else {
-                let bid = db.baselines.keys().next().unwrap();
-                assert_eq!(click("稠密检索"), Some(Jump::ModelTree(bid.clone())));
-                assert_eq!(click("模型"), Some(Jump::ModelTree(bid.clone())));
+                assert_eq!(click("稠密检索"), None);
                 assert_eq!(click("right:稠密检索"),None);
                 assert_eq!(click("方法流程"), Some(Jump::VersionMap { version: vid.clone(), map: map.clone() }));
                 assert_eq!(click("right:稠密检索"),None);
@@ -1817,7 +1867,7 @@ mod tests {
     }
 
     #[test]
-    fn nav49_versions_stay_under_their_actual_parents_and_open_the_correct_drawing() {
+    fn model_tree_opens_writing_or_child_cards_without_leaving_the_lineage() {
         let tmp = tempfile::tempdir().unwrap();
         let (space, _) = Store::init_space(tmp.path(), "版本导航").unwrap();
         let (_, mut db) = workspace::create_demo(&space).unwrap();
@@ -1840,8 +1890,22 @@ mod tests {
         for mini in [false, true] {
             let ctx = egui::Context::default();
             let label = "v1 · q";
-            let expected=architecture(&db,"mv_a1");
-            assert_eq!(experiment46_click(&ctx, &mut tree, &db, mini, label), expected);
+            let take = || {
+                let mut action = None;
+                let _ = ctx.run_ui(egui::RawInput { predicted_dt: 0.6, ..Default::default() },
+                    |ui| action = super::super::graph_canvas::take_request(ui));
+                action
+            };
+            use super::super::graph_canvas::Inspect;
+            assert_eq!(experiment46_click(&ctx, &mut tree, &db, mini, label), None);
+            assert!(matches!(take(), Some(Inspect::Edit(id)) if id == "mv_a1"));
+            assert_eq!(experiment46_click(&ctx, &mut tree, &db, mini, label), None);
+            assert_eq!(experiment46_click(&ctx, &mut tree, &db, mini, label), None);
+            assert!(matches!(take(), Some(Inspect::Dive(id)) if id == "mv_a1"));
+            assert!(take().is_none(), "double click must cancel the pending writer");
+            assert_eq!(experiment46_click(&ctx, &mut tree, &db, mini, "right:v1 · q"), None);
+            assert_eq!(experiment46_click(&ctx, &mut tree, &db, mini, "卡片关系"), None);
+            assert!(take().is_none(), "relationship menu must not open a blank editor");
         }
     }
 
@@ -2135,7 +2199,7 @@ mod tests {
                 },
                 |ui| {
                     let width = ui.available_width();
-                    assert!(state.mini(ui, &db, Some(current), false).is_none());
+                    assert!(state.mini(ui, &db, &Db::default(), Some(current)).is_none());
                     assert!(ui.min_rect().width() <= width + 1.);
                 },
             );

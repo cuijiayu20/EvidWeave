@@ -4,7 +4,7 @@ mod notebook;
 mod studio;
 mod rail;
 mod records;
-mod onboarding;
+pub(crate) mod onboarding;
 mod menubar;
 mod manual;
 mod watcher;
@@ -94,6 +94,7 @@ pub struct App {
     tree_collapsed: bool,
     rail_hidden: bool,
     nav_folded: bool,
+    side_versions: Option<Box<ProjectTree>>,
     last_library: notebook::Destination,
     last_canvas: studio::Mode,
     cli_enabled: bool,
@@ -246,6 +247,7 @@ impl App {
             tree_collapsed: false,
             rail_hidden: false,
             nav_folded: false,
+            side_versions: None,
             last_library: notebook::Destination::Results,
             last_canvas: studio::Mode::Mixed,
             cli_enabled: {
@@ -442,6 +444,7 @@ impl App {
         self.history = History::default();
         self.space_db = db;
         self.project = None;
+        self.side_versions = None;
         self.focus = None;
         self.comparisons = ComparisonWindows::default();
         self.cards = Default::default();
@@ -484,6 +487,7 @@ impl App {
         }
         self.choices = Choices::default();
         self.tree_collapsed = false;
+        self.side_versions = None;
         self.book.switch(&root);
         self.desk=Default::default();
         self.desk.resume=self.prefs.resume.get(&root).cloned();
@@ -2185,7 +2189,7 @@ impl eframe::App for App {
         }
         self.prev_prefs_visible = self.preferences.visible;
         self.remember_research();
-        self.remember_area_destination();
+        if !guiding { self.remember_area_destination(); }
         self.top_menu(ui);
         let side = if ui.visuals().dark_mode {
             egui::Color32::from_rgb(19, 26, 38)

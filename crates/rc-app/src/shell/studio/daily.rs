@@ -455,6 +455,8 @@ impl Desk {
                             }
                             row.context_menu(|ui| {
                                 ui.set_min_width(148.);
+                                library::scoped_records(ui, db, g, std::slice::from_ref(id), false,
+                                    &mut self.action, &mut self.links_filter, self.view_version.as_deref());
                                 if ui.button("查看指标明细").clicked() {
                                     self.action = Some(Go::Jump(Jump::ExperimentResults(id.clone())));
                                     ui.close();

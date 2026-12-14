@@ -366,6 +366,7 @@ pub(crate) enum Inspect {
     Read(String),
     Framework(String),
     Explore(String),
+    AllCards,
     Related(String, Option<String>),
     Edit(String),
     Dive(String),
@@ -381,7 +382,7 @@ fn timer_id() -> egui::Id {
 }
 pub(crate) fn request(ui: &Ui, action: Inspect) {
     ui.ctx().data_mut(|d| {
-        d.remove::<(String, f64, Option<String>)>(timer_id());
+        d.remove::<(Inspect, f64)>(timer_id());
         d.insert_temp(inspect_id(), action);
     });
     ui.ctx().request_repaint();
@@ -390,12 +391,24 @@ pub(crate) fn preview(ui: &Ui, id: String) {
     preview_in(ui, id, None)
 }
 pub(crate) fn preview_in(ui: &Ui, id: String, version: Option<String>) {
+    delayed(ui, Inspect::Related(id, version));
+}
+fn delayed(ui: &Ui, action: Inspect) {
     let delay = ui.ctx().options(|o| o.input_options.max_double_click_delay);
     let until = ui.input(|i| i.time) + delay;
     ui.ctx()
-        .data_mut(|d| d.insert_temp(timer_id(), (id, until, version)));
+        .data_mut(|d| d.insert_temp(timer_id(), (action, until)));
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_secs_f64(delay));
+}
+pub(crate) const CARD_HINT: &str = "单击打开写作 · 双击进入子卡 · 右键查看卡片关系";
+
+pub(crate) fn card_click(ui: &Ui, hit: &egui::Response, id: &str) {
+    if hit.double_clicked() {
+        request(ui, Inspect::Dive(id.to_owned()));
+    } else if hit.clicked() {
+        delayed(ui, Inspect::Edit(id.to_owned()));
+    }
 }
 pub(crate) fn take_request(ui: &Ui) -> Option<Inspect> {
     let (time, pressed) =
@@ -404,16 +417,16 @@ pub(crate) fn take_request(ui: &Ui) -> Option<Inspect> {
         let x = d.get_temp::<Inspect>(inspect_id());
         d.remove::<Inspect>(inspect_id());
         if pressed {
-            d.remove::<(String, f64, Option<String>)>(timer_id());
+            d.remove::<(Inspect, f64)>(timer_id());
         }
         if x.is_some() {
             return x;
         }
-        if let Some((id, until, version)) = d.get_temp::<(String, f64, Option<String>)>(timer_id())
+        if let Some((action, until)) = d.get_temp::<(Inspect, f64)>(timer_id())
         {
             if time >= until {
-                d.remove::<(String, f64, Option<String>)>(timer_id());
-                return Some(Inspect::Related(id, version));
+                d.remove::<(Inspect, f64)>(timer_id());
+                return Some(action);
             }
         }
         None
@@ -465,9 +478,9 @@ pub(crate) fn relations_menu(
     use egui::containers::menu::{self, MenuButton, MenuConfig, SubMenuButton};
     let config = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
     let (response, inner) = if menu::is_in_menu(ui) {
-        SubMenuButton::new("关联记录").config(config).ui(ui, body)
+        SubMenuButton::new("卡片关系").config(config).ui(ui, body)
     } else {
-        MenuButton::new("关联记录 ▾").config(config).ui(ui, body)
+        MenuButton::new("卡片关系 ▾").config(config).ui(ui, body)
     };
     egui::InnerResponse::new(inner.map(|r| r.inner), response)
 }

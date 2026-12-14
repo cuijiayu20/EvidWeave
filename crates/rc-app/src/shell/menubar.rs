@@ -246,7 +246,7 @@ impl App {
                             }
                         }
                     });
-                    onboarding::mark(ui, onboarding::Spot::File, file.response.rect);
+                    onboarding::mark(ui, onboarding::Spot::New, file.response.rect);
                     ui.menu_button(title("编辑"), |ui| {
                         ui.set_min_width(168.);
                         for (redo, label) in [(false, "撤销"), (true, "重做")] {
@@ -310,12 +310,25 @@ impl App {
                             self.tools(ui);
                         }
                     });
-                    let help = ui.menu_button(title("帮助"), |ui| {
+                    ui.menu_button(title("帮助"), |ui| {
                         ui.set_min_width(186.);
                         if ui.button("使用手册     F1").clicked() {
                             self.manual.open(0);
                             ui.close();
                         }
+                        ui.menu_button("卡片操作", |ui| {
+                            ui.set_width(274.);
+                            ui.label(onboarding::VIEW_HELP);
+                            ui.separator();
+                            for (gesture, effect) in onboarding::GESTURES {
+                                ui.horizontal(|ui| {
+                                    ui.strong(gesture);
+                                    ui.label(effect);
+                                });
+                            }
+                            ui.separator();
+                            ui.label(onboarding::CANVAS_HELP);
+                        });
                         if ui.button("重新开始新手引导").clicked() {
                             self.begin_tour();
                             ui.close();
@@ -337,7 +350,6 @@ impl App {
                             ui.close();
                         }
                     });
-                    onboarding::mark(ui, onboarding::Spot::Help, help.response.rect);
                     let (_, drag) = ui.allocate_exact_size(
                         vec2(ui.available_width().max(1.), 28.),
                         Sense::drag(),

@@ -403,7 +403,7 @@ impl Board {
                                 }
                             }
                         }
-                        ui.weak("单击写笔记 · 双击进子层 · 右键复制到画布 · Shift 多选");
+                        ui.weak("单击写作 · 双击进入子卡 · 右键查看关系 · Shift 多选");
                     });
                 }
             });
@@ -544,7 +544,7 @@ impl Workspace {
                 });
                 ui.separator();
                 if board.stack.is_empty() {
-                    ui.weak("单击查看记录，双击进入子层。");
+                    ui.weak("单击写作，双击进入子卡，右键查看关系。");
                     ui.add_space(4.);
                     board.arranged(ui, db, db, None);
                 } else {

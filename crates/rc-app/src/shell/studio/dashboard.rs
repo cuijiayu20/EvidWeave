@@ -139,8 +139,7 @@ impl Desk {
                                                     self.defer_title(ui, &id);
                                                 }
                                                 hit.context_menu(|ui| {
-                                                    card_menu(ui, c, &mut self.action);
-                                                    library::records(
+                                                            library::records(
                                                         ui,
                                                         db,
                                                         g,
@@ -149,6 +148,7 @@ impl Desk {
                                                         &mut self.action,
                                                         &mut self.links_filter,
                                                     );
+                                                    card_menu(ui, db, g, c, &mut self.action);
                                                 });
                                             });
                                         }

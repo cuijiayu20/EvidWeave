@@ -19,6 +19,12 @@ impl App {
             self.desk.sheet_wide = false;
             match req {
                 Inspect::Close => self.sheet = None,
+                Inspect::AllCards => {
+                    self.desk.collection_filter.clear();
+                    self.desk.collection_query.clear();
+                    self.studio_mode(Mode::Collections);
+                    return;
+                }
                 Inspect::Framework(key) => {
                     if let Some(jump) = self
                         .project

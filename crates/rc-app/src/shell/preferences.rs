@@ -424,8 +424,7 @@ impl App {
             Tab::Project | Tab::Commands => {
                 #[cfg(any(windows,target_os="macos"))]
                 if tab==Tab::Commands {
-                    let card=ui.scope(|ui|self.preferences.cli.show(ui,&mut self.clipboard));
-                    onboarding::mark(ui,onboarding::Spot::Cli,card.response.rect);
+                    self.preferences.cli.show(ui,&mut self.clipboard);
                     if let Some(root)=std::env::current_exe().ok().and_then(|p|p.parent().map(Path::to_owned)) {
                         #[cfg(windows)]
                         let path=root.join("resources/python");

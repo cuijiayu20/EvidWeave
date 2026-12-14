@@ -324,7 +324,7 @@ impl App {
         }
     }
 
-    /// Fixed 48px primary workspace rail: 3 core entries (Overview / Research Library / Canvas)
+    /// Keep the normal destinations available while inspecting the version tree.
     /// and 3 bottom utilities (Submissions Review with real badge, Search, Settings).
     pub(super) fn activity_bar(&mut self, ui: &mut Ui) {
         use studio::Mode;
@@ -367,8 +367,11 @@ impl App {
             )
             .clicked()
             {
+                let was_tree = self.side_versions.take().is_some();
                 if area == PrimaryArea::Overview {
-                    self.toggle_sidebar();
+                    if !was_tree {
+                        self.toggle_sidebar();
+                    }
                 } else {
                     self.studio_mode(Mode::Home);
                 }
@@ -390,11 +393,28 @@ impl App {
             )
             .clicked()
             {
+                let was_tree = self.side_versions.take().is_some();
                 if area == PrimaryArea::Library {
-                    self.toggle_sidebar();
+                    if !was_tree {
+                        self.toggle_sidebar();
+                    }
                 } else {
                     let target = self.last_library;
                     self.show_place(target);
+                }
+                ui.ctx().request_repaint();
+            }
+
+            let versions = activity_button(
+                ui, Icon::Branch, self.side_versions.is_some() && self.tour.is_none(),
+                has_project, "版本树 · 在侧面查看模型与版本，再点一次收起", 0,
+            );
+            onboarding::mark(ui, onboarding::Spot::Tree, versions.rect);
+            if has_project && versions.clicked() {
+                if self.side_versions.take().is_none() {
+                    let mut tree = ProjectTree::default();
+                    tree.show_versions();
+                    self.side_versions = Some(Box::new(tree));
                 }
                 ui.ctx().request_repaint();
             }
@@ -404,18 +424,21 @@ impl App {
             } else {
                 "画布（请先新建或打开项目）"
             };
-            if activity_button(
+            let canvas = activity_button(
                 ui,
                 Icon::Canvas,
                 area == PrimaryArea::Canvas,
                 has_project,
                 canvas_hint,
                 0,
-            )
-            .clicked()
-            {
+            );
+            onboarding::mark(ui, onboarding::Spot::Canvas, canvas.rect);
+            if canvas.clicked() {
+                let was_tree = self.side_versions.take().is_some();
                 if area == PrimaryArea::Canvas {
-                    self.toggle_sidebar();
+                    if !was_tree {
+                        self.toggle_sidebar();
+                    }
                 } else {
                     let mode = if self.last_canvas.is_canvas() {
                         self.last_canvas
@@ -439,7 +462,6 @@ impl App {
                 &format!("设置与备份  {}", theme::shortcut(",")),
                 0,
             );
-            onboarding::mark(ui, onboarding::Spot::Settings, settings_btn.rect);
             if settings_btn.clicked() {
                 self.dispatch(Action::Page(Page::Settings));
             }
@@ -499,21 +521,14 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.;
             theme::segmented_bar(ui, |ui| {
-                for (dest, label, spot) in [
-                    (D::Results, "实验记录", Some(onboarding::Spot::Results)),
-                    (D::Mode(Mode::Study), "问题工作台", Some(onboarding::Spot::Study)),
-                    (
-                        D::Section(Some(View::Versions)),
-                        "版本树",
-                        Some(onboarding::Spot::Versions),
-                    ),
-                    (D::Mode(Mode::Samples), "异常样本", None),
-                    (D::Mode(Mode::Methods), "方法与架构", None),
+                for (dest, label) in [
+                    (D::Results, "实验记录"),
+                    (D::Mode(Mode::Study), "问题工作台"),
+                    (D::Section(Some(View::Versions)), "版本树"),
+                    (D::Mode(Mode::Samples), "异常样本"),
+                    (D::Mode(Mode::Methods), "方法与架构"),
                 ] {
                     let hit = theme::segment(ui, current == dest, label);
-                    if let Some(s) = spot {
-                        onboarding::mark(ui, s, hit.rect);
-                    }
                     if hit.clicked() {
                         go = Some(dest);
                     }
@@ -540,7 +555,6 @@ impl App {
                     .frame(false),
                 )
                 .on_hover_text("沿关联继续追问双向溯源");
-            onboarding::mark(ui, onboarding::Spot::Relations, rel.rect);
             if rel.clicked() {
                 go = Some(D::Page(Page::Metro));
             }
@@ -630,41 +644,20 @@ impl App {
         use super::notebook::Destination as D;
         let current_view = self.current_destination();
         let mut go = None;
-        for (dest, icon, name, spot) in [
-            (D::Mode(Mode::Home), Icon::Pulse, "项目总览", None),
-            (D::Results, Icon::Lab, "实验记录", Some(onboarding::Spot::Results)),
-            (D::Mode(Mode::Study), Icon::Question, "问题工作台", Some(onboarding::Spot::Study)),
-            (
-                D::Section(Some(View::Versions)),
-                Icon::Branch,
-                "版本树",
-                Some(onboarding::Spot::Versions),
-            ),
-            (D::Mode(Mode::Samples), Icon::Inbox, "异常样本", None),
-            (D::Mode(Mode::Methods), Icon::Grid, "方法与架构", None),
+        for (dest, icon, name) in [
+            (D::Mode(Mode::Home), Icon::Pulse, "项目总览"),
+            (D::Results, Icon::Lab, "实验记录"),
+            (D::Mode(Mode::Study), Icon::Question, "问题工作台"),
+            (D::Section(Some(View::Versions)), Icon::Branch, "版本树"),
+            (D::Mode(Mode::Samples), Icon::Inbox, "异常样本"),
+            (D::Mode(Mode::Methods), Icon::Grid, "方法与架构"),
         ] {
             let entry = row(ui, icon, name, current_view == dest);
-            if let Some(s) = spot {
-                if self.primary_area() != PrimaryArea::Library {
-                    onboarding::mark(ui, s, entry.rect);
-                }
-                if onboarding::target(ui, s) && !ui.clip_rect().contains_rect(entry.rect) {
-                    entry.scroll_to_me(Some(Align::Center));
-                }
-            }
             if entry.clicked() {
                 go = Some(dest);
             }
         }
         let explore = row(ui, Icon::Relations, "关联探索", self.page == Page::Metro);
-        if self.primary_area() != PrimaryArea::Library {
-            onboarding::mark(ui, onboarding::Spot::Relations, explore.rect);
-        }
-        if onboarding::target(ui, onboarding::Spot::Relations)
-            && !ui.clip_rect().contains_rect(explore.rect)
-        {
-            explore.scroll_to_me(Some(Align::Center));
-        }
         if explore.clicked() {
             self.dispatch(Action::Page(Page::Metro));
         }

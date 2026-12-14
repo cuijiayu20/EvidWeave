@@ -66,7 +66,7 @@ impl Desk {
             return;
         }
         if self.outline_open {
-            self.outline(ui, g, st, scene);
+            self.outline(ui, db, g, st, scene);
             return;
         }
         let here = self.parent().map(str::to_string);
@@ -203,12 +203,8 @@ impl Desk {
                             .is_some_and(|pt| pt.x > r.right() - 34. && pt.y < r.top() + 30.);
                     let mut add = hit.clicked() && plus;
                     if hit.double_clicked() && !plus {
-                        self.action = Some(
-                            g.framework_version(db, &c.id, None)
-                                .and_then(|v| crate::views::project_tree::architecture(db, &v))
-                                .map(Go::Jump)
-                                .unwrap_or_else(|| Go::Dive(c.id.clone())),
-                        );
+                        self.pending_title = None;
+                        self.action = Some(Go::Dive(c.id.clone()));
                     } else if hit.clicked() && !plus {
                         if on {
                             self.selection = vec![c.id.clone()];
@@ -217,11 +213,6 @@ impl Desk {
                         self.defer_title(ui, &c.id);
                     }
                     hit.context_menu(|ui| {
-                        if !on && ui.button("放到画布").clicked() {
-                            add = true;
-                            ui.close();
-                        }
-                        card_menu(ui, c, &mut self.action);
                         library::records(
                             ui,
                             db,
@@ -231,6 +222,11 @@ impl Desk {
                             &mut self.action,
                             &mut self.links_filter,
                         );
+                        if !on && ui.button("放到画布").clicked() {
+                            add = true;
+                            ui.close();
+                        }
+                        card_menu(ui, db, g, c, &mut self.action);
                     });
                     if add {
                         self.action = Some(Go::Edit(
@@ -240,13 +236,8 @@ impl Desk {
                     }
                     hit.on_hover_cursor(egui::CursorIcon::Grab)
                         .on_hover_text(format!(
-                            "{}\n单击看报告 · 双击{} · 拖动或点 ＋ 放到画布",
-                            c.title,
-                            if category(c).is_some() {
-                                "查看框架"
-                            } else {
-                                "进入子层"
-                            }
+                            "{}\n{} · 拖动或点 ＋ 放到画布",
+                            c.title, crate::views::graph_canvas::CARD_HINT
                         ));
                 };
                 let mut folders_shown = false;
@@ -1025,12 +1016,7 @@ impl Desk {
             }
             if hit.double_clicked() {
                 self.pending_title = None;
-                self.action = Some(
-                    g.framework_version(db, id, None)
-                        .and_then(|v| crate::views::project_tree::architecture(db, &v))
-                        .map(Go::Jump)
-                        .unwrap_or_else(|| Go::Dive(id.clone())),
-                );
+                self.action = Some(Go::Dive(id.clone()));
             } else if hit.clicked() {
                 if ui.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift) {
                     self.pending_title = None;
@@ -1041,8 +1027,6 @@ impl Desk {
                 }
             }
             hit.context_menu(|ui| {
-                card_menu(ui, c, &mut self.action);
-                ui.separator();
                 let ids = if self.selection.contains(id) {
                     self.selection.clone()
                 } else {
@@ -1057,6 +1041,8 @@ impl Desk {
                     &mut self.action,
                     &mut self.links_filter,
                 );
+                card_menu(ui, db, g, c, &mut self.action);
+                ui.separator();
                 if self.selection.len() >= 2 && self.selection.contains(id) {
                     ui.menu_button(format!("复制所选 {} 张卡上下文", self.selection.len()), |ui| {
                         ui.set_min_width(188.);
@@ -1177,11 +1163,7 @@ impl Desk {
                 egui::CursorIcon::Grab
             })
             .on_hover_text(
-                if db.baselines.contains_key(id) || db.versions.contains_key(id) {
-                    "单击看报告 · 双击查看框架 · 右键进入子卡片"
-                } else {
-                    "单击看报告 · 双击进入子层 · 拖动圆点连线 · 卡片重叠组卡"
-                },
+                crate::views::graph_canvas::CARD_HINT,
             );
         }
         if let Some((src, dst)) = grouping {

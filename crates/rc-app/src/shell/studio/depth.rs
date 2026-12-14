@@ -254,7 +254,7 @@ impl Desk {
                 self.action = Some(Go::Edit(Scene::Mixed, Edit::ResetLayer));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(text("单击写笔记    ·    双击进入子层", 12.5).color(p.muted));
+                ui.label(text("单击写作 · 双击进入子卡 · 右键查看关系", 12.5).color(p.muted));
             });
         });
         ui.add_space(6.);
@@ -339,7 +339,7 @@ impl Desk {
             self.group = None;
         }
     }
-    pub(super) fn outline(&mut self, ui: &mut Ui, g: &Library, st: &Studio, scene: Scene) {
+    pub(super) fn outline(&mut self, ui: &mut Ui, db: &Db, g: &Library, st: &Studio, scene: Scene) {
         let root = self.parent().map(str::to_string);
         let path = self.path.iter().map(|v| v.id.clone()).collect::<Vec<_>>();
         let p = Palette::from_ui(ui);
@@ -404,9 +404,12 @@ impl Desk {
                             } else if hit.clicked() {
                                 self.defer_title(ui, &id);
                             }
-                            hit.context_menu(|ui| card_menu(ui, card, &mut self.action));
+                            hit.context_menu(|ui| {
+                                library::records(ui, db, g, std::slice::from_ref(&id), false, &mut self.action, &mut self.links_filter);
+                                card_menu(ui, db, g, card, &mut self.action);
+                            });
                             hit.on_hover_text(format!(
-                                "{} · {} 张子卡\n右键查看记录",
+                                "{} · {} 张子卡\n右键查看卡片关系",
                                 card.label,
                                 children.len()
                             ));

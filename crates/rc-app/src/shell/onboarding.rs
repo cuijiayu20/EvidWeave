@@ -1,45 +1,58 @@
 //! Spotlight the actual widgets. Store just the user's view while showing the
 //! real project through temporary navigation state; never create a demo project.
 use super::*;
-use crate::views::project_tree::View;
 use egui::{pos2, Align, Color32, Id, Rect, Stroke};
 use studio::Mode;
 use theme::text;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Spot {
-    Picker,
-    File,
+    Tree,
+    Write,
+    Dive,
+    Links,
+    Canvas,
     New,
-    Study,
-    Question,
-    Hypothesis,
-    Plan,
-    Prediction,
-    Versions,
-    Results,
-    Relations,
-    Settings,
-    Cli,
-    Help,
 }
+pub(super) const GESTURES: [(&str, &str); 3] = [
+    ("单击", "打开写作"),
+    ("双击", "进入子卡"),
+    ("右键", "查看卡片关系"),
+];
+pub(super) const VIEW_HELP: &str =
+    "点左侧「版本树」图标，在侧面查看模型。视图按规则自动汇集记录，版本树按模型列出各版，点三角展开分支。";
+pub(super) const CANVAS_HELP: &str =
+    "画布只放你选的卡片。拖入、摆放、连线，移出画布仍保留原卡。两处共用同一份内容。";
+
 impl Spot {
     fn copy(self) -> (&'static str, &'static str) {
         match self {
-            Self::Picker=>("从这里切换项目","顶栏左侧可切换工作空间和项目。切换项目时，其他项目仍保留在原工作区。"),
-            Self::File=>("创建或打开工作区","在「文件」里选择新建空间、打开空间或关联已有项目。新建空间时可以自己选目录。"),
-            Self::New=>("创建第一个研究项目","给项目取个名字就可以开始。创建后，引导会继续介绍研究问题、模型版本和实验记录。"),
-            Self::Study=>("从研究问题出发","把值得研究的现象写成问题。这里可以回看同一个问题下的假设、实验和证据。"),
-            Self::Question=>("把问题写具体","点「＋ 新问题」记录想弄清的现象。比如，暴雨中漏检的车，是在哪一步被过滤掉的？"),
-            Self::Hypothesis=>("保留不同的解释","点「＋ 假设」分别写下可能原因。比如候选框没有生成，或是分数低于保留阈值。"),
-            Self::Plan=>("用实验区分假设","勾选假设后，在这里设计实验。一次实验可同时检验多个解释，也能比较多个基线。"),
-            Self::Prediction=>("先写预期，再看结果","在每个实验和假设的交叉处写下预期。结果回来后关联观察，逐条核对。"),
-            Self::Versions=>("追查 AI 改了什么","从基线展开版本，在「相比父版本」里核对组件和参数变化。结合实际运行提交查回源码。"),
-            Self::Results=>("回到实验和数据","点实验看实测版本和改动。勾选列表中的两项实验，点「创建比较卡」对照结果。"),
-            Self::Relations=>("沿关联继续追问","在这里按类型筛选相关记录。单击查看详情，双击将这张卡设为中心。"),
-            Self::Settings=>("配置你的工作环境","左下角设置中可以指定模型源码目录、安装命令行工具，或导出空间备份。"),
-            Self::Cli=>("一键安装命令行","开启后自动安装 rc-cli 并加入 PATH。关闭时卸载并移除相应路径。引导不会替你打开开关。"),
-            Self::Help=>("随时回来查操作","「帮助」中有可搜索的使用手册、快捷键和常见问题。也可以在这里重新开始引导。"),
+            Self::Tree => ("从模型版本树开始", VIEW_HELP),
+            Self::Write => (
+                "单击卡片，打开写作",
+                "单击模型或版本名称，在写作区记录想法、改动和结果。再次打开同一张卡，就能继续写。",
+            ),
+            Self::Dive => (
+                "双击卡片，进入子卡",
+                "双击同一张卡，打开它的子画布。可以继续深入，也可以点顶部路径返回上层。",
+            ),
+            Self::Links => (
+                "右键卡片，查看关系",
+                "右键打开「卡片关系」，沿关联找到实验、运行和其他卡片。查看架构也在右键菜单里。",
+            ),
+            Self::Canvas => ("在画布上自由组织", CANVAS_HELP),
+            Self::New => (
+                "新建项目",
+                "在「文件 → 新建项目」给课题命名、选择文件夹。建好后，打开版本树，点「新建模型」。",
+            ),
+        }
+    }
+    fn gesture(self) -> Option<usize> {
+        match self {
+            Self::Write => Some(0),
+            Self::Dive => Some(1),
+            Self::Links => Some(2),
+            _ => None,
         }
     }
 }
@@ -51,10 +64,120 @@ pub(crate) fn mark(ui: &Ui, spot: Spot, rect: Rect) {
     ui.ctx()
         .data_mut(|d| d.insert_temp(key(spot), rect.intersect(clip)));
 }
-pub(crate) fn target(ui: &Ui, spot: Spot) -> bool {
-    ui.ctx()
-        .data(|d| d.get_temp::<Spot>(Id::unique("tour-current")))
-        == Some(spot)
+// Anchor the three gestures to the same visible row, without selecting or editing it.
+pub(crate) fn mark_card(ui: &Ui, rect: Rect) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let spot = ui
+        .ctx()
+        .data(|d| d.get_temp::<Spot>(Id::unique("tour-current")));
+    if let Some(s) = spot.filter(|s| s.gesture().is_some()) {
+        let r = rect.intersect(ui.clip_rect());
+        if r.height() >= 22. && ui.ctx().data(|d| d.get_temp::<Rect>(key(s)).is_none()) {
+            mark(ui, s, r);
+        }
+    }
+}
+
+// Self-contained sample: the real card stays untouched even on an empty project.
+fn example(ui: &mut Ui, step: usize, start: f64) {
+    use egui::{Align2, FontId};
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 86.), egui::Sense::hover());
+    let p = ui.painter();
+    let at = |x, y| r.min + vec2(x, y);
+    let ink = Color32::from_rgb(225, 234, 255);
+    let blue = Color32::from_rgb(150, 193, 255);
+    let gray = Color32::from_rgb(130, 149, 179);
+    let node = |x, y, w, h, title: &str, color| {
+        let area = Rect::from_min_size(at(x, y), vec2(w, h));
+        p.rect_filled(area, 6., Color32::from_rgb(40, 57, 82));
+        p.text(
+            area.center(),
+            Align2::CENTER_CENTER,
+            title,
+            FontId::proportional(12.),
+            color,
+        );
+    };
+    p.rect_filled(r, 9., Color32::from_rgb(15, 23, 38));
+    let t = (ui.input(|i| i.time) - start).max(0.) as f32;
+    let (gesture, _) = GESTURES[step];
+    p.text(
+        at(59., 17.),
+        Align2::CENTER_CENTER,
+        format!("示例 · {gesture}"),
+        FontId::proportional(11.5),
+        gray,
+    );
+    node(12., 32., 94., 34., "检索模型 v1", blue);
+    let click = at(92., 60.);
+    let delay = if step == 1 { 0.32 } else { 0. };
+    for dt in [0., delay] {
+        let phase = (t - dt) / 0.34;
+        if (0.0..1.0).contains(&phase) {
+            p.circle_stroke(
+                click,
+                3. + 11. * phase,
+                Stroke::new(1.7, blue.gamma_multiply(1. - phase)),
+            );
+        }
+        if delay == 0. {
+            break;
+        }
+    }
+    p.circle_filled(click, 3., blue);
+    p.arrow(at(115., 47.), vec2(23., 0.), Stroke::new(1.3, gray));
+    if t < delay + 0.55 {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(32));
+    }
+    if t < delay + 0.15 {
+        return;
+    }
+    let w = r.width() - 158.;
+    match step {
+        0 => {
+            node(148., 10., w, 65., "", ink);
+            p.text(
+                at(158., 26.),
+                Align2::LEFT_CENTER,
+                "写作",
+                FontId::proportional(12.),
+                blue,
+            );
+            p.text(
+                at(158., 53.),
+                Align2::LEFT_CENTER,
+                "增加候选数量",
+                FontId::proportional(12.5),
+                ink,
+            );
+            p.line_segment([at(238., 46.), at(238., 60.)], Stroke::new(1.4, blue));
+        }
+        1 => {
+            p.text(
+                at(148., 21.),
+                Align2::LEFT_CENTER,
+                "检索模型 v1  /  子卡",
+                FontId::proportional(12.),
+                ink,
+            );
+            let width = (w - 9.) * 0.5;
+            node(148., 39., width, 31., "召回", ink);
+            node(157. + width, 39., width, 31., "重排", ink);
+        }
+        _ => {
+            node(148., 9., w, 29., "卡片关系", blue);
+            p.text(
+                at(156., 57.),
+                Align2::LEFT_CENTER,
+                "实验  ·  召回率对照",
+                FontId::proportional(12.),
+                ink,
+            );
+        }
+    }
 }
 
 struct Original {
@@ -73,6 +196,7 @@ pub(super) struct Tour {
     index: usize,
     original: Option<Box<Original>>,
     applied: Option<usize>,
+    started: f64,
 }
 impl App {
     pub(super) fn begin_tour(&mut self) {
@@ -92,23 +216,13 @@ impl App {
                 folded: self.nav_folded,
                 preferences: std::mem::take(&mut self.preferences),
             }));
-            self.rail_hidden = self.project.is_some();
+            self.rail_hidden = true;
             self.nav_folded = false;
-            t.steps = vec![Picker, File];
-            if let Some((_, db)) = &self.project {
-                t.steps.extend([Study, Question]);
-                if !db.questions.is_empty() {
-                    t.steps.extend([Hypothesis, Plan, Prediction]);
-                }
-                t.steps.extend([Versions, Results, Relations]);
-            }
-            t.steps.push(Settings);
-            #[cfg(any(windows, target_os = "macos"))]
-            t.steps.push(Cli);
-            t.steps.push(Help);
-            if self.project.is_none() && self.titles.is_empty() {
-                t.steps.push(New);
-            }
+            t.steps = if self.project.is_some() {
+                vec![Tree, Write, Dive, Links, Canvas, New]
+            } else {
+                vec![New]
+            };
         }
         let spot = t.steps[t.index];
         ui.ctx().data_mut(|d| {
@@ -124,20 +238,15 @@ impl App {
         } else {
             Page::Board
         };
-        self.tree
-            .select_section((spot == Versions).then_some(View::Versions));
-        let mode = match spot {
-            Study | Question | Hypothesis | Plan | Prediction => Mode::Study,
-            Results | Relations => Mode::Results,
-            _ => Mode::Home,
-        };
-        if self.desk.mode != mode {
-            self.desk.change(mode);
-        }
-        self.desk.study.tab = usize::from(spot == Prediction);
-        self.preferences.visible = spot == Cli;
-        if spot == Cli {
-            self.preferences.select_commands();
+        t.started = ui.input(|i| i.time);
+        self.rail_hidden = spot != Canvas;
+        if self.project.is_some() {
+            if spot == Canvas {
+                self.tree.select_section(None);
+                self.desk.change(Mode::Mixed);
+            } else {
+                self.tree.show_versions();
+            }
         }
         ui.ctx().request_repaint();
     }
@@ -161,9 +270,14 @@ impl App {
             prev = i.consume_key(Modifiers::NONE, Key::ArrowLeft);
             next = i.consume_key(Modifiers::NONE, Key::ArrowRight);
         });
+        let anchor = anchor.or_else(|| {
+            spot.gesture()
+                .and_then(|_| ctx.data(|d| d.get_temp::<Rect>(key(Spot::Tree))))
+        });
         let focus = anchor.map(|r| r.expand(5.).intersect(screen.shrink(2.)));
         let w = 354_f32.min(screen.width() - 32.);
-        let h = 198.;
+        let h = if spot.gesture().is_some() { 288. } else { 198. };
+        let first_project = self.project.is_none();
         let r = focus.unwrap_or(Rect::from_center_size(screen.center(), vec2(0., 0.)));
         let (x, y) = if focus.is_none() {
             (screen.center().x - w / 2., screen.center().y - h / 2.)
@@ -250,6 +364,10 @@ impl App {
                         ui.add_space(4.);
                         ui.label(text(heading, 18.).strong().color(fg));
                         ui.add_space(4.);
+                        if let Some(step) = spot.gesture() {
+                            example(ui, step, t.started);
+                            ui.add_space(5.);
+                        }
                         ui.add(egui::Label::new(text(description, 14.).color(muted)).wrap());
                         ui.add_space(12.);
                         ui.horizontal(|ui| {
@@ -259,7 +377,7 @@ impl App {
                                     .clicked();
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let label = if spot == Spot::New {
+                                let label = if first_project && spot == Spot::New {
                                     "新建项目"
                                 } else if last {
                                     "完成"
@@ -269,12 +387,13 @@ impl App {
                                 let clicked =
                                     theme::primary_button_sized(ui, label, vec2(91., 32.))
                                         .clicked();
-                                if spot == Spot::New {
+                                if first_project && spot == Spot::New {
                                     create = clicked;
                                 } else {
                                     next |= clicked;
                                 }
-                                if spot == Spot::New
+                                if first_project
+                                    && spot == Spot::New
                                     && ui
                                         .add(
                                             Button::new(text("稍后再建", 13.).color(muted))
@@ -325,6 +444,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn side_tree_toggle_keeps_the_current_view_and_original_sidebar() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new(
+            &ctx,
+            Options {
+                space: Some(root.path().join("space")),
+                demo: true,
+                page: Some(crate::StartPage::Work(Page::Overview)),
+                ..Default::default()
+            },
+        ).unwrap();
+        app.studio_mode(Mode::Results);
+        let original = app.current_destination();
+        let was_open = app.sidebar_is_open();
+        let frame = |app: &mut App, events| {
+            ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1440., 850.))),
+                events,
+                ..Default::default()
+            }, |ui| {
+                egui::Panel::left("activity").exact_size(48.).show(ui, |ui| app.activity_bar(ui));
+                if app.sidebar_is_open() {
+                    egui::Panel::left("side").exact_size(252.).show(ui, |ui| app.sidebar(ui));
+                }
+                egui::CentralPanel::default().show(ui, |ui| app.content(ui));
+            })
+        };
+        frame(&mut app, vec![]);
+        let toggle = |app: &mut App| {
+            let pos = ctx.data(|d| d.get_temp::<Rect>(key(Spot::Tree))).unwrap().center();
+            for pressed in [true, false] {
+                frame(app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+                }]);
+            }
+            frame(app, vec![]);
+        };
+        toggle(&mut app);
+        assert!(app.sidebar_is_open() && app.side_versions.is_some());
+        assert!(app.current_destination() == original);
+        let output = frame(&mut app, vec![]);
+        let visible = |label: &str| output.shapes.iter().any(|s| {
+            let egui::Shape::Text(t) = &s.shape else { return false };
+            t.galley.text().contains(label) && s.clip_rect.intersects(Rect::from_min_size(t.pos, t.galley.size()))
+        });
+        assert!(visible("完整视图") && visible("实验记录") && visible("DenseRAG"));
+        assert!(!visible("卡片操作"));
+        toggle(&mut app);
+        assert!(app.side_versions.is_none());
+        assert_eq!(app.sidebar_is_open(), was_open);
+        assert!(app.current_destination() == original);
+    }
+
+    #[test]
     fn spotlight_follows_live_controls_and_restores_the_workspace() {
         for demo in [false, true] {
             let dir = tempfile::tempdir().unwrap();
@@ -362,7 +536,7 @@ mod tests {
                     app.prepare_tour(ui);
                     app.top_menu(ui);
                     egui::Panel::left("test-activity")
-                        .exact_size(48.)
+                        .exact_size(48.0)
                         .show(ui, |ui| app.activity_bar(ui));
                     if app.sidebar_is_open() {
                         egui::Panel::left("test-left")
@@ -376,8 +550,21 @@ mod tests {
             };
             frame(&mut app, false);
             let steps = app.tour.as_ref().unwrap().steps.clone();
-            assert_eq!(steps.contains(&Spot::New), !demo);
-            assert_eq!(steps.contains(&Spot::Prediction), demo);
+            if demo {
+                assert_eq!(
+                    steps,
+                    [
+                        Spot::Tree,
+                        Spot::Write,
+                        Spot::Dive,
+                        Spot::Links,
+                        Spot::Canvas,
+                        Spot::New
+                    ]
+                );
+            } else {
+                assert_eq!(steps, [Spot::New]);
+            }
             for spot in steps {
                 for _ in 0..12 {
                     frame(&mut app, false);

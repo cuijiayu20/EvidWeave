@@ -312,13 +312,26 @@ fn toggle(sel: &mut Vec<Id>, id: &Id, multiple: bool) {
         sel.push(id.clone());
     }
 }
-fn card_menu(ui: &mut Ui, c: &Face, action: &mut Option<Go>) {
+fn card_menu(ui: &mut Ui, db: &Db, g: &Library, c: &Face, action: &mut Option<Go>) {
     ui.set_min_width(142.);
-    if ui.button("进入子卡片").clicked() {
+    if let Some(target) = g.framework_version(db, &c.id, None)
+        .and_then(|v| crate::views::project_tree::architecture(db, &v))
+    {
+        let label = match target {
+            Jump::VersionMap { .. } => "方法流程",
+            Jump::VersionDetails(_) => "版本详情",
+            _ => "实现架构",
+        };
+        if ui.button(label).clicked() {
+            *action = Some(Go::Jump(target));
+            ui.close();
+        }
+    }
+    if ui.button("进入子卡").clicked() {
         *action = Some(Go::Dive(c.id.clone()));
         ui.close();
     }
-    if ui.button("查看报告").clicked() {
+    if ui.button("打开写作").clicked() {
         *action = Some(Go::EditRecord(c.id.clone()));
         ui.close();
     }
@@ -1401,7 +1414,7 @@ impl App {
                         }
                         desk.selection = vec![key.clone()];
                         desk.reveal = Some(key);
-                        desk.notify(ui, "已组成卡片 · 单击写笔记，双击进入子层");
+                        desk.notify(ui, "已组成卡片 · 单击写作，双击进入子卡");
                     }
                     if let Some((kind, archived)) = synthesis {
                         desk.selection.clear();
@@ -1996,9 +2009,7 @@ impl Desk {
         }
         if hit.double_clicked() {
             self.pending_title = None;
-            self.action = Some(if db.versions.contains_key(&c.id) {
-                crate::views::project_tree::architecture(db,&c.id).map(Go::Jump).unwrap_or_else(||Go::Open(c.id.clone()))
-            } else {Go::Dive(c.id.clone())});
+            self.action = Some(Go::Dive(c.id.clone()));
         } else if hit.clicked() {
             let multi = ui.input(|i| i.modifiers.shift || i.modifiers.command);
             if multi {
@@ -2009,6 +2020,25 @@ impl Desk {
             }
         }
         hit.context_menu(|ui| {
+            let scope = if self.mode == Mode::Results && !self.is_inside() {
+                self.view_version.as_deref()
+            } else {
+                None
+            };
+            library::scoped_records(
+                ui,
+                db,
+                g,
+                std::slice::from_ref(&c.id),
+                false,
+                &mut self.action,
+                &mut self.links_filter,
+                scope,
+            );
+            card_menu(ui, db, g, c, &mut self.action);
+            if scope.is_some() && matches!(&self.action, Some(Go::EditRecord(id)) if id == &c.id) {
+                self.action = Some(Go::Related(c.id.clone(), self.view_version.clone()));
+            }
             if ui
                 .button("复制到实验画布")
                 .on_hover_text("共用同一张卡片和笔记")
@@ -2024,25 +2054,6 @@ impl Desk {
                 self.action = Some(Go::Pair(vec![c.id.clone()]));
                 ui.close();
             }
-            card_menu(ui, c, &mut self.action);
-            let scope = if self.mode == Mode::Results && !self.is_inside() {
-                self.view_version.as_deref()
-            } else {
-                None
-            };
-            if scope.is_some() && matches!(&self.action, Some(Go::EditRecord(id)) if id == &c.id) {
-                self.action = Some(Go::Related(c.id.clone(), self.view_version.clone()));
-            }
-            library::scoped_records(
-                ui,
-                db,
-                g,
-                std::slice::from_ref(&c.id),
-                false,
-                &mut self.action,
-                &mut self.links_filter,
-                scope,
-            );
             if self.selection.len() >= 2
                 && self.selection.contains(&c.id)
                 && ui.button("比较所选卡片").clicked()
@@ -2067,7 +2078,7 @@ impl Desk {
             }
         });
         hit.on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(format!("{}\n单击写笔记 · 双击进入子层", c.title));
+            .on_hover_text(format!("{}\n单击打开写作 · 双击进入子卡 · 右键查看卡片关系", c.title));
     }
 }
 

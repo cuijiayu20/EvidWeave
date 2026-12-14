@@ -227,7 +227,6 @@ impl App {
                 .truncate(),
             )
             .on_hover_text(format!("{name}\n切换项目、新建项目或导出成果"));
-        onboarding::mark(ui, onboarding::Spot::Picker, hit.rect);
         egui::Popup::menu(&hit).show(|ui| {
             if let Some(target) = self.project_entries(ui) {
                 action = Some(target);
@@ -238,20 +237,26 @@ impl App {
         }
     }
 
+    fn handle_tree_action(&mut self, ui: &mut Ui, target: JumpTarget) {
+        use crate::views::graph_canvas::{self, Inspect};
+        match target {
+            JumpTarget::VersionDetails(id) => graph_canvas::request(ui, Inspect::Read(id)),
+            JumpTarget::VersionExperiments(id) => {
+                let Some((_, db)) = &self.project else { return };
+                self.desk.view_model = db.versions.get(&id).and_then(|v| v.baseline_id.clone());
+                self.desk.view_version = Some(id);
+                self.desk.view_query.clear();
+                self.studio_mode(super::studio::Mode::Results);
+            }
+            other => self.jump_from_tree(other),
+        }
+        ui.ctx().request_repaint();
+    }
+
     pub(super) fn tree_home(&mut self, ui: &mut Ui) {
         if let Some((store, db)) = &self.project {
-            if let Some(target) = self.tree.home(ui, db,Some(self.prefs.source_root(store.root()))) {
-                if let JumpTarget::VersionDetails(id)=target {
-                    crate::views::graph_canvas::request(ui,crate::views::graph_canvas::Inspect::Read(id));
-                } else if let JumpTarget::VersionExperiments(id)=target {
-                    self.desk.view_model=db.versions.get(&id).and_then(|v|v.baseline_id.clone());
-                    self.desk.view_version=Some(id);
-                    self.desk.view_query.clear();
-                    self.studio_mode(super::studio::Mode::Results);
-                }else{
-                    self.jump_from_tree(target);
-                }
-                ui.ctx().request_repaint();
+            if let Some(target) = self.tree.home(ui, db,&self.space_db,Some(self.prefs.source_root(store.root()))) {
+                self.handle_tree_action(ui, target);
                 return;
             }
         }
@@ -328,10 +333,10 @@ impl App {
                         |ui| {
                             ui.set_max_height(h);
                             if let Some(target) =
-                                self.tree.mini(ui, db, self.focus.as_ref().map(|f| {
+                                self.tree.mini(ui, db, &self.space_db, self.focus.as_ref().map(|f| {
                                     if self.tree.version_view(db) { f.version().unwrap_or_else(|| f.id()) }
                                     else { f.id() }
-                                }), self.page == Page::Experiments && self.focus.as_ref().and_then(Focus::version).is_some())
+                                }))
                             {
                                 pending = Some(Go::Jump(target));
                             }
@@ -438,6 +443,9 @@ impl App {
         if self.tour.is_some() {
             return !self.rail_hidden;
         }
+        if self.side_versions.is_some() && self.project.is_some() {
+            return true;
+        }
         if self.has_side_detail() {
             self.prefs.sidebar_detail_open.unwrap_or(true)
         } else {
@@ -446,6 +454,9 @@ impl App {
     }
 
     pub(super) fn set_sidebar_open(&mut self, open: bool) {
+        if !open {
+            self.side_versions = None;
+        }
         if self.has_side_detail() {
             self.prefs.sidebar_detail_open = Some(open);
         } else {
@@ -478,7 +489,40 @@ impl App {
         }
     }
 
+    fn version_sidebar(&mut self, ui: &mut Ui) {
+        let mut full = false;
+        let mut close = false;
+        ui.horizontal(|ui| {
+            ui.strong("版本树");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                close = ui.small_button("收起").on_hover_text("返回原侧栏").clicked();
+                full = ui.small_button("完整视图").clicked();
+            });
+        });
+        ui.add_space(6.);
+        if close || full {
+            self.side_versions = None;
+            if full {
+                self.show_place(super::notebook::Destination::Section(Some(
+                    crate::views::project_tree::View::Versions,
+                )));
+            }
+            ui.ctx().request_repaint();
+            return;
+        }
+        let (Some(tree), Some((_, db))) = (&mut self.side_versions, &self.project) else { return };
+        let selected = self.sheet.as_ref().map(|(_, id)| id.as_str())
+            .or_else(|| self.focus.as_ref().and_then(Focus::version));
+        if let Some(target) = tree.side_versions(ui, db, &self.space_db, selected) {
+            self.handle_tree_action(ui, target);
+        }
+    }
+
     pub(super) fn sidebar(&mut self, ui: &mut Ui) {
+        if self.tour.is_none() && self.side_versions.is_some() && self.project.is_some() {
+            self.version_sidebar(ui);
+            return;
+        }
         let content_h = (ui.available_height() - 38.).max(60.);
         let size = egui::vec2(ui.available_width(), content_h);
         ui.allocate_ui_with_layout(size, egui::Layout::top_down(Align::Min), |ui| {

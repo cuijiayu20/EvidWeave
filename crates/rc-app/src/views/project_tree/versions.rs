@@ -15,6 +15,7 @@ impl ProjectTree {
         exp: Option<&str>,
         jump: &mut Option<Jump>,
         searching: bool,
+        cards: Option<ModelCards<'_>>,
     ) -> Rect {
         let tools = item.tools.as_ref().unwrap();
         let p = Palette::from_ui(ui);
@@ -111,7 +112,11 @@ impl ProjectTree {
                 if model && role.is_none() { 16. } else { 14.5 },
                 if title.hovered() { p.flow } else { p.ink },
             );
-            if title.clicked() {
+            let card = cards.zip(item.model_card());
+            if let Some((_, id)) = card {
+                crate::shell::onboarding::mark_card(ui, r);
+                crate::views::graph_canvas::card_click(ui, &title, id);
+            } else if title.clicked() {
                 dest = item.target.clone();
             }
             let help = match item.target {
@@ -121,6 +126,9 @@ impl ProjectTree {
                 _ => "查看版本详情",
             };
             let actions = |ui: &mut Ui, dest: &mut Option<Jump>| {
+                if let Some((cards, id)) = card {
+                    cards.menu(ui, id);
+                }
                 tools.menu(ui, dest);
                 for (name, action) in &item.actions {
                     if ui.button(name).clicked() {
@@ -130,7 +138,9 @@ impl ProjectTree {
                 }
             };
             title.context_menu(|ui| actions(ui, &mut dest));
-            let help = if role.is_none() && !model {
+            let help = if card.is_some() {
+                crate::views::graph_canvas::CARD_HINT
+            } else if role.is_none() && !model {
                 "单击打开框架 · 右键查看详情或实验"
             } else {
                 help
@@ -142,9 +152,17 @@ impl ProjectTree {
                 if name_end + 20. < links {
                     let brief;
                     let change = if !tools.decisions.is_empty() {
-                        brief=format!("{} 条决策 · {}",tools.decisions.len(),tools.decisions.join("\n"));
+                        brief = format!(
+                            "{} 条决策 · {}",
+                            tools.decisions.len(),
+                            tools.decisions.join("\n")
+                        );
                         &brief
-                    } else if model { &item.note } else { &tools.change };
+                    } else if model {
+                        &item.note
+                    } else {
+                        &tools.change
+                    };
                     let col = span(r, name_end, links - 12.);
                     cell(ui, col, change, 13.5, p.muted);
                     if !change.is_empty() {
@@ -165,7 +183,7 @@ impl ProjectTree {
         if open {
             let mut y = r.bottom();
             for child in &item.children {
-                let sub = self.render(ui, child, key, depth + 1, exp, jump, searching);
+                let sub = self.render(ui, child, key, depth + 1, exp, jump, searching, cards);
                 if sub.left() > r.left() + 16. {
                     connector(ui, r.left() + 13., y, sub, &p);
                 }
