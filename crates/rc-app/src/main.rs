@@ -29,6 +29,7 @@ use std::path::PathBuf;
 enum StartPage {
     Work(shell::Page),
     Splash,
+    Onboarding,
 }
 
 #[derive(Default)]
@@ -117,10 +118,11 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
                     Some("cli") => {result.cli_open = true; StartPage::Work(shell::Page::Submissions)}
                     Some("submissions") => StartPage::Work(shell::Page::Submissions),
                     Some("outputs") => StartPage::Work(shell::Page::Outputs),
+                    Some("onboarding") => StartPage::Onboarding,
                     Some("splash") => StartPage::Splash,
                     _ => {
                         return Err(
-                            "--page 需要 overview|workbench|matrix|conditions|decisions|traces|notebook|subcards|experiment_canvas|comparison_canvas|mixed_canvas|version_tree|experiment_tree|components|organize_maps|statistics|version_path|guide|settings|backup|today|board|space_domain|inbox|compare|domain|ideal|reasoning|metro|methods|method_maps|baselines|phenomena|observations|error_images|retests|research|predictions|solutions|experiments|comparisons|run_context|claims|evolution|runs_compare|cli|submissions|outputs|splash"
+                            "--page 需要 overview|workbench|matrix|conditions|decisions|traces|notebook|subcards|experiment_canvas|comparison_canvas|mixed_canvas|version_tree|experiment_tree|components|organize_maps|statistics|version_path|guide|onboarding|settings|backup|today|board|space_domain|inbox|compare|domain|ideal|reasoning|metro|methods|method_maps|baselines|phenomena|observations|error_images|retests|research|predictions|solutions|experiments|comparisons|run_context|claims|evolution|runs_compare|cli|submissions|outputs|splash"
                                 .into(),
                         )
                     }
@@ -135,7 +137,7 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
             }
             Some("--demo") => result.demo = true,
             Some("-h" | "--help") => {
-                println!("rc-app [--space <目录>] [--demo] [--page overview|workbench|matrix|conditions|decisions|traces|statistics|guide|settings|backup|cli|board|compare|domain|ideal|…] [--focus <版本、实验、运行、评测或方法流程 ID>] [--comparison <比较 ID>] [--compare-experiment <实验 ID>] [--appearance light|dark] [--screenshot <PNG>]");
+                println!("rc-app [--space <目录>] [--demo] [--page overview|workbench|matrix|conditions|decisions|traces|statistics|guide|onboarding|settings|backup|cli|board|compare|domain|ideal|…] [--focus <版本、实验、运行、评测或方法流程 ID>] [--comparison <比较 ID>] [--compare-experiment <实验 ID>] [--appearance light|dark] [--screenshot <PNG>]");
                 std::process::exit(0);
             }
             Some(a) if a.starts_with("-psn_") => {}

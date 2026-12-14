@@ -256,10 +256,21 @@ impl App {
         }
     }
 
+    fn tour_link(&mut self, ui: &mut Ui) {
+        if row(ui, Icon::Book, "新手引导", false)
+            .on_hover_text("在独立示例里走一遍研究流程")
+            .clicked()
+        {
+            self.tour = Some(Default::default());
+            ui.ctx().request_repaint();
+        }
+    }
+
     pub(super) fn rail(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 3.;
         let current = self.project.as_ref().map(|(_, db)| self.tree.section(db));
         if current.is_none() {
+            self.tour_link(ui);
             for (page, icon) in [
                 (Page::Board, Icon::Folder),
                 (Page::SpaceDomain, Icon::Book),
@@ -282,6 +293,9 @@ impl App {
             ("实验",&[(D::Section(Some(View::Versions)),Icon::Branch),(D::Mode(Mode::Methods),Icon::Grid),(D::Results,Icon::Lab),(D::Mode(Mode::Lab),Icon::Canvas),(D::Mode(Mode::Samples),Icon::Inbox),(D::Page(Page::Statistics),Icon::Chart)][..]),
             ("成果",&[(D::Progress,Icon::Pulse),(D::Page(Page::Claims),Icon::Book)][..]),
         ] {
+            if label == "研究" {
+                self.tour_link(ui);
+            }
             if !label.is_empty() {
                 ui.add_space(5.);
                 ui.label(theme::text(format!("   {label}"),12.).color(theme::Palette::from_ui(ui).muted));

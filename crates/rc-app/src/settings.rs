@@ -26,6 +26,8 @@ pub struct Preferences {
     pub space: Option<PathBuf>,
     pub appearance: Appearance,
     pub launched: bool,
+    /// Separate from the splash so existing installations can try the tour once.
+    pub onboarding_seen: bool,
     // Keep machine-specific checkout paths outside shared projects and backups.
     pub source_roots: std::collections::BTreeMap<PathBuf, PathBuf>,
     // Local project selection per space; never stored in a shared project.

@@ -4,6 +4,7 @@ mod notebook;
 mod studio;
 mod rail;
 mod records;
+mod onboarding;
 use navigator::{Choices, Location};
 use crate::{
     board::BoardState,
@@ -122,6 +123,7 @@ pub struct App {
     pref_dir: Option<PathBuf>,
     splash_preview: bool,
     splash: Splash,
+    tour: Option<onboarding::Tour>,
     pub error: Option<String>,
 }
 fn load(store: &Store) -> Result<(Db, Vec<Issue>)> {
@@ -183,6 +185,8 @@ impl App {
         if let Some(mode) = opts.appearance {
             pref.appearance = mode;
         }
+        let show_tour = opts.page == Some(crate::StartPage::Onboarding)
+            || (!transient && !opts.demo && opts.space.is_none() && !pref.onboarding_seen);
         let splash_page = opts.page == Some(crate::StartPage::Splash);
         let splash_preview = splash_page && opts.screenshot.is_some();
         let default_path = dir.join("Spaces/默认空间");
@@ -248,6 +252,7 @@ impl App {
             runs_compare: RunsCompareState::default(),
             submissions: SubmissionsState::default(),
             outputs: OutputsState::default(),
+            tour: show_tour.then(onboarding::Tour::default),
             splash: Splash::new(pref.launched && !splash_page, settings::reduce_motion()),
             splash_preview,
             prefs: pref,
@@ -1541,6 +1546,23 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        // Run the practice session before handling project shortcuts, drops or menus.
+        if self.tour.is_some() {
+            #[cfg(target_os = "macos")]
+            {
+                if let Some(menu) = &self.menu {
+                    drop(menu.drain());
+                }
+                if let Some(sidebar) = &mut self.native_sidebar {
+                    sidebar.sync(0., ui.max_rect().width(), ui.visuals().dark_mode);
+                }
+            }
+            if !self.splash.show(ui) {
+                self.show_tour(ui);
+                self.capture(ui);
+            }
+            return;
+        }
         let modal_open = ui.memory(|mem| mem.top_modal_layer().is_some());
         #[cfg(target_os = "macos")]
         let native_history;
