@@ -10,7 +10,7 @@ blake3 = "1.8.9"
 arboard = { version = "3.7", default-features = false }
 eframe = { version = "0.38.0", default-features = false, features = ["wgpu", "default_fonts", "clipboard"] }
 egui = { version = "0.38.0", features = ["experimental"] }
-rc-core = { version = "2.2.0", path = "../rc-core" }
+rc-core = { version = "2.2.1", path = "../rc-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 skrifa = "0.49"

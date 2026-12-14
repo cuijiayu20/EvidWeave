@@ -232,6 +232,23 @@ impl<P: SearchPath> Install<P> {
         let _ = fs::remove_dir(&self.bin); // Only succeeds for an empty, dedicated bin directory.
         Ok(())
     }
+    // The installer calls this only after unpacking the new app. Leave the old
+    // managed CLI usable if the destination is occupied or PATH cannot be updated.
+    #[cfg(any(windows, test))]
+    fn move_from(&self, old: &Install<impl SearchPath>) -> Result<()> {
+        if old.receipt()?.is_none() {
+            return Ok(());
+        }
+        if self.state()? != State::Off {
+            return Err("新目录已有 CLI，请选择其他目录。".into());
+        }
+        self.install(false)?;
+        if let Err(err) = old.uninstall() {
+            self.uninstall().map_err(|rollback| format!("{err}；回滚失败：{rollback}"))?;
+            return Err(err);
+        }
+        Ok(())
+    }
     fn refresh(&self) -> Result<()> {
         if self
             .receipt()?
@@ -241,6 +258,20 @@ impl<P: SearchPath> Install<P> {
         }
         Ok(())
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn move_installed_cli(old_dir: PathBuf) -> Result<()> {
+    let new = user_install()?;
+    let source = old_dir.join("resources/rc-cli.bin");
+    if !new.source.ends_with("resources/rc-cli.bin") || !source.is_file() {
+        return Err("仅安装版支持迁移命令行工具。".into());
+    }
+    new.move_from(&Install {
+        source,
+        bin: old_dir,
+        path: windows::UserPath,
+    })
 }
 
 #[cfg(windows)]
@@ -463,5 +494,29 @@ mod tests {
         assert!(cli.install(false).is_err());
         cli.uninstall().unwrap();
         assert_eq!(fs::read(cli.dest()).unwrap(), b"unrelated");
+
+        let other = Install {
+            source: tmp.path().join("next.bin"),
+            bin: tmp.path().join("迁移 新目录"),
+            path: IsolatedPath::default(),
+        };
+        fs::write(&other.source, b"next version").unwrap();
+        other.move_from(&cli).unwrap();
+        assert!(other.state().unwrap() == State::Off);
+        other.install(false).unwrap();
+        // Never adopt the manual installation in the destination.
+        assert!(cli.move_from(&other).is_err());
+        assert!(other.state().unwrap() == State::On);
+        fs::remove_file(cli.dest()).unwrap();
+        fs::write(other.dest(), b"manually changed").unwrap();
+        assert!(cli.move_from(&other).is_err());
+        assert!(cli.state().unwrap() == State::Off);
+        assert!(!cli.path.contains(cli.dir().unwrap()).unwrap());
+        fs::write(other.dest(), b"next version").unwrap();
+        cli.move_from(&other).unwrap();
+        assert!(cli.state().unwrap() == State::On);
+        assert_eq!(fs::read(cli.dest()).unwrap(), b"new version");
+        assert!(!other.marker().exists() && !other.dest().exists());
+        assert!(!other.path.contains(other.dir().unwrap()).unwrap());
     }
 }

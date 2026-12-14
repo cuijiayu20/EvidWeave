@@ -117,8 +117,28 @@ jobs:
           }
           if ((Get-FileHash "$dir\resources\rc-cli.bin").Hash -ne (Get-FileHash "$base\rc-cli.exe").Hash) { throw "Wrong CLI payload" }
           if (Test-Path -LiteralPath "$dir\rc-cli.exe") { throw "CLI should start disabled" }
-          $proc = Start-Process -FilePath "$dir\Uninstall.exe" -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
-          if ($proc.ExitCode -ne 0 -or (Test-Path -LiteralPath "$dir\EvidWeave.exe")) { throw "Uninstall failed" }
+          # Exercise a managed CLI on the disposable runner before moving the app.
+          Copy-Item -LiteralPath "$dir\resources\rc-cli.bin" -Destination "$dir\rc-cli.exe"
+          $proc = Start-Process -FilePath "$dir\EvidWeave.exe" -ArgumentList '--adopt-installed-cli' -WindowStyle Hidden -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Could not enable CLI" }
+          $custom = Join-Path $env:RUNNER_TEMP '研脉 test\EvidWeave'
+          Set-Content -LiteralPath "$dir\keep.txt" -Value 'user file'
+          # NSIS requires /D to be the final argument, without quotes even for spaces.
+          foreach ($argsLine in @("/S /D=$custom", '/S')) {
+            $proc = Start-Process -FilePath $setup.FullName -ArgumentList $argsLine -WindowStyle Hidden -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "Custom install or in-place upgrade failed" }
+            $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\EvidWeave'
+            if ((Get-ItemPropertyValue -LiteralPath $key -Name InstallLocation) -ne $custom) { throw "Wrong installation directory" }
+            if ((Test-Path -LiteralPath "$dir\EvidWeave.exe") -or !(Test-Path -LiteralPath "$dir\keep.txt")) { throw "Incorrect cleanup of old directory" }
+            if ((Get-FileHash "$custom\rc-cli.exe").Hash -ne (Get-FileHash "$base\rc-cli.exe").Hash) { throw "CLI did not move" }
+            $userPath = [Environment]::GetEnvironmentVariable('Path', 'User') -split ';'
+            if ($custom -notin $userPath -or $dir -in $userPath) { throw "CLI PATH did not move" }
+          }
+          Set-Content -LiteralPath "$custom\keep.txt" -Value 'user file'
+          $proc = Start-Process -FilePath "$custom\Uninstall.exe" -ArgumentList "/S _?=$custom" -WindowStyle Hidden -Wait -PassThru
+          if ($proc.ExitCode -ne 0 -or (Test-Path -LiteralPath "$custom\EvidWeave.exe") -or (Test-Path -LiteralPath $key)) { throw "Uninstall failed" }
+          if (!(Test-Path -LiteralPath "$custom\keep.txt")) { throw "Uninstaller removed a user file" }
+          if ($custom -in ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';')) { throw "CLI PATH not removed" }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -195,7 +215,7 @@ jobs:
               "",
               "### 安装与升级",
               "",
-              f"- [Windows x64 安装程序](https://github.com/{repo}/releases/download/{tag}/EvidWeave-{ver}-Windows-x64-Setup.exe)　退出旧版后运行 EXE。安装包未做商业代码签名。",
+              f"- [Windows x64 安装程序](https://github.com/{repo}/releases/download/{tag}/EvidWeave-{ver}-Windows-x64-Setup.exe)　退出旧版和 rc-cli 后运行 EXE，可选择安装位置。安装包未做商业代码签名。",
               f"- [macOS Apple Silicon 磁盘映像](https://github.com/{repo}/releases/download/{tag}/EvidWeave-{ver}-macOS-arm64.dmg)　打开 DMG，将研脉拖入「应用程序」。应用采用本地签名，未经 Apple 公证。",
               "- **设置 → 命令行与 AI → 命令行工具**　开启自动安装 rc-cli 并加入 PATH，关闭卸载并清理研脉管理的路径。切换后请重新打开终端和 Codex。",
               f"- [Codex 技能](https://github.com/{repo}/releases/download/{tag}/evidweave-cli-{ver}.zip)　解压后将 `evidweave-cli` 目录放进客户端的技能目录。",

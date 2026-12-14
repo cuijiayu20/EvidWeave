@@ -165,6 +165,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         attach_parent_console();
     }
     #[cfg(windows)]
+    if let [arg, dir] = std::env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
+        if arg == "--move-installed-cli" {
+            cli_setup::move_installed_cli(dir.into())?;
+            return Ok(());
+        }
+    }
+    #[cfg(windows)]
     if std::env::args_os().len() == 2 {
         if let Some(arg) = std::env::args_os().nth(1).and_then(|s| s.into_string().ok()) {
             if matches!(arg.as_str(), "--remove-installed-cli" | "--refresh-installed-cli" | "--adopt-installed-cli") {
