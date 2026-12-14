@@ -360,7 +360,9 @@ impl State {
                         }
                     });
             }
-            if link(ui, "＋ 新问题") {
+            let question=ui.add(egui::Button::new(text("＋ 新问题",14.).color(p.flow)).frame(false));
+            onboarding::mark(ui,onboarding::Spot::Question,question.rect);
+            if question.clicked() {
                 self.form(Form::Question(false));
             }
             if link(ui, "问题树") {
@@ -400,7 +402,8 @@ impl State {
                     .iter()
                     .enumerate()
                     {
-                        ui.selectable_value(&mut self.tab, i, *n);
+                        let tab=ui.selectable_value(&mut self.tab, i, *n);
+                        if i==1 {onboarding::mark(ui,onboarding::Spot::Prediction,tab.rect);}
                     }
                 });
             });
@@ -447,19 +450,12 @@ impl State {
         let q = self.selected.clone();
         self.picked.retain(|id| t.hypotheses.contains(id));
         ui.horizontal_wrapped(|ui| {
-            if theme::primary_button(
-                ui,
-                if self.picked.is_empty() {
-                    "＋ 设计实验"
-                } else {
-                    "检验勾选的假设"
-                },
-            )
-            .clicked()
-            {
-                self.plan(go);
-            }
-            if ui.button("＋ 假设").clicked() {
+            let plan=theme::primary_button(ui,if self.picked.is_empty() {"＋ 设计实验"} else {"检验勾选的假设"});
+            onboarding::mark(ui,onboarding::Spot::Plan,plan.rect);
+            if plan.clicked(){self.plan(go);}
+            let add=ui.button("＋ 假设");
+            onboarding::mark(ui,onboarding::Spot::Hypothesis,add.rect);
+            if add.clicked(){
                 self.form(Form::Hypothesis);
             }
             if ui.button("关联已有记录").clicked() {

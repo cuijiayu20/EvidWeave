@@ -112,7 +112,7 @@ scripts/install-skill.sh
 
 到「设置」的「高级工具」中点「查看项目命令」复制路径，向 Codex 输入「$evidweave-cli 查看这个项目的模块对应哪些文件，列出相对路径、行号和函数」，附上项目路径即可。可以指定只读查询、先生成待审提议，或直接记录已经确认的内容。
 
-已安装桌面版时，终端可使用应用里的 `Contents/MacOS/rc-cli`。独立编译可运行 `cargo build --locked --release -p rc-cli`。以下示例假定命令已在 PATH 中，`P` 指向项目，`SRC` 指向源码仓库。
+在桌面版「设置 → 命令行与 AI」中开启「命令行工具」，重新打开终端。关闭同一开关会卸载研脉管理的 CLI 并移除对应的 PATH 条目。独立编译可运行 `cargo build --locked --release -p rc-cli`。以下示例假定命令已在 PATH 中，`P` 指向项目，`SRC` 指向源码仓库。
 
 ```sh
 rc-cli --version

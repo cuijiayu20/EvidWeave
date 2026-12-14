@@ -1,8 +1,10 @@
-﻿# Build a standalone portable Windows x64 bundle for EvidWeave (rc-app + rc-cli + skill).
+﻿# Bundle the portable app. Add -Installer to also build the per-user setup EXE.
 # Usage: pwsh/powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 [release|debug]
 param(
     [ValidateSet("release", "debug")]
-    [string]$Profile = "release"
+    [string]$Profile = "release",
+    [switch]$Installer,
+    [string]$MakeNSIS = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -21,7 +23,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 }
 
 # Read workspace version from Cargo.toml.
-$Version = "2.0.13"
+$Version = "2.0.14"
 $CargoToml = Get-Content (Join-Path $RepoRoot "Cargo.toml") -Raw
 if ($CargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
     $Version = $Matches[1]
@@ -52,8 +54,11 @@ $BundleName = "EvidWeave-$Version-Windows-x64"
 $BundleDir = Join-Path $OutRoot $BundleName
 $ZipPath = Join-Path $OutRoot "$BundleName.zip"
 
-if (Test-Path $BundleDir) {
-    Remove-Item -Recurse -Force $BundleDir
+if (Test-Path -LiteralPath $BundleDir) {
+    if ((Resolve-Path -LiteralPath $BundleDir).Path -ne [IO.Path]::GetFullPath($BundleDir) -or
+        ((Get-Item -LiteralPath $BundleDir).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Get-ChildItem -LiteralPath $BundleDir -Force -Recurse -Attributes ReparsePoint)) { throw "Unexpected bundle path" }
+    Remove-Item -LiteralPath $BundleDir -Recurse -Force
 }
 New-Item -ItemType Directory -Force -Path $BundleDir | Out-Null
 
@@ -78,7 +83,8 @@ if ($Profile -eq "release" -and $IsGnuToolchain -and (Get-Command strip.exe -Err
 
 Copy-Item $StageApp $AppExe -Force
 Copy-Item $StageCli $CliExe -Force
-Remove-Item -Recurse -Force $StageDir -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $StageApp, $StageCli -Force
+if (-not (Get-ChildItem -LiteralPath $StageDir -Force)) { Remove-Item -LiteralPath $StageDir }
 
 # Bundle matching AI skill and docs.
 $SkillDst = Join-Path $BundleDir "skills\evidweave-cli"
@@ -96,3 +102,20 @@ $Hash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 Write-Output "BUNDLE=$BundleDir"
 Write-Output "ZIP=$ZipPath"
 Write-Output "SHA256=$Hash"
+
+if ($Installer) {
+    if (-not $MakeNSIS) {
+        $compiler = Get-Command makensis.exe -ErrorAction SilentlyContinue
+        if ($compiler) { $MakeNSIS = $compiler.Source }
+        else { $MakeNSIS = Join-Path ${env:ProgramFiles(x86)} "NSIS\makensis.exe" }
+    }
+    if (-not (Test-Path -LiteralPath $MakeNSIS -PathType Leaf)) {
+        throw "Install NSIS 3 or pass -MakeNSIS with the path to makensis.exe."
+    }
+    $Setup = Join-Path $OutRoot "$BundleName-Setup.exe"
+    $AppIcon = Join-Path $RepoRoot "crates\rc-app\assets\EvidWeave.ico"
+    & $MakeNSIS /V2 /INPUTCHARSET UTF8 "/DVERSION=$Version" "/DBUNDLE=$BundleDir" "/DOUTPUT=$Setup" "/DAPPICON=$AppIcon" (Join-Path $PSScriptRoot "windows-installer.nsi")
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $Setup -PathType Leaf)) { throw "NSIS failed: $LASTEXITCODE" }
+    Write-Output "INSTALLER=$Setup"
+    Write-Output "SETUP_SHA256=$((Get-FileHash -LiteralPath $Setup -Algorithm SHA256).Hash.ToLowerInvariant())"
+}

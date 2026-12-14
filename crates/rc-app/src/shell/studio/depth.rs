@@ -149,63 +149,55 @@ impl Desk {
             self.action = Some(Go::Up(self.path.len() - 1));
         }
     }
-    pub(in crate::shell::studio) fn crumbs(&mut self, ui: &mut Ui, g: &Library) {
-        let len = self.path.len();
-        let current = self.path[len - 1].id.clone();
-        let p = Palette::from_ui(ui);
-        let title = |key: &str| g.find(key).map_or("已移除", |f| f.title.as_str());
-        if ui
-            .small_button("上层")
-            .on_hover_text("返回上一层")
-            .clicked()
-        {
-            self.action = Some(Go::Up(len - 1));
+    pub(in crate::shell) fn route(&self)->Vec<Id>{
+        self.path.iter().map(|v|v.id.clone()).collect()
+    }
+    pub(in crate::shell) fn follow_route(&mut self,ids:Vec<Id>){
+        let keep=self.path.iter().zip(&ids).take_while(|(v,key)|v.id==**key).count();
+        self.up(keep);
+        for id in ids.into_iter().skip(keep){self.descend(id);}
+    }
+    pub(in crate::shell::studio) fn crumbs(&mut self,ui:&mut Ui,g:&Library) {
+        let p=Palette::from_ui(ui);
+        let mut keys=self.route();
+        let layers=keys.len();
+        if let Some(reader)=&self.reader {
+            if keys.last()!=Some(reader){keys.push(reader.clone());}
         }
-        if link(ui, "/") {
-            self.action = Some(Go::Root);
-        }
-        let w = ui.available_width();
-        let from = if w < 500. {
-            len.saturating_sub(1)
-        } else {
-            len.saturating_sub(2)
-        };
-        if from > 0 {
-            ui.menu_button("···", |ui| {
-                for (i, v) in self.path[..from].iter().enumerate() {
-                    if ui.button(title(&v.id)).clicked() {
-                        self.action = Some(Go::Up(i + 1));
-                        ui.close();
+        let n=keys.len();
+        if n==0 {return;}
+        let title=|id:&str|g.find(id).map_or("已移除",|f|f.title.as_str());
+        let space=(ui.available_width()-138.).max(76.);
+        let labels:Vec<_>=keys.iter().map(|k|title(k)).collect();
+        let widths:Vec<_>=labels.iter().map(|t| {
+            theme::crumb_width(ui, t, 14., 238.)
+        }).collect();
+        let cost=|from:usize|widths[from..].iter().sum::<f32>()+(n-from) as f32*23.+if from>0{62.}else{0.};
+        let from=(0..n).find(|i|cost(*i)<=space).unwrap_or(n-1);
+        let mut go=None;
+        if from>0{
+            ui.weak("/");
+            ui.menu_button("…",|ui|{
+                ui.set_max_width(340.);
+                egui::ScrollArea::vertical().max_height(350.).show(ui,|ui|{
+                    for (i,t) in labels[..from].iter().enumerate(){
+                        if ui.button(*t).clicked(){go=Some(i);ui.close();}
                     }
-                }
-            });
-        }
-        for (i, v) in self.path.iter().enumerate().skip(from) {
-            if i > 0 {
-                ui.weak("/");
-            }
-            let t = title(&v.id);
-            let last = i + 1 == len;
-            let r = ui
-                .add_sized(
-                    [
-                        ((w - 106.) / (len - from) as f32)
-                            .clamp(68., 246.)
-                            .min((t.chars().count() as f32 * 13.5 + 16.).max(48.)),
-                        24.,
-                    ],
-                    Button::new(text(t, 13.).color(if last { p.ink } else { p.flow }))
-                        .truncate()
-                        .frame(false),
-                )
-                .on_hover_text(if last { "查看本卡记录" } else { t });
-            if r.clicked() {
-                self.action = Some(if last {
-                    Go::Open(current.clone())
-                } else {
-                    Go::Up(i + 1)
                 });
-            }
+            }).response.on_hover_text("查看折叠的上级卡片");
+        }
+        for i in from..n{
+            ui.label(text("/",14.).color(p.subtle));
+            let last=i+1==n;
+            let w=widths[i].min((ui.available_width()-128.).max(46.));
+            let mut label=text(labels[i],14.).color(if last{p.ink}else{p.muted});
+            if last {label=label.strong();}
+            let r=ui.add_sized(vec2(w,26.),Button::new(label).frame(false).truncate()).on_hover_text(labels[i]);
+            if r.clicked(){go=Some(i);}
+        }
+        if let Some(i)=go {
+            if i+1==n {self.action=Some(Go::Open(keys[i].clone()));}
+            else if i<layers { self.up(i+1); self.reader=None; self.stack.clear(); }
         }
     }
     pub(super) fn header(&mut self, ui: &mut Ui, db: &Db, g: &Library, st: &Studio) {

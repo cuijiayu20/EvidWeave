@@ -158,12 +158,14 @@ impl App {
                 self.tree.select_section(None);
             }
             ui.spacing_mut().interact_size.y=34.;
-            egui::ComboBox::from_id_salt("project_picker")
+            ui.visuals_mut().widgets.inactive.weak_bg_fill=egui::Color32::TRANSPARENT;
+            let picker=egui::ComboBox::from_id_salt("project_picker")
                 .width(ui.available_width()-1.)
                 .truncate()
                 .selected_text(theme::text(&name,13.5).strong())
                 .show_ui(ui, |ui| if let Some(target)=self.project_entries(ui) {action=Some(target);})
                 .response.on_hover_text(format!("{name}\n切换项目、管理空间"));
+            onboarding::mark(ui,onboarding::Spot::Picker,picker.rect);
         });
         if let Some(action) = action {self.dispatch(action);}
     }
@@ -351,25 +353,38 @@ impl App {
         }
     }
     pub(super) fn sidebar(&mut self, ui: &mut Ui) {
-        #[cfg(target_os = "macos")]
-        {
-            let (_, r) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 26.), egui::Sense::drag());
-            if r.drag_started() {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-            }
-        }
         self.project_picker(ui);
-        ui.add_space(9.);
+        ui.add_space(6.);
         let catalog=self.in_studio()&&self.desk.has_catalog();
         let side_detail=self.page==Page::Metro || catalog || self.in_notebook()&&!self.in_studio() || self.focus.is_some();
+        let mut expanded=!self.nav_folded;
+        ui.horizontal(|ui| {
+            ui.label(theme::text("导航",12.).color(theme::Palette::from_ui(ui).muted));
+            ui.with_layout(Layout::right_to_left(Align::Center),|ui| {
+                let title=if expanded {"收起导航  ∧"}else{"展开导航  ∨"};
+                if ui.add(Button::new(theme::text(title,12.)).frame(false)).clicked(){
+                    self.nav_folded=expanded;
+                    expanded=!expanded;
+                }
+            });
+        });
         let h=(ui.available_height()-49.).max(80.);
-        let nav_height=if side_detail {(h*0.46).clamp(106.,402.).min(h)}else{h};
-        egui::ScrollArea::vertical().id_salt("workspace_rail")
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-            .max_height(nav_height).auto_shrink([false,true]).show(ui,|ui|self.rail(ui));
-        if catalog || self.page==Page::Metro || self.focus.is_some() || self.in_notebook()&&!self.in_studio() {
-            ui.separator();
+        if expanded {
+            let nav_height=if side_detail {self.nav_height.unwrap_or((h*0.46).min(402.)).clamp(72.,(h-100.).max(72.))}else{h};
+            egui::ScrollArea::vertical().id_salt(("workspace_rail",self.tour.is_some()))
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                .max_height(nav_height).auto_shrink([false,!side_detail]).show(ui,|ui|self.rail(ui));
+            if side_detail {
+                let (r,drag)=ui.allocate_exact_size(vec2(ui.available_width(),9.),egui::Sense::click_and_drag());
+                let drag=drag.on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text("拖动调整导航高度，双击收起导航");
+                let p=theme::Palette::from_ui(ui);
+                ui.painter().hline(r.x_range(),r.center().y,Stroke::new(1.,p.line));
+                ui.painter().rect_filled(egui::Rect::from_center_size(r.center(),vec2(38.,3.)),2,if drag.hovered()||drag.dragged(){p.flow}else{p.border_strong});
+                if drag.dragged(){self.nav_height=Some((nav_height+drag.drag_delta().y).clamp(72.,(h-100.).max(72.)));}
+                if drag.double_clicked(){self.nav_folded=true;}
+            }
+        }
+        if side_detail {
             let size=egui::vec2(ui.available_width(), (ui.available_height()-49.).max(40.));
             ui.allocate_ui_with_layout(size,egui::Layout::top_down(Align::Min),|ui|{
             if self.in_studio() && self.desk.has_catalog() {self.studio_side(ui);}

@@ -924,9 +924,18 @@ impl Desk {
         } else {
             self.mode.name()
         };
-        let menu = ui.add(Button::new(text(format!("{name}  ▾"), 14.)).frame(false));
-        egui::Popup::menu(&menu).show(|ui| self.switcher(ui));
-        if !self.path.is_empty() {
+        let nested=!self.path.is_empty() || self.reader.is_some();
+        if nested {
+            if ui.add(Button::new(text(name,14.).color(Palette::from_ui(ui).muted)).frame(false)).on_hover_text("回到这一视图的最上层").clicked(){
+                self.action=Some(Go::Root);
+            }
+            let menu=ui.add(Button::new("⌄").frame(false));
+            egui::Popup::menu(&menu).show(|ui|self.switcher(ui));
+        } else {
+            let menu=ui.add(Button::new(text(format!("{name}  ▾"),14.)).frame(false));
+            egui::Popup::menu(&menu).show(|ui|self.switcher(ui));
+        }
+        if nested {
             let g = Library::new(db, space, &db.project.as_ref().unwrap().studio);
             self.crumbs(ui, &g);
         } else if self.mode == Mode::Results {
@@ -936,14 +945,14 @@ impl Desk {
                 .and_then(|id| db.baselines.get(id))
             {
                 ui.weak("/");
-                if link(ui, &m.name) {
+                if ui.add_sized(vec2(theme::crumb_width(ui, &m.name, 14., (ui.available_width()-150.).max(48.)*0.45),26.),Button::new(text(&m.name,14.).color(Palette::from_ui(ui).muted)).truncate().frame(false)).on_hover_text(&m.name).clicked() {
                     self.view_version = None;
                 }
             }
             if let Some(id) = self.view_version.as_deref() {
                 ui.weak("/");
                 let title = crate::views::tree_names::version_caption(db, id);
-                if link(ui, &title) {
+                if ui.add_sized(vec2(theme::crumb_width(ui, &title, 14., (ui.available_width()-115.).max(46.)),26.),Button::new(text(&title,14.)).truncate().frame(false)).on_hover_text(&title).clicked() {
                     self.action = Some(Go::Open(id.to_owned()));
                 }
             }

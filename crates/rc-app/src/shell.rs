@@ -5,6 +5,8 @@ mod studio;
 mod rail;
 mod records;
 mod onboarding;
+mod menubar;
+mod manual;
 use navigator::{Choices, Location};
 use crate::{
     board::BoardState,
@@ -90,6 +92,10 @@ pub struct App {
     choices: Choices,
     tree_collapsed: bool,
     rail_hidden: bool,
+    nav_folded: bool,
+    nav_height: Option<f32>,
+    nav: menubar::Navigation,
+    manual: manual::Manual,
     comparisons: ComparisonWindows,
     cards: crate::views::cards::Workspace,
     statistics: Statistics,
@@ -186,7 +192,7 @@ impl App {
             pref.appearance = mode;
         }
         let show_tour = opts.page == Some(crate::StartPage::Onboarding)
-            || (!transient && !opts.demo && opts.space.is_none() && !pref.onboarding_seen);
+            || (!transient && !opts.demo && opts.space.is_none() && !pref.spotlight_seen);
         let splash_page = opts.page == Some(crate::StartPage::Splash);
         let splash_preview = splash_page && opts.screenshot.is_some();
         let default_path = dir.join("Spaces/默认空间");
@@ -231,6 +237,10 @@ impl App {
             choices: Choices::default(),
             tree_collapsed: false,
             rail_hidden: false,
+            nav_folded: false,
+            nav_height: None,
+            nav: Default::default(),
+            manual: Default::default(),
             comparisons: ComparisonWindows::default(),
             cards: Default::default(),
             statistics: Statistics::default(),
@@ -268,7 +278,7 @@ impl App {
         app.save_prefs()?;
         if opts.demo {
             app.run(Action::Demo)?;
-        } else if opts.page.is_none() {
+        } else if opts.page.is_none() || opts.page==Some(crate::StartPage::Onboarding) {
             app.open_recent_project();
         }
         if let Some(crate::StartPage::Work(page)) = opts.page {
@@ -295,6 +305,10 @@ impl App {
             }
             app.run(Action::Page(page))?;
             app.cli_open = opts.cli_open;
+            if page==Page::Board && opts.tab==2 {app.manual.open(0);}
+            if page == Page::Settings && opts.tab == 1 {
+                app.preferences.select_commands();
+            }
             match page {
                 Page::Metro if opts.tab == 1 => {
                     if let Some((_,db))=&app.project {app.reasoning.methods(db,&app.space_db);}
@@ -390,6 +404,7 @@ impl App {
         self.flush_articles(None)?;
         self.desk=Default::default();
         self.sheet=None;
+        self.nav=Default::default();
         self.trail.clear();
         let (db, issues) = space_db(&s)?;
         self.titles = names(&s, &db);
@@ -425,6 +440,7 @@ impl App {
     }
     pub fn set_project(&mut self, p: (Store, Db)) {
         if let Err(e)=self.flush_articles(None) { self.error=Some(e); return; }
+        self.nav=Default::default();
         self.trail.clear();
         self.history = History::default();
         let (store, db) = p;
@@ -439,6 +455,10 @@ impl App {
         self.desk=Default::default();
         self.sheet=None;
         self.project = Some((Store::new(root), db));
+        if self.prefs.continue_project_tour && self.pref_dir.is_some() && self.tour.is_none() {
+            self.prefs.continue_project_tour=false;
+            self.begin_tour();
+        }
         self.page = Page::Overview;
         self.tree = ProjectTree::default();
         self.tree.progress.open = true;
@@ -972,7 +992,7 @@ impl App {
     fn capture(&mut self, ui: &Ui) {
         if self.screenshot.is_some() {
             self.ready_frames += 1;
-            if self.ready_frames < (if self.book.version.is_some(){22}else{4}) {
+            if self.ready_frames < (if self.book.version.is_some() || self.manual.visible || self.preferences.visible {22}else{4}) {
                 ui.ctx().request_repaint();
             } else if let Some(path) = self.screenshot.take() {
                 let ctx = ui.ctx().clone();
@@ -1208,7 +1228,9 @@ impl App {
                 if self.titles.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("这个空间还没有项目。");
-                        if ui.button("新建第一个项目").clicked() {
+                        let first=ui.button("新建第一个项目");
+                        onboarding::mark(ui,onboarding::Spot::New,first.rect);
+                        if first.clicked() {
                             self.dispatch(Action::Dialog(DialogKind::NewProject));
                         }
                         if ui.button("打开已有项目文件夹").clicked() {
@@ -1546,24 +1568,8 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        // Run the practice session before handling project shortcuts, drops or menus.
-        if self.tour.is_some() {
-            #[cfg(target_os = "macos")]
-            {
-                if let Some(menu) = &self.menu {
-                    drop(menu.drain());
-                }
-                if let Some(sidebar) = &mut self.native_sidebar {
-                    sidebar.sync(0., ui.max_rect().width(), ui.visuals().dark_mode);
-                }
-            }
-            if !self.splash.show(ui) {
-                self.show_tour(ui);
-                self.capture(ui);
-            }
-            return;
-        }
-        let modal_open = ui.memory(|mem| mem.top_modal_layer().is_some());
+        let guiding=self.tour.is_some();
+        let modal_open = guiding || self.manual.visible || ui.memory(|mem| mem.top_modal_layer().is_some());
         #[cfg(target_os = "macos")]
         let native_history;
         #[cfg(target_os = "macos")]
@@ -1574,6 +1580,7 @@ impl eframe::App for App {
             }
             if let Some(menu) = &self.menu {
                 for command in menu.drain() {
+                    if guiding || self.manual.visible {continue;}
                     match command {
                         crate::macos_menu::MenuCommand::Undo => actions.push(false),
                         crate::macos_menu::MenuCommand::Redo => actions.push(true),
@@ -1608,7 +1615,12 @@ impl eframe::App for App {
             self.dispatch(Action::Page(Page::Settings));
         }
         let modal_open = modal_open || self.preferences.visible;
-        self.preferences.handle_keys(ui);
+        if !guiding {self.preferences.handle_keys(ui);}
+        if guiding { self.prepare_tour(ui); }
+        if !modal_open && self.dialog.is_none() && self.palette.is_none() &&
+            ui.input_mut(|i|i.consume_key(Modifiers::NONE,Key::F1)) {
+            self.manual.open(0);
+        }
         let refresh=ui.data_mut(|d|d.remove_temp::<bool>(egui::Id::unique("refresh-cards"))).unwrap_or(false);
         if refresh || ui.input(|i|i.events.iter().any(|e|matches!(e,egui::Event::WindowFocused(true)))) {
             self.refresh_cards(ui);
@@ -1637,9 +1649,8 @@ impl eframe::App for App {
             if !ui.ctx().text_edit_focused() && ui.input_mut(|i|i.consume_key(Modifiers::COMMAND, Key::B)){
                 self.rail_hidden=!self.rail_hidden;
             }
-            if !self.trail.is_empty() && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::OpenBracket)) {
-                self.return_to_previous();
-            }
+            if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::OpenBracket)) {self.travel(false);}
+            if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::CloseBracket)) {self.travel(true);}
             for (k, p) in [
                 (Key::Num1, Page::Board),
                 (Key::Num2, Page::Compare),
@@ -1651,13 +1662,14 @@ impl eframe::App for App {
                 }
             }
         }
+        self.top_menu(ui);
         if self.rail_hidden {
             #[cfg(target_os = "macos")]
             if let Some(native)=&mut self.native_sidebar {
                 native.sync(0.,ui.max_rect().width(),ui.visuals().dark_mode);
             }
         } else {
-            let side=if ui.visuals().dark_mode { egui::Color32::from_rgb(19,26,38) } else {egui::Color32::from_rgb(239,243,251)};
+            let side=if ui.visuals().dark_mode { egui::Color32::from_rgb(19,26,38) } else {egui::Color32::from_rgb(239,243,248)};
             #[cfg(target_os = "macos")]
             let side = {
                 if self.native_sidebar.is_none() {
@@ -1673,6 +1685,7 @@ impl eframe::App for App {
             #[cfg(target_os = "macos")]
             let viewport_width = ui.max_rect().width();
             let _sidebar = Panel::left("sidebar")
+                .show_separator_line(false)
                 .resizable(true)
                 .default_size(278.0)
                 .min_size(215.0)
@@ -1713,12 +1726,6 @@ impl eframe::App for App {
                 });
         }
         let margin = egui::Margin::symmetric(22, 14);
-        // The macOS content view extends behind the native title bar.
-        #[cfg(target_os = "macos")]
-        let margin = egui::Margin {
-            top: margin.top + (24.0 / ui.ctx().zoom_factor()).ceil() as i8,
-            ..margin
-        };
         let colors = theme::Palette::from_ui(ui);
         let surface = if self.in_notebook() && (!self.in_studio()||self.desk.reader.is_some()) { colors.panel } else { colors.bg };
         egui::CentralPanel::default()
@@ -1770,6 +1777,8 @@ impl eframe::App for App {
         self.show_dialog(ui.ctx());
         self.show_palette(ui.ctx());
         self.preferences_window(ui.ctx());
+        self.manual_window(ui.ctx());
+        if guiding {self.show_tour(ui);}
         if self.cli_open {
             self.cli_open = self.project.as_ref().is_some_and(|(store, _)|
                 crate::cli_panel::show(ui.ctx(), store.root(), self.prefs.source_root(store.root()), &mut self.clipboard));

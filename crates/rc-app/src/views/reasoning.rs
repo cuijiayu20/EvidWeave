@@ -39,6 +39,8 @@ pub(crate) struct Canvas {
     selected: Id,
     picked: bool,
     relation_filter: String,
+    relation_kind: String,
+    relation_graph: bool,
     previous: Vec<Visit>,
     query: String,
     filter: library::Filter,
@@ -66,6 +68,8 @@ impl Canvas {
                 self.previous.clear();
             }
             self.center = id.to_owned();
+            self.relation_kind.clear();
+            self.relation_filter.clear();
             self.reset_view();
         }
         self.picked = false;

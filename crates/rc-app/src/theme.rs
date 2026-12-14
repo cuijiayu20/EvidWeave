@@ -115,12 +115,12 @@ impl Palette {
         };
         let subtle = rgb(0x8C98A9, 0x687588);
         Self {
-            bg: rgb(0xF5F7FB, 0x0C1016),
+            bg: rgb(0xF6F8FB, 0x0C1016),
             dot: rgb(0xD5DCE6, 0x222C3A),
             panel: rgb(0xFFFFFF, 0x141A23),
             raised: rgb(0xFFFFFF, 0x1B2330),
             control: rgb(0xFFFFFF, 0x1C2432),
-            control_hover: rgb(0xF6F8FC, 0x253042),
+            control_hover: rgb(0xE9EEF5, 0x253042),
             track: rgb(0xEBF0F6, 0x0F141C),
             line: rgb(0xDDE4EE, 0x242E3D),
             border_strong: rgb(0xCAD4E5, 0x313E52),
@@ -144,6 +144,12 @@ impl Palette {
             none: subtle,
         }
     }
+}
+
+// Measure mixed CJK / Latin titles with the active font and reserve only the glyphs' width.
+pub fn crumb_width(ui: &Ui, title: &str, size: f32, limit: f32) -> f32 {
+    let galley = ui.painter().layout_no_wrap(title.to_owned(), egui::FontId::proportional(size), Color32::WHITE);
+    (galley.size().x.ceil() + 2.).min(limit.max(1.))
 }
 
 pub fn text(value: impl Into<String>, size: f32) -> RichText {
@@ -223,9 +229,9 @@ pub fn dialog_fields(ui: &mut Ui) {
     w.hovered.corner_radius = 8.into();
     w.active.corner_radius = 8.into();
     w.open.corner_radius = 8.into();
-    w.inactive.bg_stroke = Stroke::new(1., p.line);
-    w.hovered.bg_stroke = Stroke::new(1., p.flow.gamma_multiply(0.6));
-    w.active.bg_stroke = Stroke::new(1.5, p.flow);
+    w.inactive.bg_stroke = Stroke::NONE;
+    w.hovered.bg_stroke = Stroke::NONE;
+    w.active.bg_stroke = Stroke::new(1., p.flow.gamma_multiply(0.50));
 }
 
 pub fn dialog_heading(ui: &mut Ui, title: &str, subtitle: &str) {
@@ -581,7 +587,31 @@ fn build_font_definitions() -> FontDefinitions {
     fonts
 }
 
+// Preserve the exact geometry of compact actions in tables, trees and breadcrumbs.
+// egui's frameless button normally suppresses all hover and focus feedback as well.
+struct AppButtons;
+
+impl egui::theme::StyleProvider<egui::widget_style::ButtonStyle> for AppButtons {
+    fn style(&mut self, args: &egui::widget_style::StyleArgs<'_>) -> egui::widget_style::ButtonStyle {
+        use egui::class::HasClasses;
+        use egui::widget_style::{ButtonStyle, WidgetState};
+        let mut button: ButtonStyle = egui::theme::DefaultStyle.style(args);
+        if args.classes.has_class(&egui::Button::CLASS_NO_FRAME)
+            && matches!(args.state, WidgetState::Hovered | WidgetState::Active)
+        {
+            let v = args.style.visuals.widgets.state(args.state);
+            button.atom_layout.frame = egui::Frame::new()
+                .fill(v.weak_bg_fill)
+                .corner_radius(5)
+                .inner_margin(egui::Margin::symmetric(3, 0))
+                .outer_margin(egui::Margin::symmetric(-3, 0));
+        }
+        button
+    }
+}
+
 pub fn install(ctx: &Context) {
+    ctx.add_widget_theme::<egui::widget_style::ButtonStyle>(AppButtons);
     let fonts = build_font_definitions();
     ctx.set_fonts(fonts);
     let reduce_motion = crate::settings::reduce_motion();
@@ -623,7 +653,7 @@ pub fn install(ctx: &Context) {
             v.text_edit_bg_color = Some(if dark {
                 Color32::from_rgb(0x10, 0x15, 0x1E)
             } else {
-                Color32::WHITE
+                Color32::from_rgb(237, 241, 247)
             });
             v.faint_bg_color = palette.bg;
             v.weak_text_color = Some(palette.muted);
@@ -639,26 +669,26 @@ pub fn install(ctx: &Context) {
             v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, palette.ink);
             v.widgets.noninteractive.corner_radius = 8.into();
 
-            // 静置按钮 / 下拉框 / 输入框：微卡片质感（清晰 1px 描边 + 圆角 + 独立卡片底色）
-            v.widgets.inactive.bg_fill = palette.control;
-            v.widgets.inactive.weak_bg_fill = palette.control;
-            v.widgets.inactive.bg_stroke = Stroke::new(1.0, palette.border_strong);
-            v.widgets.inactive.fg_stroke = Stroke::new(1.0, palette.ink);
+            // 静置按钮 / 下拉框 / 输入框：普通按钮融入背景，输入框与开关保留底色
+            v.widgets.inactive.bg_fill = if dark { palette.control_hover } else { Color32::from_rgb(219, 226, 237) };
+            v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+            v.widgets.inactive.bg_stroke = Stroke::NONE;
+            v.widgets.inactive.fg_stroke = Stroke::new(1.0, if dark { palette.ink } else { Color32::from_rgb(58, 69, 87) });
             v.widgets.inactive.corner_radius = 7.into();
             v.widgets.inactive.expansion = 0.0;
 
-            // 悬停态：微亮底色 + 品牌蓝柔化边框
+            // 悬停态：浅色底反馈
             v.widgets.hovered.bg_fill = palette.control_hover;
-            v.widgets.hovered.weak_bg_fill = palette.flow_bg;
-            v.widgets.hovered.bg_stroke = Stroke::new(1.0, palette.flow.gamma_multiply(0.65));
+            v.widgets.hovered.weak_bg_fill = palette.control_hover;
+            v.widgets.hovered.bg_stroke = Stroke::NONE;
             v.widgets.hovered.fg_stroke = Stroke::new(1.0, palette.ink);
             v.widgets.hovered.corner_radius = 7.into();
-            v.widgets.hovered.expansion = 0.4;
+            v.widgets.hovered.expansion = 0.;
 
             // 按下激活态（保持 fg_stroke 为 ink，避免未显式配色的 strong 文本被染蓝）
             v.widgets.active.bg_fill = palette.flow_bg;
             v.widgets.active.weak_bg_fill = palette.flow_bg;
-            v.widgets.active.bg_stroke = Stroke::new(1.3, palette.flow);
+            v.widgets.active.bg_stroke = Stroke::new(1., palette.flow.gamma_multiply(0.42));
             v.widgets.active.fg_stroke = Stroke::new(1.0, palette.ink);
             v.widgets.active.corner_radius = 7.into();
             v.widgets.active.expansion = 0.0;
@@ -666,7 +696,7 @@ pub fn install(ctx: &Context) {
             // 展开菜单 / 下拉打开态
             v.widgets.open.bg_fill = palette.flow_bg;
             v.widgets.open.weak_bg_fill = palette.flow_bg;
-            v.widgets.open.bg_stroke = Stroke::new(1.2, palette.flow);
+            v.widgets.open.bg_stroke = Stroke::NONE;
             v.widgets.open.fg_stroke = Stroke::new(1.0, palette.ink);
             v.widgets.open.corner_radius = 7.into();
             v.widgets.open.expansion = 0.0;
@@ -744,10 +774,10 @@ pub fn primary_button_sized(
         let w = &mut ui.visuals_mut().widgets;
         w.inactive.bg_fill = base;
         w.inactive.weak_bg_fill = base;
-        w.inactive.bg_stroke = Stroke::new(1.0, base.lerp_to_gamma(Color32::WHITE, 0.16));
+        w.inactive.bg_stroke = Stroke::NONE;
         w.hovered.bg_fill = base.lerp_to_gamma(Color32::WHITE, 0.10);
         w.hovered.weak_bg_fill = base.lerp_to_gamma(Color32::WHITE, 0.10);
-        w.hovered.bg_stroke = Stroke::new(1.0, base.lerp_to_gamma(Color32::WHITE, 0.30));
+        w.hovered.bg_stroke = Stroke::NONE;
         w.active.bg_fill = base.lerp_to_gamma(Color32::BLACK, 0.12);
         w.active.weak_bg_fill = base.lerp_to_gamma(Color32::BLACK, 0.12);
         w.active.bg_stroke = Stroke::new(1.0, base);
@@ -766,10 +796,10 @@ pub fn chip_button(ui: &mut Ui, label: impl Into<String>) -> egui::Response {
     ui.scope(|ui| {
         ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
         let w = &mut ui.visuals_mut().widgets;
-        w.inactive.weak_bg_fill = p.control;
-        w.inactive.bg_stroke = Stroke::new(1.0, p.line);
+        w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        w.inactive.bg_stroke = Stroke::NONE;
         w.hovered.weak_bg_fill = p.flow_bg;
-        w.hovered.bg_stroke = Stroke::new(1.0, p.flow.gamma_multiply(0.55));
+        w.hovered.bg_stroke = Stroke::NONE;
         ui.add(
             egui::Button::new(RichText::new(label).size(SMALL).color(p.ink))
                 .corner_radius(6)
@@ -784,7 +814,6 @@ pub fn segmented_bar<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) ->
     let p = Palette::from_ui(ui);
     egui::Frame::new()
         .fill(p.track)
-        .stroke(Stroke::new(1.0, p.line))
         .corner_radius(9)
         .inner_margin(egui::Margin::symmetric(3, 3))
         .show(ui, |ui| {
@@ -821,9 +850,9 @@ fn segment_sized(
             let fill = if dark { p.control_hover } else { p.panel };
             w.inactive.weak_bg_fill = fill;
             w.inactive.bg_fill = fill;
-            w.inactive.bg_stroke = Stroke::new(1.0, p.flow.gamma_multiply(0.45));
+            w.inactive.bg_stroke = Stroke::NONE;
             w.hovered.weak_bg_fill = fill;
-            w.hovered.bg_stroke = Stroke::new(1.0, p.flow.gamma_multiply(0.68));
+            w.hovered.bg_stroke = Stroke::NONE;
         } else {
             w.inactive.weak_bg_fill = Color32::TRANSPARENT;
             w.inactive.bg_fill = Color32::TRANSPARENT;

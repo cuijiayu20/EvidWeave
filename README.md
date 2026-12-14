@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.13/EvidWeave-2.0.13-Windows-x64.zip"><strong>下载 Windows x64</strong></a> ·
-  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.13/EvidWeave-2.0.13-macOS-arm64.zip"><strong>下载 macOS Apple Silicon</strong></a> ·
+  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.14/EvidWeave-2.0.14-Windows-x64-Setup.exe"><strong>Windows x64 · EXE</strong></a> ·
+  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.14/EvidWeave-2.0.14-macOS-arm64.dmg"><strong>macOS Apple Silicon · DMG</strong></a> ·
   <a href="#安装">安装</a> · <a href="#将-cli-加入-path">CLI 加入 PATH</a> · <a href="#试用示例">试用示例</a> ·
   <a href="#接入-codex">接入 Codex</a> · <a href="docs/guide.md">使用手册</a> ·
   <a href="CHANGELOG.md">更新记录</a>
@@ -66,37 +66,20 @@
 
 ## 安装
 
-- **Windows x64**　下载 [Windows 压缩包](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.13/EvidWeave-2.0.13-Windows-x64.zip)，解压到固定目录，双击 `EvidWeave.exe`。同一文件夹中有 `rc-cli.exe`。
-- **macOS · Apple Silicon**　下载 [Mac 压缩包](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.13/EvidWeave-2.0.13-macOS-arm64.zip)，解压后把 `EvidWeave.app` 拖进「应用程序」。
+- **Windows x64**　下载 [安装程序 EXE](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.14/EvidWeave-2.0.14-Windows-x64-Setup.exe)，退出旧版后运行，从桌面或开始菜单打开研脉。
+- **macOS · Apple Silicon**　打开 [磁盘映像 DMG](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.14/EvidWeave-2.0.14-macOS-arm64.dmg)，将研脉拖到「应用程序」，从那里启动。
 
-首次打开研脉时，可以用「新手引导」做一次雨天漏检实验。这个独立练习不会写入项目，按 Esc 可跳过，左栏可重看。正式使用时，一个工作区可以管理多个项目。
+首次打开时，跟随高亮区域点「下一步」。按 `Esc` 跳过，随时可从「帮助 → 重新开始新手引导」重看。按 `F1` 搜索使用手册。
 
-升级前先导出空间备份，退出旧版后替换程序。外链文件、源码仓库、原始运行目录和模型权重请另行备份。Windows 包未做商业代码签名，Mac 包使用本地签名、未经 Apple 公证。可在[发布页](https://github.com/cuijiayu20/EvidWeave/releases/tag/v2.0.13)核对 `SHA256SUMS.txt`。
+从「文件 → 新建空间」选择保存位置，再新建或关联项目。左上角可以切换项目。需要给项目树留出空间时，拖动左栏分隔条或点「收起导航」。进入子卡片后，点击顶部路径中的名称返回任意上级。
+
+升级前请导出空间备份，另行保存外链文件、源码仓库、原始运行目录和模型权重。Windows 包未做商业代码签名，Mac 包使用本地签名，未经 Apple 公证。[发布页](https://github.com/cuijiayu20/EvidWeave/releases/tag/v2.0.14)另提供 ZIP 包和 `SHA256SUMS.txt`。
 
 ### 将 CLI 加入 PATH
 
-**Windows**
-
-1. 在文件资源管理器中打开 `rc-cli.exe` 所在文件夹，按 `Ctrl + L`、`Ctrl + C` 复制文件夹路径。
-2. 在开始菜单搜索并打开「编辑账户的环境变量」。在「用户变量」中选中 `Path`，点击「编辑」→「新建」，粘贴刚才的路径，逐层点击「确定」。
-3. 完全退出并重新打开终端和 Codex。在 PowerShell 中运行以下命令。
-
-```powershell
-where.exe rc-cli
-rc-cli --version
-```
-
-**macOS（zsh）**
-
-在终端执行以下命令。如果重命名过应用，请替换下面的应用名。
-
-```sh
-path_line='export PATH="/Applications/EvidWeave.app/Contents/MacOS:$PATH"'
-grep -Fqx "$path_line" ~/.zshrc 2>/dev/null || echo "$path_line" >> ~/.zshrc
-source ~/.zshrc
-command -v rc-cli
-rc-cli --version
-```
+1. 在「设置 → 命令行与 AI」开启「命令行工具」。研脉会安装 `rc-cli` 并自动加入 PATH。检测到手动安装的旧版时，点「确认接管并安装」。
+2. 重新打开终端和 Codex，运行 `rc-cli --version`。
+3. 需要卸载时关闭同一开关。研脉会移除它管理的 CLI 和 PATH 条目。
 
 ## 试用示例
 
@@ -107,11 +90,11 @@ rc-cli demo "$HOME/EvidWeave-Demo"
 rc-cli ai "$HOME/EvidWeave-Demo/projects/long-context-demo" get mv_a2 --json
 ```
 
-在研脉左上角选择「管理空间 → 打开空间」，打开主目录下的 `EvidWeave-Demo`。从「问题工作台」查看两条预测，再到「版本树」查看 DenseRAG 的分支。上面命令返回的 `report` 是 v2 的版本报告，`traceability` 包含提交号和组件源码位置。
+在研脉选择「文件 → 打开空间」，打开主目录下的 `EvidWeave-Demo`。从「问题工作台」查看两条预测，再到「版本树」查看 DenseRAG 的分支。上面命令返回的 `report` 是 v2 的版本报告，`traceability` 包含提交号和组件源码位置。
 
 ## 接入 Codex
 
-1. [下载配套技能](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.13/evidweave-cli-2.0.13.zip)，把解压后的 `evidweave-cli` 文件夹放进 Codex 的技能目录。默认位置为 Windows 的 `%USERPROFILE%\.codex\skills` 或 macOS 的 `~/.codex/skills`。重新打开 Codex 会话。
+1. [下载配套技能](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.14/evidweave-cli-2.0.14.zip)，把解压后的 `evidweave-cli` 文件夹放进 Codex 的技能目录。默认位置为 Windows 的 `%USERPROFILE%\.codex\skills` 或 macOS 的 `~/.codex/skills`。重新打开 Codex 会话。
 2. 从研脉「设置 → 命令行与 AI」复制项目路径。需要核对代码时，同时提供模型仓库的位置。若 Codex 找不到命令，可直接提供 `rc-cli` 的完整路径。
 3. 选择下面一段交给 Codex，把方括号内的内容替换成你的项目资料。
 
@@ -183,9 +166,9 @@ run.finish()
 
 | 平台 | 打包桌面程序 | 安装仓库中的 Codex 技能 |
 | --- | --- | --- |
-| Windows PowerShell | `powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 release` | `powershell -ExecutionPolicy Bypass -File scripts/install-skill.ps1` |
-| macOS 终端 | `sh scripts/package-macos.sh release` | `sh scripts/install-skill.sh` |
+| Windows PowerShell | `powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -Profile release -Installer` | `powershell -ExecutionPolicy Bypass -File scripts/install-skill.ps1` |
+| macOS 终端 | `sh scripts/package-macos.sh release && sh scripts/package-dmg.sh` | `sh scripts/install-skill.sh` |
 
-默认输出目录为 `target/release/`。仅构建 CLI 可运行 `cargo build --locked --release -p rc-cli`。
+构建 Windows 安装程序需要 NSIS 3。DMG 位于仓库根目录，其余安装包默认输出目录为 `target/release/`。仅构建 CLI 可运行 `cargo build --locked --release -p rc-cli`。
 
 [使用手册](docs/guide.md) · [实验报告模板](skills/evidweave-cli/references/experiment-report.md) · [版本与参数记录](skills/evidweave-cli/references/cards.md) · [画布与组卡](skills/evidweave-cli/references/canvas.md) · [计算图](skills/evidweave-cli/references/flow.md) · [反馈问题](https://github.com/cuijiayu20/EvidWeave/issues) · [MIT 许可证](LICENSE)

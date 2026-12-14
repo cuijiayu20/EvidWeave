@@ -10,6 +10,8 @@ mod canvas;
 mod compare;
 mod clipboard;
 mod cli_panel;
+#[cfg(any(windows,target_os="macos"))]
+mod cli_setup;
 mod dialogs;
 mod history;
 #[cfg(target_os = "macos")]
@@ -91,6 +93,8 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
                     Some("version_tree") => {result.tab=1; StartPage::Work(shell::Page::Overview)}
                     Some("organize_maps") => {result.tab=1; StartPage::Work(shell::Page::MethodMaps)}
                     Some("guide") => StartPage::Work(shell::Page::Guide),
+                    Some("cli-settings") => {result.tab=1; StartPage::Work(shell::Page::Settings)}
+                    Some("manual") => {result.tab=2;StartPage::Work(shell::Page::Board)}
                     Some("settings") => StartPage::Work(shell::Page::Settings),
                     Some("backup") => StartPage::Work(shell::Page::Backup),
                     Some("space_domain") => StartPage::Work(shell::Page::SpaceDomain),
@@ -159,6 +163,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args_os().skip(1).any(|a| a == "-h" || a == "--help") {
         attach_parent_console();
     }
+    #[cfg(windows)]
+    if std::env::args_os().len() == 2 {
+        if let Some(arg) = std::env::args_os().nth(1) {
+            if arg == "--remove-installed-cli" || arg == "--refresh-installed-cli" {
+                cli_setup::maintenance(arg == "--remove-installed-cli")?;
+                return Ok(());
+            }
+        }
+    }
     let opts = match options() {
         Ok(opts) => opts,
         Err(err) => {
@@ -167,6 +180,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err(err.into());
         }
     };
+    #[cfg(target_os = "macos")]
+    if opts.page.is_none() && opts.screenshot.is_none() && !opts.demo {
+        cli_setup::refresh_on_upgrade();
+    }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/app-icon.png"))?;
     let viewport = egui::ViewportBuilder::default()
         .with_icon(icon)

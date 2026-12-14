@@ -1,463 +1,322 @@
-//! First-run practice has no Store or project handle. The only persisted state
-//! is the local preference set when leaving the tour.
+//! Spotlight the actual widgets. Store just the user's view while showing the
+//! real project through temporary navigation state; never create a demo project.
 use super::*;
-use egui::{pos2, Align, Align2, Color32, FontId, Rect, Sense, Stroke};
-use theme::{text, Palette};
+use crate::views::project_tree::View;
+use egui::{pos2, Align, Color32, Id, Rect, Stroke};
+use studio::Mode;
+use theme::text;
 
-const STEPS: [&str; 4] = ["提出问题", "选择假设", "设计实验", "查看结果"];
-const PATHS: [&str; 4] = [
-    "问题工作台  /  ＋ 新问题",
-    "研究概览  /  ＋ 假设  /  勾选待检验的解释",
-    "检验勾选的假设  /  预测矩阵  /  记录预测",
-    "实验记录  /  条件与证据  /  决策历史",
-];
-const TITLES: [&str; 4] = [
-    "从一次雨天漏检开始",
-    "同一个现象，可以有几种解释？",
-    "只改一个条件，先写下预测",
-    "找回了多少目标？付出了什么代价？",
-];
-const EXPLANATIONS: [&str; 2] = [
-    "模型给出了位置正确的候选框，但分数低于保留阈值。",
-    "模型在候选框生成阶段就漏掉了部分目标。",
-];
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Spot {
+    Picker,
+    File,
+    New,
+    Study,
+    Question,
+    Hypothesis,
+    Plan,
+    Prediction,
+    Versions,
+    Results,
+    Relations,
+    Settings,
+    Cli,
+    Help,
+}
+impl Spot {
+    fn copy(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Picker=>("从这里切换项目","这个下拉框列出当前工作区的项目。切换项目时，其他项目仍保留在原工作区。"),
+            Self::File=>("创建或打开工作区","在「文件」里选择新建空间、打开空间或关联已有项目。新建空间时可以自己选目录。"),
+            Self::New=>("创建第一个研究项目","给项目取个名字就可以开始。创建后，引导会继续介绍研究问题、模型版本和实验记录。"),
+            Self::Study=>("从研究问题出发","把值得研究的现象写成问题。这里可以回看同一个问题下的假设、实验和证据。"),
+            Self::Question=>("把问题写具体","点「＋ 新问题」记录想弄清的现象。比如，暴雨中漏检的车，是在哪一步被过滤掉的？"),
+            Self::Hypothesis=>("保留不同的解释","点「＋ 假设」分别写下可能原因。比如候选框没有生成，或是分数低于保留阈值。"),
+            Self::Plan=>("用实验区分假设","勾选假设后，在这里设计实验。一次实验可同时检验多个解释，也能比较多个基线。"),
+            Self::Prediction=>("先写预期，再看结果","在每个实验和假设的交叉处写下预期。结果回来后关联观察，逐条核对。"),
+            Self::Versions=>("追查 AI 改了什么","从基线展开版本，在「相比父版本」里核对组件和参数变化。结合实际运行提交查回源码。"),
+            Self::Results=>("回到实验和数据","这里按模型和版本查看报告。按住 Shift 选择两项实验，可以对照同一条件下的结果。"),
+            Self::Relations=>("沿关联继续追问","在这里按类型筛选相关记录。单击查看详情，双击将这张卡设为中心。"),
+            Self::Settings=>("配置你的工作环境","设置中可以指定模型源码目录、安装命令行工具，或导出空间备份。"),
+            Self::Cli=>("一键安装命令行","开启后自动安装 rc-cli 并加入 PATH。关闭时卸载并移除相应路径。引导不会替你打开开关。"),
+            Self::Help=>("随时回来查操作","「帮助」中有可搜索的使用手册、快捷键和常见问题。也可以在这里重新开始引导。"),
+        }
+    }
+}
+fn key(spot: Spot) -> Id {
+    Id::unique(("evidweave-spot", spot))
+}
+pub(crate) fn mark(ui: &Ui, spot: Spot, rect: Rect) {
+    let clip = ui.clip_rect();
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(key(spot), rect.intersect(clip)));
+}
+pub(crate) fn target(ui: &Ui, spot: Spot) -> bool {
+    ui.ctx()
+        .data(|d| d.get_temp::<Spot>(Id::unique("tour-current")))
+        == Some(spot)
+}
 
+struct Original {
+    desk: studio::Desk,
+    tree: ProjectTree,
+    page: Page,
+    focus: Option<Focus>,
+    sheet: Option<(Page, String)>,
+    hidden: bool,
+    folded: bool,
+    preferences: preferences::Window,
+}
+#[derive(Default)]
 pub(super) struct Tour {
-    step: usize,
-    question: String,
-    picked: [bool; 2],
-    threshold: usize,
-    predicted: usize,
-    interpretation: Option<usize>,
-    revealed: bool,
+    steps: Vec<Spot>,
+    index: usize,
+    original: Option<Box<Original>>,
+    applied: Option<usize>,
 }
-impl Default for Tour {
-    fn default() -> Self {
-        Self {
-            step: 0,
-            question: "暴雨样本中，为什么有 38 辆车没被检出？".into(),
-            picked: [true, true],
-            threshold: 1,
-            predicted: 1,
-            interpretation: None,
-            revealed: false,
-        }
-    }
-}
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Exit {
-    Return,
-    Start,
-}
-
 impl App {
-    pub(super) fn show_tour(&mut self, ui: &mut Ui) {
-        let Some(tour) = self.tour.as_mut() else {
+    pub(super) fn begin_tour(&mut self) {
+        self.tour = Some(Tour::default());
+    }
+    pub(super) fn prepare_tour(&mut self, ui: &Ui) {
+        use Spot::*;
+        let Some(t) = self.tour.as_mut() else { return };
+        if t.original.is_none() {
+            t.original = Some(Box::new(Original {
+                desk: std::mem::take(&mut self.desk),
+                tree: std::mem::take(&mut self.tree),
+                page: self.page,
+                focus: self.focus.take(),
+                sheet: self.sheet.take(),
+                hidden: self.rail_hidden,
+                folded: self.nav_folded,
+                preferences: std::mem::take(&mut self.preferences),
+            }));
+            self.rail_hidden = false;
+            self.nav_folded = false;
+            t.steps = vec![Picker, File];
+            if let Some((_, db)) = &self.project {
+                t.steps.extend([Study, Question]);
+                if !db.questions.is_empty() {
+                    t.steps.extend([Hypothesis, Plan, Prediction]);
+                }
+                t.steps.extend([Versions, Results, Relations]);
+            }
+            t.steps.push(Settings);
+            #[cfg(any(windows, target_os = "macos"))]
+            t.steps.push(Cli);
+            t.steps.push(Help);
+            if self.project.is_none() && self.titles.is_empty() {
+                t.steps.push(New);
+            }
+        }
+        let spot = t.steps[t.index];
+        ui.ctx().data_mut(|d| {
+            d.remove::<Rect>(key(spot));
+            d.insert_temp(Id::unique("tour-current"), spot);
+        });
+        if t.applied == Some(t.index) {
             return;
+        }
+        t.applied = Some(t.index);
+        self.page = if self.project.is_some() {
+            Page::Overview
+        } else {
+            Page::Board
         };
-        let action = tour.draw(ui, self.project.is_some());
-        if let Some(action) = action {
-            self.tour = None;
-            self.prefs.onboarding_seen = true;
-            if let Err(msg) = self.save_prefs() {
-                self.error = Some(msg);
-            }
-            if action == Exit::Start {
-                if self.project.is_some() {
-                    self.rail_hidden = false;
-                    self.studio_mode(studio::Mode::Study);
-                } else {
-                    self.dispatch(Action::Dialog(DialogKind::NewProject));
-                }
-            }
+        self.tree
+            .select_section((spot == Versions).then_some(View::Versions));
+        let mode = match spot {
+            Study | Question | Hypothesis | Plan | Prediction => Mode::Study,
+            Results => Mode::Results,
+            _ => Mode::Home,
+        };
+        if self.desk.mode != mode {
+            self.desk.change(mode);
+        }
+        self.desk.study.tab = usize::from(spot == Prediction);
+        self.preferences.visible = spot == Cli;
+        if spot == Cli {
+            self.preferences.select_commands();
+        }
+        ui.ctx().request_repaint();
+    }
+
+    pub(super) fn show_tour(&mut self, ui: &mut Ui) {
+        let Some(t) = self.tour.as_mut() else { return };
+        if t.steps.is_empty() {
             ui.ctx().request_repaint();
+            return;
         }
-    }
-}
-
-impl Tour {
-    fn ready(&self) -> bool {
-        match self.step {
-            0 => !self.question.trim().is_empty(),
-            1 => self.picked.iter().any(|v| *v),
-            _ => true,
-        }
-    }
-    fn advance(&mut self) {
-        if self.ready() && self.step < 3 {
-            self.step += 1;
-            if self.step == 3 {
-                self.revealed = true;
-                self.interpretation = None;
-            }
-        }
-    }
-    fn draw(&mut self, ui: &mut Ui, project: bool) -> Option<Exit> {
-        let mut exit = None;
-        let p = Palette::from_ui(ui);
-        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            return Some(Exit::Return);
-        }
-        egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(p.bg).inner_margin(16))
-            .show(ui, |ui| {
-                let height = ui.available_height();
-                egui::ScrollArea::vertical()
-                    .id_salt(("practice", self.step))
-                    .auto_shrink([false, false])
+        let ctx = ui.ctx();
+        let spot = t.steps[t.index];
+        let (heading, description) = spot.copy();
+        let screen = ctx.content_rect();
+        let anchor = ctx
+            .data(|d| d.get_temp::<Rect>(key(spot)))
+            .filter(|r| r.is_positive());
+        let (mut prev, mut next, mut skip, mut create) = (false, false, false, false);
+        ctx.input_mut(|i| {
+            skip = i.consume_key(Modifiers::NONE, Key::Escape);
+            prev = i.consume_key(Modifiers::NONE, Key::ArrowLeft);
+            next = i.consume_key(Modifiers::NONE, Key::ArrowRight);
+        });
+        let focus = anchor.map(|r| r.expand(5.).intersect(screen.shrink(2.)));
+        let w = 354_f32.min(screen.width() - 32.);
+        let h = 198.;
+        let r = focus.unwrap_or(Rect::from_center_size(screen.center(), vec2(0., 0.)));
+        let (x, y) = if focus.is_none() {
+            (screen.center().x - w / 2., screen.center().y - h / 2.)
+        } else if r.right() + w + 28. < screen.right() {
+            (r.right() + 16., r.center().y - 58.)
+        } else if r.bottom() + h + 32. < screen.bottom() {
+            (r.center().x - w / 2., r.bottom() + 16.)
+        } else if r.left() > w + 28. {
+            (r.left() - w - 16., r.center().y - 58.)
+        } else {
+            (r.center().x - w / 2., r.top() - h - 14.)
+        };
+        let pos = pos2(
+            x.clamp(12., (screen.right() - w - 12.).max(12.)),
+            y.clamp(32., (screen.bottom() - h - 12.).max(32.)),
+        );
+        let area = egui::Area::new(Id::unique("tour-window"))
+            .movable(false)
+            .fade_in(false)
+            .order(egui::Order::Foreground)
+            .sense(egui::Sense::hover())
+            .fixed_pos(pos);
+        ctx.move_to_top(area.layer());
+        let last = t.index + 1 == t.steps.len();
+        let _modal = egui::Modal::new(Id::unique("tour-dialog"))
+            .area(area)
+            .frame(Frame::NONE)
+            .backdrop_color(Color32::TRANSPARENT)
+            .show(ctx, |ui| {
+                let painter = ui.painter().with_clip_rect(screen);
+                let dim = Color32::from_rgba_unmultiplied(8, 13, 25, 186);
+                if let Some(rect) = focus {
+                    for patch in [
+                        Rect::from_min_max(screen.min, pos2(screen.right(), rect.top())),
+                        Rect::from_min_max(pos2(screen.left(), rect.bottom()), screen.max),
+                        Rect::from_min_max(pos2(screen.left(), rect.top()), rect.left_bottom()),
+                        Rect::from_min_max(rect.right_top(), pos2(screen.right(), rect.bottom())),
+                    ] {
+                        painter.rect_filled(patch, 0, dim);
+                    }
+                    painter.rect_stroke(
+                        rect,
+                        7,
+                        Stroke::new(2., Color32::from_rgb(144, 183, 255)),
+                        egui::StrokeKind::Outside,
+                    );
+                    painter.rect_stroke(
+                        rect.expand(3.),
+                        10,
+                        Stroke::new(4., Color32::from_rgba_unmultiplied(104, 148, 255, 56)),
+                        egui::StrokeKind::Outside,
+                    );
+                } else {
+                    painter.rect_filled(screen, 0, dim);
+                }
+                let fg = Color32::from_rgb(241, 245, 255);
+                let muted = Color32::from_rgb(186, 199, 222);
+                let accent = Color32::from_rgb(154, 193, 255);
+                ui.visuals_mut().override_text_color = Some(fg);
+                ui.visuals_mut().widgets.hovered.weak_bg_fill = Color32::from_rgb(55, 69, 96);
+                ui.visuals_mut().widgets.active.weak_bg_fill = Color32::from_rgb(63, 82, 117);
+                Frame::NONE
+                    .fill(Color32::from_rgb(24, 32, 49))
+                    .corner_radius(15)
+                    .inner_margin(17)
+                    .stroke(Stroke::new(1., Color32::from_rgb(71, 86, 113)))
                     .show(ui, |ui| {
-                        ui.vertical_centered(|ui| {
-                            ui.set_max_width(948.);
-                            ui.add_space(((height - 680.) * 0.34).clamp(2., 65.));
-                            ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                                exit = self.content(ui, &p, project);
-                            });
-                        });
-                    });
-            });
-        exit
-    }
-
-    fn content(&mut self, ui: &mut Ui, p: &Palette, project: bool) -> Option<Exit> {
-        let mut exit = None;
-        ui.spacing_mut().item_spacing.y = 7.;
-        ui.horizontal(|ui| {
-            ui.label(text("研脉", 22.).strong().color(p.flow));
-            ui.label(text("  /  新手引导", 16.).color(p.muted));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let back = if self.step == 3 {
-                    "返回原页面"
-                } else {
-                    "跳过引导"
-                };
-                if ui
-                    .button(back)
-                    .on_hover_text("Esc 退出。可在侧栏重新打开。")
-                    .clicked()
-                {
-                    exit = Some(Exit::Return);
-                }
-                ui.label(text("独立示例   ·   不写入项目", 13.).color(p.muted));
-            });
-        });
-        ui.add_space(8.);
-        self.stepper(ui, p);
-        ui.add_space(10.);
-        theme::card_frame(p)
-            .inner_margin(22)
-            .corner_radius(16)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(text(PATHS[self.step], 13.).color(p.flow));
-                ui.label(text(TITLES[self.step], 23.).strong().color(p.ink));
-                ui.add_space(6.);
-                ui.push_id(self.step, |ui| match self.step {
-                    0 => self.problem(ui, p),
-                    1 => self.hypotheses(ui, p),
-                    2 => self.experiment(ui, p),
-                    _ => self.results(ui, p),
-                });
-                ui.add_space(8.);
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    if self.step > 0 && ui.button("← 上一步").clicked() {
-                        self.step -= 1;
-                        ui.ctx().request_repaint();
-                        return;
-                    }
-                    if self.step == 0 {
-                        ui.weak("约 2 分钟  ·  可随时退出重看");
-                    }
-                    if !self.ready() {
-                        ui.colored_label(
-                            p.warn,
-                            if self.step == 0 {
-                                "请填写问题"
-                            } else {
-                                "至少选择一个假设"
-                            },
-                        );
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.step == 3 {
-                            let finish = if project {
-                                "完成并返回项目"
-                            } else {
-                                "完成并返回空间"
-                            };
-                            let start = if project {
-                                "进入我的问题工作台"
-                            } else {
-                                "创建我的第一个项目"
-                            };
-                            if theme::primary_button_sized(ui, finish, vec2(150., 35.)).clicked() {
-                                exit = Some(Exit::Return);
-                            }
-                            if ui.button(start).clicked() {
-                                exit = Some(Exit::Start);
-                            }
-                        } else {
-                            let next =
-                                ["建立示例问题   →", "设计实验   →", "载入示例结果   →"][self.step];
-                            let button = ui.add_enabled_ui(self.ready(), |ui| {
-                                theme::primary_button_sized(ui, next, vec2(156., 35.))
-                            });
-                            if button.inner.clicked() {
-                                self.advance();
-                                ui.ctx().request_repaint();
-                            }
-                        }
-                    });
-                });
-            });
-        ui.add_space(8.);
-        ui.label(text("左栏「新手引导」可随时重新练习。", 13.).color(p.muted));
-        exit
-    }
-
-    fn stepper(&self, ui: &mut Ui, p: &Palette) {
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::hover());
-        let width = r.width() / 4.;
-        for (i, title) in STEPS.iter().enumerate() {
-            let at = pos2(r.left() + width * i as f32 + 17., r.center().y);
-            let c = if i == self.step {
-                p.flow
-            } else if i < self.step {
-                p.ok
-            } else {
-                p.muted
-            };
-            ui.painter()
-                .circle_filled(at, 14., if i <= self.step { c } else { p.track });
-            ui.painter().text(
-                at,
-                Align2::CENTER_CENTER,
-                format!("{}", i + 1),
-                FontId::proportional(14.),
-                if i <= self.step { Color32::WHITE } else { c },
-            );
-            ui.painter().text(
-                at + vec2(23., 0.),
-                Align2::LEFT_CENTER,
-                *title,
-                FontId::proportional(15.),
-                c,
-            );
-            if i < 3 && width > 136. {
-                ui.painter().line_segment(
-                    [at + vec2(100., 0.), at + vec2(width - 29., 0.)],
-                    Stroke::new(1.5, if i < self.step { c } else { p.line }),
-                );
-            }
-        }
-    }
-    fn problem(&mut self, ui: &mut Ui, p: &Palette) {
-        ui.label(
-            "这是 WeatherOVD 的一组模拟记录。两组各有 100 辆已标注的车，检测器和保留阈值相同。",
-        );
-        ui.add_space(5.);
-        ui.columns(2, |cols| {
-            for (i, (name, n, color)) in [("晴天", 89, p.flow), ("暴雨", 62, p.warn)]
-                .into_iter()
-                .enumerate()
-            {
-                let u = &mut cols[i];
-                Frame::NONE
-                    .fill(p.bg)
-                    .corner_radius(10)
-                    .inner_margin(14)
-                    .show(u, |ui| {
-                        ui.set_width(ui.available_width());
+                        ui.set_width(w - 36.);
                         ui.horizontal(|ui| {
-                            ui.strong(name);
-                            ui.label(text(format!("检出 {n} 个"), 14.).color(color));
-                            ui.weak(format!("漏检 {} 个", 100 - n));
-                        });
-                        let (area, _) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), 52.), Sense::hover());
-                        let w = area.width() / 25.;
-                        for dot in 0..100 {
-                            let x = area.min.x + (dot % 25) as f32 * w;
-                            let y = area.min.y + (dot / 25) as f32 * 13.;
-                            ui.painter().rect_filled(
-                                Rect::from_min_size(pos2(x, y), vec2((w - 3.).max(1.), 10.)),
-                                2,
-                                if dot < n { color } else { p.track },
+                            ui.label(
+                                text(
+                                    format!("研脉指引    {} / {}", t.index + 1, t.steps.len()),
+                                    13.,
+                                )
+                                .color(accent),
                             );
-                        }
-                    });
-            }
-        });
-        ui.add_space(6.);
-        ui.strong("把观察写成一个问题");
-        ui.add(
-            egui::TextEdit::singleline(&mut self.question)
-                .desired_width(f32::INFINITY)
-                .margin(vec2(10., 9.))
-                .hint_text("想弄清哪一种失效？"),
-        );
-        ui.label(text("可以直接用预填的问题。后面的练习会沿用这组雨天数据。", 13.).color(p.muted));
-    }
-    fn hypotheses(&mut self, ui: &mut Ui, p: &Palette) {
-        ui.label(text(format!("Q1   {}", self.question.trim()), 16.).strong());
-        ui.label("勾选要放进同一项实验的假设。两种原因可能同时存在。");
-        for (i, h) in EXPLANATIONS.iter().enumerate() {
-            Frame::NONE
-                .fill(if self.picked[i] { p.flow_bg } else { p.bg })
-                .corner_radius(10)
-                .inner_margin(14)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.checkbox(
-                        &mut self.picked[i],
-                        text(format!("H{}    {}", i + 1, h), 15.).color(p.ink),
-                    );
-                    ui.label(
-                        text(
-                            if i == 0 {
-                                "可检验的预测    降低阈值，应该能找回部分已被过滤的目标。"
-                            } else {
-                                "可检验的预测    缺少候选框的目标，降低阈值仍然找不回来。"
-                            },
-                            13.,
-                        )
-                        .color(p.muted),
-                    );
-                });
-        }
-        ui.label(
-            text(
-                format!(
-                    "已选择 {} 个假设。还没有证据时，可以同时保留它们。",
-                    self.picked.iter().filter(|x| **x).count()
-                ),
-                13.,
-            )
-            .color(p.hyp),
-        );
-    }
-    fn experiment(&mut self, ui: &mut Ui, p: &Palette) {
-        ui.label("保持同一模型版本、暴雨样本和匹配规则，重新筛选同一批候选框。");
-        Frame::NONE
-            .fill(p.bg)
-            .corner_radius(10)
-            .inner_margin(14)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong("对照组    0.35");
-                    ui.label("     →     实验组阈值");
-                    for (i, label) in ["0.25", "0.15"].iter().enumerate() {
-                        ui.selectable_value(&mut self.threshold, i, *label);
-                    }
-                });
-                for (i, enabled) in self.picked.iter().enumerate() {
-                    if *enabled {
-                        ui.label(
-                            text(format!("H{}    {}", i + 1, EXPLANATIONS[i]), 14.).color(p.hyp),
-                        );
-                    }
-                }
-            });
-        ui.strong("100 个目标中，你预计会额外检出几个？");
-        ui.horizontal_wrapped(|ui| {
-            for (i, name) in ["0 – 4 个", "5 – 12 个", "13 个或更多"].iter().enumerate() {
-                ui.selectable_value(&mut self.predicted, i, *name);
-            }
-        });
-        ui.label(
-            text(
-                if self.revealed {
-                    "你已看过示例结果。这次调整属于事后复盘。"
-                } else {
-                    "研脉负责整理实验记录。实际模型在外部运行，本练习使用预设的模拟结果。"
-                },
-                13.,
-            )
-            .color(p.muted),
-        );
-    }
-    fn results(&mut self, ui: &mut Ui, p: &Palette) {
-        let (threshold, hits, fp) = if self.threshold == 0 {
-            ("0.25", 71, 13)
-        } else {
-            ("0.15", 78, 25)
-        };
-        let gain = hits - 62;
-        let matched = match self.predicted {
-            0 => gain <= 4,
-            1 => (5..=12).contains(&gain),
-            _ => gain >= 13,
-        };
-        ui.columns(2, |cols| {
-            for (u, (label, a, b, color)) in cols
-                .iter_mut()
-                .zip([("正确检出", 62, hits, p.ok), ("误检", 8, fp, p.warn)])
-            {
-                Frame::NONE
-                    .fill(p.bg)
-                    .corner_radius(10)
-                    .inner_margin(12)
-                    .show(u, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(
-                            text(format!("{label}    +{} 个", b - a), 16.)
-                                .strong()
-                                .color(color),
-                        );
-                        for (name, n, c) in [("0.35", a, p.muted), (threshold, b, color)] {
-                            ui.horizontal(|ui| {
-                                ui.label(name);
-                                let (r, _) = ui.allocate_exact_size(
-                                    vec2((ui.available_width() - 48.).max(20.), 9.),
-                                    Sense::hover(),
-                                );
-                                ui.painter().rect_filled(r, 4, p.track);
-                                ui.painter().rect_filled(
-                                    Rect::from_min_size(
-                                        r.min,
-                                        vec2(r.width() * n as f32 / 100., r.height()),
-                                    ),
-                                    4,
-                                    c,
-                                );
-                                ui.strong(n.to_string());
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                skip |= ui
+                                    .add(Button::new(text("跳过", 13.).color(muted)).frame(false))
+                                    .on_hover_text("Esc")
+                                    .clicked();
                             });
-                        }
+                        });
+                        ui.add_space(4.);
+                        ui.label(text(heading, 18.).strong().color(fg));
+                        ui.add_space(4.);
+                        ui.add(egui::Label::new(text(description, 14.).color(muted)).wrap());
+                        ui.add_space(12.);
+                        ui.horizontal(|ui| {
+                            if t.index > 0 {
+                                prev |= ui
+                                    .add(Button::new(text("上一步", 14.).color(fg)).frame(false))
+                                    .clicked();
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let label = if spot == Spot::New {
+                                    "新建项目"
+                                } else if last {
+                                    "完成"
+                                } else {
+                                    "下一步"
+                                };
+                                let clicked =
+                                    theme::primary_button_sized(ui, label, vec2(91., 32.))
+                                        .clicked();
+                                if spot == Spot::New {
+                                    create = clicked;
+                                } else {
+                                    next |= clicked;
+                                }
+                                if spot == Spot::New
+                                    && ui
+                                        .add(
+                                            Button::new(text("稍后再建", 13.).color(muted))
+                                                .frame(false),
+                                        )
+                                        .clicked()
+                                {
+                                    skip = true;
+                                }
+                            });
+                        });
                     });
+            });
+        if skip || create || (last && next) {
+            let original = self.tour.take().unwrap().original.unwrap();
+            self.desk = original.desk;
+            self.tree = original.tree;
+            self.page = original.page;
+            self.focus = original.focus;
+            self.sheet = original.sheet;
+            self.preferences = original.preferences;
+            self.rail_hidden = original.hidden;
+            self.nav_folded = original.folded;
+            ctx.data_mut(|d| d.remove::<Spot>(Id::unique("tour-current")));
+            self.prefs.onboarding_seen = true;
+            self.prefs.spotlight_seen = true;
+            self.prefs.continue_project_tour = create;
+            if let Err(e) = self.save_prefs() {
+                self.error = Some(e);
             }
-        });
-        ui.label(format!(
-            "额外检出 {gain} 个，{}你选择的范围。还有 {} 个目标没有检出。",
-            if matched { "落在" } else { "没有落在" },
-            100 - hits
-        ));
-        ui.strong("换成你来判断，这组结果说明了什么？");
-        ui.horizontal_wrapped(|ui| {
-            for (i, label) in [
-                "阈值解释了部分漏检",
-                "所有漏检都源于阈值",
-                "可以排除候选框问题",
-            ]
-            .iter()
-            .enumerate()
-            {
-                ui.selectable_value(&mut self.interpretation, Some(i), *label);
+            if create {
+                self.dispatch(Action::Dialog(DialogKind::NewProject));
             }
-        });
-        let advice = match self.interpretation {
-            Some(0) => {
-                "对。阈值能解释一部分漏检。下一步可以检查剩余目标在筛选前有没有匹配的候选框。"
-            }
-            Some(1) => "降低阈值后仍有漏检，还需要检查剩余样本，才能判断其他原因。",
-            Some(_) => "实验只改变了保留阈值。要检验候选框是否缺失，还需要检查筛选前的候选框。",
-            None => "选一项查看反馈。回到真实项目后，可以把理由和适用范围写进「决策历史」。",
-        };
-        ui.label(text(advice, 14.).color(if self.interpretation == Some(0) {
-            p.ok
-        } else {
-            p.muted
-        }));
+            ctx.request_repaint();
+        } else if prev || next {
+            t.index = if prev {
+                t.index.saturating_sub(1)
+            } else {
+                t.index + 1
+            };
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -465,116 +324,70 @@ impl Tour {
 mod tests {
     use super::*;
 
-    fn frame(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) -> egui::FullOutput {
-        ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    vec2(920., 610.),
-                )),
-                events,
-                ..Default::default()
-            },
-            |ui| app.show_tour(ui),
-        )
-    }
-
-    fn click(ctx: &egui::Context, app: &mut App, label: &str) {
-        frame(ctx, app, vec![]);
-        let output = frame(ctx, app, vec![]);
-        let pos = output
-            .shapes
-            .iter()
-            .find_map(|shape| {
-                let egui::Shape::Text(t) = &shape.shape else {
-                    return None;
+    #[test]
+    fn spotlight_follows_live_controls_and_restores_the_workspace() {
+        for demo in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let ctx = egui::Context::default();
+            let mut app = App::new(
+                &ctx,
+                Options {
+                    space: Some(dir.path().join("space")),
+                    demo,
+                    page: Some(crate::StartPage::Onboarding),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let original = app.page;
+            app.rail_hidden = true;
+            app.nav_folded = true;
+            let frame = |app: &mut App, advance: bool| {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1100., 760.))),
+                    ..Default::default()
                 };
-                let r =
-                    egui::Rect::from_min_size(t.pos, t.galley.size()).intersect(shape.clip_rect);
-                (t.galley.text().contains(label) && r.is_positive()).then(|| r.center())
-            })
-            .unwrap_or_else(|| panic!("missing visible button {label}"));
-        for pressed in [true, false] {
-            frame(
-                ctx,
-                app,
-                vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: Modifiers::NONE,
-                    },
-                ],
-            );
+                if advance {
+                    for pressed in [true, false] {
+                        input.events.push(egui::Event::Key {
+                            key: Key::ArrowRight,
+                            physical_key: None,
+                            pressed,
+                            repeat: false,
+                            modifiers: Modifiers::NONE,
+                        });
+                    }
+                }
+                let _ = ctx.run_ui(input, |ui| {
+                    app.prepare_tour(ui);
+                    app.top_menu(ui);
+                    egui::Panel::left("test-left")
+                        .default_size(265.)
+                        .show(ui, |ui| app.sidebar(ui));
+                    egui::CentralPanel::default().show(ui, |ui| app.content(ui));
+                    app.preferences_window(ui.ctx());
+                    app.show_tour(ui);
+                });
+            };
+            frame(&mut app, false);
+            let steps = app.tour.as_ref().unwrap().steps.clone();
+            assert_eq!(steps.contains(&Spot::New), !demo);
+            assert_eq!(steps.contains(&Spot::Prediction), demo);
+            for spot in steps {
+                for _ in 0..12 {
+                    frame(&mut app, false);
+                }
+                let r = ctx.data(|d| d.get_temp::<Rect>(key(spot)));
+                assert!(
+                    r.is_some_and(|r| r.is_positive()),
+                    "missing target {spot:?} (demo={demo}): {r:?}"
+                );
+                frame(&mut app, true);
+            }
+            assert!(app.tour.is_none());
+            assert_eq!(app.page, original);
+            assert!(app.rail_hidden && app.nav_folded && !app.preferences.visible);
+            assert!(app.prefs.spotlight_seen);
         }
-    }
-
-    #[test]
-    fn interactive_onboarding_returns_without_writing_demo_to_the_project() {
-        let dir = tempfile::tempdir().unwrap();
-        let ctx = egui::Context::default();
-        let mut app = App::new(
-            &ctx,
-            Options {
-                space: Some(dir.path().join("space")),
-                demo: true,
-                page: Some(crate::StartPage::Onboarding),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        app.pref_dir = Some(dir.path().join("prefs"));
-        let before = app.project.as_ref().unwrap().1.questions.clone();
-        let original = app.page;
-        for label in [
-            "建立示例问题",
-            "设计实验   →",
-            "0.25",
-            "载入示例结果",
-            "阈值解释了部分漏检",
-        ] {
-            click(&ctx, &mut app, label);
-        }
-        let tour = app.tour.as_ref().unwrap();
-        assert_eq!(
-            (tour.step, tour.threshold, tour.interpretation),
-            (3, 0, Some(0))
-        );
-        click(&ctx, &mut app, "上一步");
-        assert!(app.tour.as_ref().unwrap().revealed);
-        click(&ctx, &mut app, "载入示例结果");
-        click(&ctx, &mut app, "完成并返回项目");
-        assert!(app.tour.is_none());
-        assert_eq!(app.page, original);
-        assert!(
-            Preferences::load(app.pref_dir.as_ref().unwrap())
-                .unwrap()
-                .onboarding_seen
-        );
-        assert_eq!(
-            app.project.as_ref().unwrap().0.load().unwrap().0.questions,
-            before
-        );
-        app.tour = Some(Tour::default());
-        click(&ctx, &mut app, "跳过引导");
-        assert!(app.tour.is_none());
-        assert_eq!(app.project.as_ref().unwrap().1.questions, before);
-    }
-
-    #[test]
-    fn practice_requires_a_question_and_at_least_one_hypothesis() {
-        let mut tour = Tour {
-            question: " ".into(),
-            ..Default::default()
-        };
-        tour.advance();
-        assert_eq!(tour.step, 0);
-        tour.question = "为什么".into();
-        tour.advance();
-        tour.picked = [false, false];
-        tour.advance();
-        assert_eq!(tour.step, 1);
     }
 }

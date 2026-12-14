@@ -25,7 +25,7 @@ impl Tab {
         match self {
             Self::General=>("通用",Icon::Settings,"外观 主题 浅色模式 深色模式 暗色模式 颜色 跟随系统 启动动画 空间位置 空间路径 空间目录 关于研脉 版本 appearance theme"),
             Self::Project=>("项目与源码",Icon::Folder,"当前项目 项目目录 源码目录 源码根目录 代码 文件夹 源码位置 项目路径 源码路径 仓库 source root"),
-            Self::Commands=>("命令行与 AI",Icon::Book,"项目命令 ai助手 技能 查询命令 复制路径 终端 rc-cli codex claude skill evidweave-cli"),
+            Self::Commands=>("命令行与 AI",Icon::Book,"安装 卸载 启用 关闭 path 环境变量 项目命令 ai助手 技能 查询命令 复制路径 终端 rc-cli codex claude skill evidweave-cli"),
             Self::Local=>("备份与导出",Icon::Inbox,"本地备份 空间备份 备份恢复 从备份恢复 还原文件 导出数据 评测明细 实验数据 导出表格 错误明细 csv excel wps tar.gz"),
             Self::Server=>("WebDAV",Icon::Branch,"服务器备份 远程备份 从服务器恢复 上传 下载 账号 密码 网址 服务器地址 云备份 云端 nas https webdav"),
         }
@@ -49,9 +49,17 @@ pub(super) struct Window {
     query: String,
     focus_search: bool,
     error: String,
+    #[cfg(any(windows,target_os="macos"))]
+    cli: crate::cli_setup::Panel,
 }
 impl Window {
+    pub(super) fn select_project(&mut self) {self.tab=Tab::Project;}
+    pub(super) fn select_commands(&mut self) {
+        self.tab=Tab::Commands;
+    }
     pub(super) fn open(&mut self, page: Page) {
+        #[cfg(any(windows,target_os="macos"))]
+        { self.cli = Default::default(); }
         self.visible = true;
         self.query.clear();
         self.error.clear();
@@ -159,11 +167,17 @@ impl Window {
     }
 }
 
+fn display_path(path: &Path) -> String {
+    #[cfg(windows)]
+    let path = settings::strip_verbatim_prefix(path);
+    path.display().to_string()
+}
+
 fn folder(ui: &mut Ui, title: &str, path: &Path) {
     ui.label(text(title, 15.).strong());
     let p = Palette::from_ui(ui);
     ui.add(
-        egui::Label::new(text(path.display().to_string(), 14.).color(p.muted))
+        egui::Label::new(text(display_path(path), 14.).color(p.muted))
             .wrap()
             .selectable(true),
     );
@@ -350,7 +364,7 @@ impl App {
                         }
                     });
             });
-        if close || modal.should_close() {
+        if self.tour.is_none() && (close || modal.should_close()) {
             self.preferences.visible = false;
             ctx.request_repaint();
         }
@@ -394,7 +408,7 @@ impl App {
                         space.projects.len()
                     ));
                 }
-                let path = self.space.root().display().to_string();
+                let path = display_path(self.space.root());
                 ui.add(
                     egui::Label::new(text(&path, 14.).color(Palette::from_ui(ui).muted))
                         .wrap()
@@ -408,7 +422,14 @@ impl App {
                 ui.weak(format!("研脉   {}", env!("CARGO_PKG_VERSION")));
             }
             Tab::Project | Tab::Commands => {
+                #[cfg(any(windows,target_os="macos"))]
+                if tab==Tab::Commands {
+                    let card=ui.scope(|ui|self.preferences.cli.show(ui,&mut self.clipboard));
+                    onboarding::mark(ui,onboarding::Spot::Cli,card.response.rect);
+                    divider(ui);
+                }
                 let Some((store, db)) = &self.project else {
+                    self.clipboard.show_feedback(ui);
                     ui.weak("选择要打开的项目");
                     if self.titles.is_empty() {
                         ui.weak("当前空间还没有项目。");
@@ -428,7 +449,7 @@ impl App {
                 folder(ui, name, project);
                 if ui.link("复制项目路径").clicked() {
                     self.clipboard
-                        .copy(ui.ctx(), project.display().to_string(), "项目路径");
+                        .copy(ui.ctx(), display_path(project), "项目路径");
                 }
                 divider(ui);
                 if tab == Tab::Project {
@@ -467,8 +488,8 @@ impl App {
                     }
                 } else {
                     let command = crate::cli_panel::inspect_command(
-                        &project.to_string_lossy(),
-                        &src.to_string_lossy(),
+                        &display_path(project),
+                        &display_path(src),
                     );
                     ui.label(text("查询项目", 15.).strong());
                     ui.add(

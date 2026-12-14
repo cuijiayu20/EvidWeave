@@ -17,7 +17,7 @@ pub(super) enum Icon {
     Folder,
     Inbox,
     Book,
-    More,
+    Relations,
 }
 
 fn line_icon(ui: &Ui, r: Rect, icon: Icon, color: egui::Color32) {
@@ -31,9 +31,6 @@ fn line_icon(ui: &Ui, r: Rect, icon: Icon, color: egui::Color32) {
         for pair in coords.windows(2) {
             line(pair[0], pair[1]);
         }
-    };
-    let dot = |x, y| {
-        paint.circle_filled(at(x, y), 1.55, color);
     };
     let ring = |x, y, d| {
         paint.circle_stroke(at(x, y), d, stroke);
@@ -150,10 +147,12 @@ fn line_icon(ui: &Ui, r: Rect, icon: Icon, color: egui::Color32) {
                 (18., 11.),
             ]);
         }
-        Icon::More => {
-            dot(4., 10.);
-            dot(10., 10.);
-            dot(16., 10.);
+        Icon::Relations => {
+            line((6., 9.), (14., 5.));
+            line((6., 11.), (14., 15.));
+            for (x, y) in [(4., 10.), (16., 4.), (16., 16.)] {
+                paint.circle_stroke(at(x, y), 2.6, stroke);
+            }
         }
     }
 }
@@ -195,7 +194,7 @@ pub(super) fn row(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> egui::Respo
         FontId::proportional(14.5),
         color,
     );
-    if icon == Icon::More {
+    if icon == Icon::Relations {
         let m = r.right_center() - vec2(17., 0.);
         for d in [-1., 1.] {
             ui.painter().line_segment(
@@ -258,7 +257,7 @@ impl App {
 
     fn tour_link(&mut self, ui: &mut Ui) {
         if row(ui, Icon::Book, "新手引导", false)
-            .on_hover_text("在独立示例里走一遍研究流程")
+            .on_hover_text("在当前窗口逐步查看真实操作入口")
             .clicked()
         {
             self.tour = Some(Default::default());
@@ -308,13 +307,24 @@ impl App {
                     D::Results=>"实验记录",
                     _=>dest.title(),
                 };
-                if row(ui,icon,name,current_view==dest).clicked() {go=Some(dest);}
+                let entry=row(ui,icon,name,current_view==dest);
+                let spot=match dest {
+                    D::Mode(Mode::Study)=>Some(onboarding::Spot::Study),
+                    D::Section(Some(View::Versions))=>Some(onboarding::Spot::Versions),
+                    D::Results=>Some(onboarding::Spot::Results),
+                    _=>None
+                };
+                if let Some(s)=spot {
+                    onboarding::mark(ui,s,entry.rect);
+                    if onboarding::target(ui,s) && !ui.clip_rect().contains_rect(entry.rect) {entry.scroll_to_me(Some(Align::Center));}
+                }
+                if entry.clicked(){go=Some(dest);}
             }
         }
         ui.separator();
         let secondary=[
             D::Section(Some(View::Questions)),D::Section(Some(View::Experiments)),D::Section(Some(View::Components)),
-            D::Mode(Mode::Hypotheses),D::Mode(Mode::Phenomena),D::Mode(Mode::Collections),D::Page(Page::Metro),
+            D::Mode(Mode::Hypotheses),D::Mode(Mode::Phenomena),D::Mode(Mode::Collections),
             D::Page(Page::Research),D::Page(Page::Domain),D::Page(Page::Ideal),D::Page(Page::Today)
         ];
         let menu=row(ui,Icon::Folder,"全部视图",secondary.contains(&current_view));
@@ -325,8 +335,10 @@ impl App {
             }
         });
         if let Some(dest)=go {self.show_place(dest);ui.ctx().request_repaint();}
-        let res = row(ui, Icon::More, "更多", false);
-        egui::Popup::menu(&res).show(|ui| self.tools(ui));
+        let explore=row(ui,Icon::Relations,"关联探索",self.page==Page::Metro);
+        onboarding::mark(ui,onboarding::Spot::Relations,explore.rect);
+        if onboarding::target(ui,onboarding::Spot::Relations) && !ui.clip_rect().contains_rect(explore.rect) {explore.scroll_to_me(Some(Align::Center));}
+        if explore.clicked(){self.dispatch(Action::Page(Page::Metro));}
     }
 
     pub(super) fn rail_footer(&mut self, ui: &mut Ui) {
@@ -339,6 +351,7 @@ impl App {
                 .on_hover_text(self.space.root().display().to_string());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (r, hit) = ui.allocate_exact_size(vec2(62., 30.), Sense::click());
+                onboarding::mark(ui,onboarding::Spot::Settings,r);
                 line_icon(
                     ui,
                     Rect::from_center_size(r.left_center() + vec2(12., 0.), vec2(20., 20.)),
@@ -369,32 +382,7 @@ impl App {
         let mut inspect = None;
         ui.horizontal(|ui| {
             ui.set_min_height(30.);
-            ui.spacing_mut().item_spacing.x = 7.;
-            let (r, toggle) = ui.allocate_exact_size(vec2(26., 30.), Sense::click());
-            let stroke = Stroke::new(1.35, if toggle.hovered() { p.flow } else { p.muted });
-            let glyph = Rect::from_center_size(r.center(), vec2(18., 14.));
-            ui.painter()
-                .rect_stroke(glyph, 3, stroke, egui::StrokeKind::Middle);
-            ui.painter()
-                .vline(glyph.left() + 6., glyph.y_range(), stroke);
-            if toggle
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("显示或收起侧栏   {}", theme::shortcut("B")))
-                .clicked()
-            {
-                self.rail_hidden = !self.rail_hidden;
-                ui.ctx().request_repaint();
-            }
-            if !self.trail.is_empty() {
-                let desc = self.trail.last().unwrap().page.name();
-                if ui
-                    .add(egui::Button::new(theme::text("←", 19.).color(p.ink)).frame(false))
-                    .on_hover_text(format!("返回{desc}   {}", theme::shortcut("[")))
-                    .clicked()
-                {
-                    self.return_to_previous();
-                }
-            }
+            ui.spacing_mut().item_spacing.x = 6.;
             if let Some((_, db)) = &self.project {
                 use super::notebook::Destination;
                 use super::studio::Mode;
@@ -404,7 +392,7 @@ impl App {
                     .map_or("项目", |project| project.name.as_str());
                 if ui
                     .add_sized(
-                        vec2((ui.available_width() * 0.17).clamp(50., 170.), 26.),
+                        vec2(theme::crumb_width(ui, name, 14., (ui.available_width() * 0.22).clamp(54., 185.)), 26.),
                         egui::Button::new(theme::text(name, 14.).color(p.muted))
                             .frame(false)
                             .truncate(),
@@ -414,7 +402,7 @@ impl App {
                 {
                     destination = Some(Destination::Mode(Mode::Home));
                 }
-                ui.weak("/");
+                ui.label(theme::text("/", 14.).color(p.subtle));
                 if self.in_studio() {
                     self.desk.navigation(ui, db, &self.space_db);
                 } else {
@@ -462,8 +450,8 @@ impl App {
                     let max = ((ui.available_width() - 95.) / crumbs.len().max(1) as f32 - 18.)
                         .clamp(48., 325.);
                     for (key, label) in crumbs {
-                        ui.weak("/");
-                        let w = (label.chars().count() as f32 * 13. + 12.).min(max);
+                        ui.label(theme::text("/", 14.).color(p.subtle));
+                        let w = theme::crumb_width(ui, &label, 13., max);
                         if ui
                             .add_sized(
                                 vec2(w, 25.),

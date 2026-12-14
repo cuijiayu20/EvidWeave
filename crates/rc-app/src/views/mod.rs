@@ -98,7 +98,6 @@ pub enum JumpTarget {
 pub fn badge(ui: &mut Ui, text: &str, fg: egui::Color32, bg: egui::Color32) {
     Frame::new()
         .fill(bg)
-        .stroke(Stroke::new(1.0, fg.gamma_multiply(0.22)))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(egui::Margin::symmetric(7, 2))
         .show(ui, |ui| {
@@ -127,9 +126,9 @@ pub fn id_pill(ui: &mut Ui, id: &str) -> egui::Response {
         ui.spacing_mut().button_padding = egui::vec2(7.0, 3.0);
         let w = &mut ui.visuals_mut().widgets;
         w.inactive.weak_bg_fill = p.flow_bg;
-        w.inactive.bg_stroke = Stroke::new(1.0, p.flow.gamma_multiply(0.32));
+        w.inactive.bg_stroke = Stroke::NONE;
         w.hovered.weak_bg_fill = p.flow.gamma_multiply(0.18);
-        w.hovered.bg_stroke = Stroke::new(1.0, p.flow);
+        w.hovered.bg_stroke = Stroke::NONE;
         ui.add(
             egui::Button::new(
                 RichText::new(id)

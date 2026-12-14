@@ -28,6 +28,8 @@ pub struct Preferences {
     pub launched: bool,
     /// Separate from the splash so existing installations can try the tour once.
     pub onboarding_seen: bool,
+    pub spotlight_seen: bool,
+    pub continue_project_tour: bool,
     // Keep machine-specific checkout paths outside shared projects and backups.
     pub source_roots: std::collections::BTreeMap<PathBuf, PathBuf>,
     // Local project selection per space; never stored in a shared project.
@@ -80,7 +82,7 @@ pub fn data_dir() -> PathBuf {
 }
 
 #[cfg(target_os = "windows")]
-fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+pub(crate) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     let raw = path.to_string_lossy();
     if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
         return PathBuf::from(format!(r"\\{rest}"));
