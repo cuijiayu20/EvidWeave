@@ -504,7 +504,7 @@ impl Library {
             }
         }
         if let Some(st) = db.project.as_ref().map(|p| &p.studio).filter(|s| {
-            s.functions.contains_key(id) && matches!(s.tool(id), Tool::Compare | Tool::Trend)
+            s.is_builtin(id, Tool::Compare) || s.is_builtin(id, Tool::Trend)
         }) {
             let inputs = &st.functions[id];
             let scopes = st.comparison_versions.get(id);

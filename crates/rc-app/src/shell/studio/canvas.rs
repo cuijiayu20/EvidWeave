@@ -62,7 +62,7 @@ impl Desk {
         });
         ui.add_space(6.);
         if self.functions_open {
-            self.tools_shelf(ui);
+            self.tools_shelf(ui, st);
             return;
         }
         if self.outline_open {
@@ -268,35 +268,146 @@ impl Desk {
                 }
             });
     }
+    pub(super) fn canvas_tabs(&mut self, ui: &mut Ui, g: &Library) {
+        let p = Palette::from_ui(ui);
+        let top_level = !self.is_inside();
+        let active_parent = self.parent().map(str::to_owned);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            theme::segmented_bar(ui, |ui| {
+                for (mode, label) in [
+                    (Mode::Mixed, "工作画布"),
+                    (Mode::Reasoning, "推理画布"),
+                    (Mode::Lab, "实验画布"),
+                ] {
+                    if theme::segment(ui, top_level && self.mode == mode, label).clicked() {
+                        self.action = Some(Go::Mode(mode));
+                    }
+                }
+            });
+            for id in self.pinned_canvases.clone() {
+                let Some(card) = g.find(&id) else {
+                    continue;
+                };
+                let on = active_parent.as_deref() == Some(id.as_str());
+                let bg = if on { p.flow_bg } else { p.track };
+                let stroke = Stroke::new(1., if on { p.flow } else { p.line });
+                Frame::new()
+                    .fill(bg)
+                    .stroke(stroke)
+                    .corner_radius(7)
+                    .inner_margin(egui::Margin::symmetric(7, 2))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.;
+                        let max_w = 132.;
+                        let w = theme::crumb_width(ui, &card.title, 12.5, max_w);
+                        if ui
+                            .add_sized(
+                                vec2(w, 22.),
+                                Button::new(
+                                    text(&card.title, 12.5).color(if on { p.flow } else { p.ink }),
+                                )
+                                .frame(false)
+                                .truncate(),
+                            )
+                            .on_hover_text(format!("固定子画布 · {}", card.title))
+                            .clicked()
+                        {
+                            self.action = Some(Go::PinSubcanvas(id.clone()));
+                        }
+                        if ui
+                            .add(Button::new(text("×", 12.).color(p.muted)).frame(false))
+                            .on_hover_text("取消固定标签（保留原卡片与子画布）")
+                            .clicked()
+                        {
+                            self.action = Some(Go::UnpinSubcanvas(id.clone()));
+                        }
+                    });
+            }
+            let plus = ui
+                .add(Button::new(text("＋", 15.).color(p.muted)).frame(false))
+                .on_hover_text("固定或新建子画布快捷标签");
+            egui::Popup::menu(&plus).show(|ui| {
+                ui.set_min_width(188.);
+                if let Some(curr) = active_parent.as_deref() {
+                    if !self.pinned_canvases.iter().any(|k| k == curr) {
+                        let name = g.find(curr).map_or("当前子画布", |c| c.title.as_str());
+                        if ui.button(format!("固定当前子画布 · {name}")).clicked() {
+                            self.action = Some(Go::PinSubcanvas(curr.to_owned()));
+                            ui.close();
+                        }
+                    }
+                }
+                if ui.button("＋ 新建子画布并固定").clicked() {
+                    self.action = Some(Go::NewPinnedSubcanvas);
+                    ui.close();
+                }
+                let candidates: Vec<_> = g
+                    .cards
+                    .iter()
+                    .filter(|c| {
+                        !self.pinned_canvases.contains(&c.id)
+                            && !g.tree.children(&c.id).is_empty()
+                    })
+                    .take(12)
+                    .collect();
+                if !candidates.is_empty() {
+                    ui.separator();
+                    ui.weak("固定已有子画布");
+                    for c in candidates {
+                        if ui.button(&c.title).clicked() {
+                            self.action = Some(Go::PinSubcanvas(c.id.clone()));
+                            ui.close();
+                        }
+                    }
+                }
+            });
+        });
+    }
+
     pub(super) fn canvas_bar(&mut self, ui: &mut Ui, _db: &Db, g: &Library, st: &Studio) {
-        let idx = if self.is_inside() {
-            2
-        } else {
-            index(self.scene().unwrap())
-        };
-        let zoom = if self.zoom[idx] <= 0. {
-            1.
-        } else {
-            self.zoom[idx]
-        };
+        let scene = self.scene().unwrap_or(Scene::Mixed);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if self.selection.len() >= 2 {
                 if self
                     .selection
                     .iter()
                     .all(|id| !st.functions.contains_key(id))
-                    && button(ui, "比较所选")
                 {
-                    self.action = Some(Go::NewFunction(api::Tool::Compare, None));
+                    let existing = find_existing_compare(
+                        g,
+                        st,
+                        scene,
+                        self.parent(),
+                        &self.selection,
+                        &BTreeMap::new(),
+                    );
+                    let label = if existing.is_some() {
+                        "打开比较卡"
+                    } else {
+                        "创建比较卡"
+                    };
+                    if button(ui, label) {
+                        if let Some(key) = existing {
+                            self.action = Some(Go::OpenCompareCard(key, self.selection.clone()));
+                        } else {
+                            self.action = Some(Go::NewFunction(api::Tool::Compare, None));
+                        }
+                    }
                 }
-                if ui.available_width() > 205. && button(ui, "归纳 / 组卡") {
+                if ui.available_width() > 130. && button(ui, "归纳 / 组卡") {
                     self.action = Some(Go::Group);
                 }
             }
 
-            if self.mode == Mode::Lab && self.selection.len() < 2 && button(ui,"记录失败样例") {
-                let key = self.selection.first().filter(|id| _db.experiments.contains_key(*id)).cloned().unwrap_or_default();
-                self.action = Some(Go::Sample(key,None));
+            if self.mode == Mode::Lab && self.selection.len() < 2 && button(ui, "记录失败样例") {
+                let key = self
+                    .selection
+                    .first()
+                    .filter(|id| _db.experiments.contains_key(*id))
+                    .cloned()
+                    .unwrap_or_default();
+                self.action = Some(Go::Sample(key, None));
             }
             if self.mode == Mode::Reasoning && self.selection.len() < 2 {
                 self.research_editor.research_menu(
@@ -305,41 +416,13 @@ impl Desk {
                     self.selection.first().map(String::as_str).unwrap_or(""),
                 );
             }
-            if self.mode != Mode::Reasoning
-                && !(self.selection.len() >= 2 && ui.available_width() < 220.)
-                && button(
-                    ui,
-                    if self.is_inside() {
-                        "＋ 子卡"
-                    } else {
-                        "＋ 笔记"
-                    },
-                )
-            {
-                self.action = Some(Go::NewNote);
-            }
             if !self.is_inside()
                 && self.mode != Mode::Reasoning
                 && self.selection.len() < 2
-                && ui.available_width() > 142.
+                && ui.available_width() > 110.
                 && button(ui, "＋ 实验")
             {
                 self.action = Some(Go::Jump(Jump::EditTree(TreeEdit::Experiment(None))));
-            }
-            if ui.available_width() > 190. && button(ui, "适配") {
-                self.fit = true;
-            }
-            if ui.available_width() > 146. {
-                if button(ui, "＋") {
-                    self.zoom[idx] = (zoom + 0.1).min(1.8);
-                }
-                if button(ui, &format!("{:.0}%", zoom * 100.)) {
-                    self.pan[idx] = Vec2::ZERO;
-                    self.zoom[idx] = 1.;
-                }
-                if button(ui, "−") {
-                    self.zoom[idx] = (zoom - 0.1).max(0.22);
-                }
             }
         });
     }
@@ -392,7 +475,10 @@ impl Desk {
             self.focus_set.clear();
         }
         paint.rect_filled(area, 12, p.bg);
-        if bg.drag_started() && ui.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift) {
+        if bg.drag_started()
+            && (self.canvas_tool == CanvasTool::Select
+                || ui.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift))
+        {
             self.pending_title = None;
             self.moving = None;
             self.wire = None;
@@ -801,7 +887,9 @@ impl Desk {
                 );
                 textline(16., 95., 44., &table.note, 14., p.ink, 2);
                 let kind = st.tool(id);
-                if kind == api::Tool::Trend && table.series.len() >= 2 {
+                if st.external_instances.contains_key(id) {
+                    textline(16., 144., 55., &c.status, 13.5, p.flow, 2);
+                } else if kind == api::Tool::Trend && table.series.len() >= 2 {
                     library::curve(&clip, frame(25., 139., 29.), &table.series, color);
                     let parts = table.rows[0]
                         .1
@@ -969,13 +1057,42 @@ impl Desk {
                     &mut self.action,
                     &mut self.links_filter,
                 );
+                if self.selection.len() >= 2 && self.selection.contains(id) {
+                    ui.menu_button(format!("复制所选 {} 张卡上下文", self.selection.len()), |ui| {
+                        ui.set_min_width(188.);
+                        for task in crate::cli_panel::CopyTask::ALL {
+                            if ui.button(task.label()).clicked() {
+                                self.action = Some(Go::CopyContext(self.selection.clone(), task));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
                 if self.selection.len() >= 2
                     && self.selection.contains(id)
                     && self.selection.iter().all(|k| !st.functions.contains_key(k))
-                    && ui.button("比较所选卡片").clicked()
                 {
-                    self.action = Some(Go::NewFunction(api::Tool::Compare, None));
-                    ui.close();
+                    let existing = find_existing_compare(
+                        g,
+                        st,
+                        scene,
+                        self.parent(),
+                        &self.selection,
+                        &BTreeMap::new(),
+                    );
+                    let label = if existing.is_some() {
+                        "打开比较卡"
+                    } else {
+                        "创建比较卡"
+                    };
+                    if ui.button(label).clicked() {
+                        if let Some(key) = existing {
+                            self.action = Some(Go::OpenCompareCard(key, self.selection.clone()));
+                        } else {
+                            self.action = Some(Go::NewFunction(api::Tool::Compare, None));
+                        }
+                        ui.close();
+                    }
                 }
                 if g.links.keys().any(|(a,b)|a!=b && map.contains_key(a) && map.contains_key(b) && (a==id || b==id))
                     && ui.button(if ids.len()>1 {"将所选存为关系卡"} else {"将整组连线存为关系卡"}).clicked(){
@@ -1187,6 +1304,35 @@ impl Desk {
                 }
             }
         }
+        if let Some(ext) = egui::DragAndDrop::payload::<library::ExternalDefDrag>(ui.ctx()) {
+            if let Some(m) = mouse.filter(|m| area.contains(*m)) {
+                let at = m - vec2(100., 28.) * z;
+                let r = Rect::from_min_size(at, vec2(347., 212.) * z);
+                let title = st
+                    .external_defs
+                    .get(&ext.0)
+                    .map(|d| d.name.as_str())
+                    .unwrap_or(ext.0.as_str());
+                paint.rect(
+                    r,
+                    10,
+                    p.panel,
+                    Stroke::new(1.8, p.flow),
+                    egui::StrokeKind::Inside,
+                );
+                paint.text(
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    title,
+                    FontId::proportional(16. * z),
+                    p.flow,
+                );
+                if released {
+                    self.action = Some(Go::NewExternal(ext.0.clone(), Some(to_point(at))));
+                    egui::DragAndDrop::take_payload::<library::ExternalDefDrag>(ui.ctx());
+                }
+            }
+        }
         bg.context_menu(|ui| {
             if self.mode == Mode::Reasoning {
                 self.research_editor.research_menu(ui, &g.graph, "");
@@ -1251,6 +1397,15 @@ impl Desk {
                         ui.close();
                     }
                 }
+                if !st.external_defs.is_empty() {
+                    ui.separator();
+                    for def in st.external_defs.values() {
+                        if ui.button(format!("{} (v{})", def.name, def.version)).clicked() {
+                            self.action = Some(Go::NewExternal(def.definition_id.clone(), None));
+                            ui.close();
+                        }
+                    }
+                }
             });
             if ui.button("回到原点").clicked() {
                 self.pan[idx] = Vec2::ZERO;
@@ -1258,5 +1413,218 @@ impl Desk {
                 ui.close();
             }
         });
+        self.canvas_dock(ui, area, idx, z, &to_point, st);
+    }
+
+    fn canvas_dock(
+        &mut self,
+        ui: &mut Ui,
+        area: Rect,
+        idx: usize,
+        zoom: f32,
+        to_point: &impl Fn(egui::Pos2) -> Point,
+        st: &Studio,
+    ) {
+        if area.width() < 260. || area.height() < 120. {
+            return;
+        }
+        let p = Palette::from_ui(ui);
+        let compact = area.width() < 760.;
+        let functions_in_rail = !self.rail_closed && self.functions_open;
+        let anchor = pos2(area.center().x, area.bottom() - 14.);
+        egui::Area::new(ui.make_persistent_id(("canvas-bottom-dock", idx)))
+            .pivot(Align2::CENTER_BOTTOM)
+            .fixed_pos(anchor)
+            .movable(false)
+            .fade_in(false)
+            .order(egui::Order::Middle)
+            .show(ui.ctx(), |ui| {
+                Frame::new()
+                    .fill(p.panel)
+                    .stroke(Stroke::new(1., p.border_strong))
+                    .corner_radius(12)
+                    .inner_margin(egui::Margin::symmetric(10, 5))
+                    .shadow(egui::Shadow {
+                        offset: [0, 3],
+                        blur: 10,
+                        spread: 0,
+                        color: Color32::from_black_alpha(if ui.visuals().dark_mode {
+                            70
+                        } else {
+                            22
+                        }),
+                    })
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.;
+                            theme::segmented_bar(ui, |ui| {
+                                if theme::compact_segment(
+                                    ui,
+                                    self.canvas_tool == CanvasTool::Pan,
+                                    if compact { "平移" } else { "平移 H" },
+                                )
+                                .on_hover_text("拖动画布平移 (H) · 按住 Ctrl 拖拽仍可框选")
+                                .clicked()
+                                {
+                                    self.canvas_tool = CanvasTool::Pan;
+                                }
+                                if theme::compact_segment(
+                                    ui,
+                                    self.canvas_tool == CanvasTool::Select,
+                                    if compact { "选择" } else { "选择 V" },
+                                )
+                                .on_hover_text("左键直接框选多张卡片 (V)")
+                                .clicked()
+                                {
+                                    self.canvas_tool = CanvasTool::Select;
+                                }
+                            });
+                            ui.separator();
+                            let wire_tip = if self.selection.len() == 1
+                                && !st.functions.contains_key(&self.selection[0])
+                            {
+                                "从所选卡片发起连线，拖到目标卡片或功能卡"
+                            } else {
+                                "从任意卡片右侧圆点拖到目标卡片建立连线"
+                            };
+                            if ui
+                                .add(Button::new(text("连线", 13.)).frame(false))
+                                .on_hover_text(wire_tip)
+                                .clicked()
+                            {
+                                if self.selection.len() == 1
+                                    && !st.functions.contains_key(&self.selection[0])
+                                {
+                                    self.wire = Some(self.selection[0].clone());
+                                    self.notify(ui, "移到目标卡片点击完成连线，Esc 取消");
+                                } else {
+                                    self.notify(ui, "拖任意卡片右侧圆点到目标卡即可连线");
+                                }
+                            }
+                            if ui
+                                .add(Button::new(text("＋ 卡片", 13.)).frame(false))
+                                .on_hover_text("在当前视野居中位置添加已有卡片、笔记或功能卡（双击空白也可呼出）")
+                                .clicked()
+                            {
+                                let pos = area.center();
+                                self.quick = Some(super::explorer::Quick {
+                                    pos,
+                                    at: to_point(pos),
+                                    query: String::new(),
+                                    first: true,
+                                    source: None,
+                                });
+                            }
+                            if ui
+                                .add(
+                                    Button::new(text(
+                                        if self.is_inside() { "＋ 子卡" } else { "＋ 笔记" },
+                                        13.,
+                                    ))
+                                    .frame(false),
+                                )
+                                .on_hover_text(format!("新建自由笔记卡  {}", theme::shortcut("N")))
+                                .clicked()
+                            {
+                                self.action = Some(Go::NewNote);
+                            }
+                            if !functions_in_rail {
+                                let tool_btn = ui
+                                    .add(Button::new(text("功能卡 ▾", 13.)).frame(false))
+                                    .on_hover_text("插入内置功能卡（结果比较、指标走势、证据追踪等）");
+                                egui::Popup::menu(&tool_btn).show(|ui| {
+                                    for tool in api::Tool::ALL {
+                                        if ui
+                                            .button(tool.label())
+                                            .on_hover_text(tool.hint())
+                                            .clicked()
+                                        {
+                                            self.action = Some(Go::NewFunction(tool, None));
+                                            ui.close();
+                                        }
+                                    }
+                                    ui.separator();
+                                    for def in st.external_defs.values() {
+                                        if ui
+                                            .button(format!("{} (v{})", def.name, def.version))
+                                            .on_hover_text(&def.summary)
+                                            .clicked()
+                                        {
+                                            self.action = Some(Go::NewExternal(
+                                                def.definition_id.clone(),
+                                                None,
+                                            ));
+                                            ui.close();
+                                        }
+                                    }
+                                    if ui.button("＋ 导入外部功能卡定义…").clicked() {
+                                        self.def_import = Some(String::new());
+                                        ui.close();
+                                    }
+                                });
+                            }
+                            ui.separator();
+                            if ui
+                                .add(Button::new(text("−", 14.)).frame(false))
+                                .on_hover_text("缩小画布")
+                                .clicked()
+                            {
+                                self.zoom[idx] = (zoom - 0.1).max(0.22);
+                            }
+                            if ui
+                                .add(
+                                    Button::new(text(format!("{:.0}%", zoom * 100.), 12.5))
+                                        .frame(false),
+                                )
+                                .on_hover_text("点击重置为 100% 并回到原点")
+                                .clicked()
+                            {
+                                self.pan[idx] = Vec2::ZERO;
+                                self.zoom[idx] = 1.;
+                            }
+                            if ui
+                                .add(Button::new(text("＋", 14.)).frame(false))
+                                .on_hover_text("放大画布")
+                                .clicked()
+                            {
+                                self.zoom[idx] = (zoom + 0.1).min(1.8);
+                            }
+                            if ui
+                                .add(Button::new(text("适配", 13.)).frame(false))
+                                .on_hover_text("适配全部卡片  Shift+1")
+                                .clicked()
+                            {
+                                self.fit = true;
+                            }
+                            if !compact {
+                                ui.separator();
+                                if ui
+                                    .add_enabled(
+                                        self.can_undo,
+                                        Button::new(text("撤销", 13.)).frame(false),
+                                    )
+                                    .on_hover_text(format!("撤销  {}", theme::shortcut("Z")))
+                                    .clicked()
+                                {
+                                    self.action = Some(Go::Replay(false));
+                                }
+                                if ui
+                                    .add_enabled(
+                                        self.can_redo,
+                                        Button::new(text("重做", 13.)).frame(false),
+                                    )
+                                    .on_hover_text(if cfg!(target_os = "macos") {
+                                        "重做  ⇧⌘Z"
+                                    } else {
+                                        "重做  Ctrl+Y"
+                                    })
+                                    .clicked()
+                                {
+                                    self.action = Some(Go::Replay(true));
+                                }
+                            }
+                        });
+                    });
+            });
     }
 }

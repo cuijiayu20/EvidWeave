@@ -26,7 +26,7 @@ pub(crate) enum Spot {
 impl Spot {
     fn copy(self) -> (&'static str, &'static str) {
         match self {
-            Self::Picker=>("从这里切换项目","这个下拉框列出当前工作区的项目。切换项目时，其他项目仍保留在原工作区。"),
+            Self::Picker=>("从这里切换项目","顶栏左侧可切换工作空间和项目。切换项目时，其他项目仍保留在原工作区。"),
             Self::File=>("创建或打开工作区","在「文件」里选择新建空间、打开空间或关联已有项目。新建空间时可以自己选目录。"),
             Self::New=>("创建第一个研究项目","给项目取个名字就可以开始。创建后，引导会继续介绍研究问题、模型版本和实验记录。"),
             Self::Study=>("从研究问题出发","把值得研究的现象写成问题。这里可以回看同一个问题下的假设、实验和证据。"),
@@ -35,9 +35,9 @@ impl Spot {
             Self::Plan=>("用实验区分假设","勾选假设后，在这里设计实验。一次实验可同时检验多个解释，也能比较多个基线。"),
             Self::Prediction=>("先写预期，再看结果","在每个实验和假设的交叉处写下预期。结果回来后关联观察，逐条核对。"),
             Self::Versions=>("追查 AI 改了什么","从基线展开版本，在「相比父版本」里核对组件和参数变化。结合实际运行提交查回源码。"),
-            Self::Results=>("回到实验和数据","点实验看实测版本和改动。勾选列表中的两项实验，点「比较所选」对照结果。"),
+            Self::Results=>("回到实验和数据","点实验看实测版本和改动。勾选列表中的两项实验，点「创建比较卡」对照结果。"),
             Self::Relations=>("沿关联继续追问","在这里按类型筛选相关记录。单击查看详情，双击将这张卡设为中心。"),
-            Self::Settings=>("配置你的工作环境","设置中可以指定模型源码目录、安装命令行工具，或导出空间备份。"),
+            Self::Settings=>("配置你的工作环境","左下角设置中可以指定模型源码目录、安装命令行工具，或导出空间备份。"),
             Self::Cli=>("一键安装命令行","开启后自动安装 rc-cli 并加入 PATH。关闭时卸载并移除相应路径。引导不会替你打开开关。"),
             Self::Help=>("随时回来查操作","「帮助」中有可搜索的使用手册、快捷键和常见问题。也可以在这里重新开始引导。"),
         }
@@ -92,7 +92,7 @@ impl App {
                 folded: self.nav_folded,
                 preferences: std::mem::take(&mut self.preferences),
             }));
-            self.rail_hidden = false;
+            self.rail_hidden = self.project.is_some();
             self.nav_folded = false;
             t.steps = vec![Picker, File];
             if let Some((_, db)) = &self.project {
@@ -128,7 +128,7 @@ impl App {
             .select_section((spot == Versions).then_some(View::Versions));
         let mode = match spot {
             Study | Question | Hypothesis | Plan | Prediction => Mode::Study,
-            Results => Mode::Results,
+            Results | Relations => Mode::Results,
             _ => Mode::Home,
         };
         if self.desk.mode != mode {
@@ -361,9 +361,14 @@ mod tests {
                 let _ = ctx.run_ui(input, |ui| {
                     app.prepare_tour(ui);
                     app.top_menu(ui);
-                    egui::Panel::left("test-left")
-                        .default_size(265.)
-                        .show(ui, |ui| app.sidebar(ui));
+                    egui::Panel::left("test-activity")
+                        .exact_size(48.)
+                        .show(ui, |ui| app.activity_bar(ui));
+                    if app.sidebar_is_open() {
+                        egui::Panel::left("test-left")
+                            .default_size(252.)
+                            .show(ui, |ui| app.sidebar(ui));
+                    }
                     egui::CentralPanel::default().show(ui, |ui| app.content(ui));
                     app.preferences_window(ui.ctx());
                     app.show_tour(ui);

@@ -120,7 +120,7 @@ pub(super) fn contents(
     images: &mut BTreeMap<String, egui::TextureHandle>,
     action: &mut Option<Go>,
 ) {
-    let mut change = None;
+    let mut change: Option<(usize, Vec<Content>, Option<(usize, usize)>)> = None;
     let mut remove = None;
     let count = d.doc.blocks.len();
     let widget = |i: usize| egui::Id::unique(("note-body", store.root(), id, i));
@@ -139,6 +139,7 @@ pub(super) fn contents(
             set_cursor(ui, widget(last), s.chars().count());
         }
     }
+    let p = Palette::from_ui(ui);
     for (i, b) in d.doc.blocks.iter_mut().enumerate() {
         ui.push_id(("body", id, i), |ui| {
             let mut menu = |ui: &mut Ui| {
@@ -150,12 +151,31 @@ pub(super) fn contents(
             match b {
                 Content::Paragraph(s) => {
                     let key = widget(i);
-                    if let Some((_, pos)) = d.focus_body.filter(|(row, _)| *row == i) {
+                    let want_focus = d.focus_body.filter(|(row, _)| *row == i);
+                    if let Some((_, pos)) = want_focus {
                         set_cursor(ui, key, pos);
                         d.focus_body = None;
                     }
+                    let focused = want_focus.is_some() || ui.memory(|m| m.has_focus(key));
+                    if !focused && s.contains('$') && !s.trim().is_empty() {
+                        let preview = ui
+                            .scope(|ui| {
+                                ui.set_min_width(ui.available_width());
+                                crate::math::show_rich_math_text(ui, s, 16.);
+                            })
+                            .response
+                            .interact(Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::Text)
+                            .on_hover_text("单击编辑此段（含行内公式）");
+                        if preview.clicked() {
+                            d.focus_body = Some((i, s.chars().count()));
+                            ui.ctx().request_repaint();
+                        }
+                        preview.context_menu(&mut menu);
+                        return;
+                    }
                     let mut paste = None;
-                    if ui.memory(|m| m.has_focus(key)) {
+                    if focused {
                         let event=ui.input_mut(|input| {
                             let idx=input.events.iter().position(|e|matches!(e,egui::Event::PasteImage(_)) || matches!(e,egui::Event::Paste(s) if structured(s,g,id).is_some()))?;
                             Some(input.events.remove(idx))
@@ -170,7 +190,7 @@ pub(super) fn contents(
                         .id(key)
                         .font(FontId::proportional(16.))
                         .hint_text(if count == 1 {
-                            "写下想法，或直接粘贴…"
+                            "写下想法，输入 / 插入块，或直接粘贴…"
                         } else {
                             ""
                         })
@@ -185,7 +205,7 @@ pub(super) fn contents(
                         .unwrap_or(end..end);
                     if let Some(result) = paste {
                         match result {
-                            Ok(block) => change = Some((i, split(s, range, block))),
+                            Ok(block) => change = Some((i, split(s, range, block), Some((i + 2, 0)))),
                             Err(e) => d.error = e,
                         }
                     } else if out.response.has_focus() && range.is_empty() {
@@ -226,7 +246,114 @@ pub(super) fn contents(
                                 }
                             }
                             if let Some(block) = selected {
-                                change = Some((i, split(s, start..range.end, block)))
+                                change = Some((i, split(s, start..range.end, block), Some((i + 2, 0))));
+                            }
+                        } else {
+                            // Slash command menu for inserting existing block types (`/h`, `/f`, `/t`, `/m`).
+                            let cur_line = prefix.rsplit('\n').next().unwrap_or(&prefix);
+                            if let Some(raw_q) = cur_line.strip_prefix('/') {
+                                if !raw_q.contains(char::is_whitespace) {
+                                    let q = raw_q.to_lowercase();
+                                    let slash_start =
+                                        prefix.chars().count() - cur_line.chars().count();
+                                    let items: [(&str, &str, &str); 4] = [
+                                        ("h", "小节标题", "插入小节标题"),
+                                        ("f", "数学公式", "插入 LaTeX 公式块"),
+                                        ("t", "表格 (2×2)", "插入可编辑表格"),
+                                        ("m", "引用卡片 [[", "引用当前项目卡片"),
+                                    ];
+                                    let matched: Vec<_> = items
+                                        .iter()
+                                        .copied()
+                                        .filter(|(k, name, _)| {
+                                            q.is_empty()
+                                                || k.starts_with(&q)
+                                                || name.to_lowercase().contains(&q)
+                                        })
+                                        .collect();
+                                    if !matched.is_empty() {
+                                        Frame::NONE
+                                            .fill(p.bg)
+                                            .stroke(Stroke::new(1., p.line))
+                                            .corner_radius(6)
+                                            .inner_margin(egui::Margin::symmetric(8, 4))
+                                            .show(ui, |ui| {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.weak("插入块：");
+                                                    for (k, name, tip) in matched {
+                                                        if ui
+                                                            .small_button(format!("/{k} {name}"))
+                                                            .on_hover_text(tip)
+                                                            .clicked()
+                                                        {
+                                                            match k {
+                                                                "h" => {
+                                                                    change = Some((
+                                                                        i,
+                                                                        split(
+                                                                            s,
+                                                                            slash_start..range.end,
+                                                                            Content::Heading(
+                                                                                String::new(),
+                                                                            ),
+                                                                        ),
+                                                                        Some((i + 1, 0)),
+                                                                    ));
+                                                                }
+                                                                "f" => {
+                                                                    change = Some((
+                                                                        i,
+                                                                        split(
+                                                                            s,
+                                                                            slash_start..range.end,
+                                                                            Content::Formula(
+                                                                                String::new(),
+                                                                            ),
+                                                                        ),
+                                                                        Some((i + 1, 0)),
+                                                                    ));
+                                                                }
+                                                                "t" => {
+                                                                    change = Some((
+                                                                        i,
+                                                                        split(
+                                                                            s,
+                                                                            slash_start..range.end,
+                                                                            Content::Table(vec![
+                                                                                vec![
+                                                                                    "列 1".into(),
+                                                                                    "列 2".into(),
+                                                                                ],
+                                                                                vec![
+                                                                                    String::new(),
+                                                                                    String::new(),
+                                                                                ],
+                                                                            ]),
+                                                                        ),
+                                                                        Some((i + 2, 0)),
+                                                                    ));
+                                                                }
+                                                                _ => {
+                                                                    let head: String = s
+                                                                        .chars()
+                                                                        .take(slash_start)
+                                                                        .collect();
+                                                                    let tail: String = s
+                                                                        .chars()
+                                                                        .skip(range.end)
+                                                                        .collect();
+                                                                    *s = format!("{head}[[{tail}");
+                                                                    d.focus_body =
+                                                                        Some((i, slash_start + 2));
+                                                                    ui.ctx().request_repaint();
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                });
+                                            });
+                                    }
+                                }
                             }
                         }
                         if out.response.changed() && prefix.ends_with('\n') {
@@ -238,30 +365,77 @@ pub(super) fn contents(
                             if let Some(block) = structured(line, g, id) {
                                 let start = prefix.trim_end_matches('\n').chars().count()
                                     - line.chars().count();
-                                change = Some((i, split(s, start..range.end, block)));
+                                change = Some((i, split(s, start..range.end, block), Some((i + 2, 0))));
                             }
                         }
                     }
                 }
                 Content::Heading(s) => {
-                    ui.add(
-                        egui::TextEdit::singleline(s)
-                            .font(FontId::proportional(21.))
-                            .frame(Frame::NONE)
-                            .desired_width(f32::INFINITY),
-                    )
-                    .context_menu(&mut menu);
+                    let key = widget(i);
+                    let want_focus = d.focus_body.filter(|(row, _)| *row == i);
+                    if let Some((_, pos)) = want_focus {
+                        set_cursor(ui, key, pos);
+                        d.focus_body = None;
+                    }
+                    let focused = want_focus.is_some() || ui.memory(|m| m.has_focus(key));
+                    if focused || s.trim().is_empty() {
+                        ui.add(
+                            egui::TextEdit::singleline(s)
+                                .id(key)
+                                .font(FontId::proportional(21.))
+                                .hint_text("小节标题…")
+                                .frame(Frame::NONE)
+                                .desired_width(f32::INFINITY),
+                        )
+                        .context_menu(&mut menu);
+                    } else {
+                        let r = ui
+                            .add(egui::Label::new(text(&*s, 21.).strong()).sense(Sense::click()))
+                            .on_hover_cursor(egui::CursorIcon::Text)
+                            .on_hover_text("单击编辑标题");
+                        if r.clicked() {
+                            d.focus_body = Some((i, s.chars().count()));
+                            ui.ctx().request_repaint();
+                        }
+                        r.context_menu(&mut menu);
+                    }
                 }
                 Content::Formula(s) => {
-                    let r = ui.add(
-                        egui::TextEdit::multiline(s)
-                            .desired_rows(1)
-                            .frame(Frame::NONE)
-                            .desired_width(f32::INFINITY),
-                    );
-                    r.context_menu(&mut menu);
-                    if !s.trim().is_empty() {
-                        crate::math::show_math_preview(ui, s, 19., true);
+                    let key = widget(i);
+                    let want_focus = d.focus_body.filter(|(row, _)| *row == i);
+                    if let Some((_, pos)) = want_focus {
+                        set_cursor(ui, key, pos);
+                        d.focus_body = None;
+                    }
+                    let focused = want_focus.is_some() || ui.memory(|m| m.has_focus(key));
+                    if focused || s.trim().is_empty() {
+                        let r = ui.add(
+                            egui::TextEdit::multiline(s)
+                                .id(key)
+                                .hint_text("输入 LaTeX 公式，例如 \\frac{a}{b}")
+                                .desired_rows(1)
+                                .frame(Frame::NONE)
+                                .desired_width(f32::INFINITY),
+                        );
+                        r.context_menu(&mut menu);
+                        if !s.trim().is_empty() {
+                            crate::math::show_math_preview(ui, s, 19., true);
+                        }
+                    } else {
+                        let preview = ui
+                            .scope(|ui| {
+                                ui.set_min_width(ui.available_width());
+                                crate::math::show_math_preview(ui, s, 19., true);
+                            })
+                            .response
+                            .interact(Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::Text)
+                            .on_hover_text("单击编辑公式");
+                        if preview.clicked() {
+                            d.focus_body = Some((i, s.chars().count()));
+                            ui.ctx().request_repaint();
+                        }
+                        preview.context_menu(&mut menu);
                     }
                 }
                 Content::Table(t) => {
@@ -323,9 +497,9 @@ pub(super) fn contents(
         });
         ui.add_space(4.);
     }
-    if let Some((i, blocks)) = change {
+    if let Some((i, blocks, focus)) = change {
         d.doc.blocks.splice(i..=i, blocks);
-        d.focus_body = Some((i + 2, 0));
+        d.focus_body = focus;
         ui.ctx().request_repaint();
     } else if let Some(i) = remove {
         d.doc.blocks.remove(i);

@@ -85,6 +85,33 @@ enum Step {
         parent: Option<Id>,
         scene: Option<String>,
     },
+    RegisterFunction {
+        definition: external::ExternalDefinition,
+    },
+    CreateExternal {
+        id: Id,
+        title: String,
+        definition_id: String,
+        #[serde(default)]
+        inputs: Vec<Id>,
+        #[serde(default)]
+        params: BTreeMap<String, Value>,
+        at: Option<Point>,
+        parent: Option<Id>,
+        scene: Option<String>,
+    },
+    SetExternalParams {
+        id: Id,
+        params: BTreeMap<String, Value>,
+    },
+    UpgradeExternal {
+        id: Id,
+        to_version: String,
+    },
+    ExternalResult {
+        id: Id,
+        result: external::ExternalResult,
+    },
 }
 fn revision(db: &Db, st: &Studio) -> String {
     let data = serde_json::to_vec(&(&db.project.as_ref().unwrap().id, st))
@@ -185,23 +212,50 @@ fn flow_data(g: &Library, id: &str) -> Value {
         Err(e) => json!({"graph":graph,"error":e}),
     }
 }
+pub fn external_defs(db: &Db, st: &Studio) -> Value {
+    json!({
+        "revision": revision(db, st),
+        "definitions": st.external_defs.values().collect::<Vec<_>>(),
+    })
+}
+
+pub fn external_task(db: &Db, space: &Db, st: &Studio, id: &str) -> Result<Value, String> {
+    let g = Library::new(db, space, st);
+    let task = external::build_task(db, &g, st, id)?;
+    Ok(json!({
+        "revision": revision(db, st),
+        "task": task,
+    }))
+}
+
 pub fn inspect(db: &Db, space: &Db, st: &Studio, id: Option<&str>) -> Result<Value, String> {
     let g = Library::new(db, space, st);
     let rev = revision(db, st);
     if let Some(id) = id {
         let c = g.find(id).ok_or("找不到指定卡片")?;
         let inputs = st.functions.get(id);
+        let ext = st.external_instances.get(id).map(|inst| {
+            let current_digest = external::compute_input_digest(db, st, id);
+            json!({
+                "definition_id": inst.definition_id,
+                "definition_version": inst.definition_version,
+                "parameters": inst.parameters,
+                "current_input_digest": current_digest,
+                "stale": inst.is_stale(&current_digest),
+                "result": inst.result,
+            })
+        });
         Ok(
             json!({"revision":rev,"id":id,"title":c.title,"type":c.label,"body":c.body,"meta":c.meta,
             "report":g.result_article(db,id,None),"traceability":g.code_trace(db,id),"attributes":g.attributes(db,id),"relation_properties":g.relation_properties(db,id,None),"sources":st.sources.get(id).or(inputs),
             "computation":flow_data(&g,id),"doc":st.documents.get(id).cloned().unwrap_or_default(),"parents":g.tree.parents(id),"children":g.tree.children(id),
-            "comparison_versions":st.comparison_versions.get(id),"connections":st.connections.get(id),"connection_labels":st.connection_labels.get(id),"related":g.linked(db,&[id.to_owned()]),"tool":inputs.map(|_|st.tool(id)),"inputs":inputs,
+            "comparison_versions":st.comparison_versions.get(id),"connections":st.connections.get(id),"connection_labels":st.connection_labels.get(id),"related":g.linked(db,&[id.to_owned()]),"tool":inputs.filter(|_| !st.external_instances.contains_key(id)).map(|_|st.tool(id)),"external":ext,"inputs":inputs,
             "result":inputs.map(|_|report(db,&g,st,id)),"layout":g.tree.board(st,Scene::Mixed,Some(id))}),
         )
     } else {
         Ok(
-            json!({"revision":rev,"project":db.project.as_ref().unwrap().name,"categories":g.categories(),"tools":Tool::ALL,"connections":st.connections,"connection_labels":st.connection_labels,"reasoning":st.reasoning,"lab":st.lab,"mixed":g.tree.board(st,Scene::Mixed,None),"compare":{},
-            "overview":st.dashboard.clone().unwrap_or_default(),"cards":g.cards.iter().map(|c|json!({"id":c.id,"title":c.title,"type":c.label,"tool":st.functions.get(&c.id).map(|_|st.tool(&c.id))})).collect::<Vec<_>>()}),
+            json!({"revision":rev,"project":db.project.as_ref().unwrap().name,"categories":g.categories(),"tools":Tool::ALL,"external_defs":st.external_defs.values().collect::<Vec<_>>(),"connections":st.connections,"connection_labels":st.connection_labels,"reasoning":st.reasoning,"lab":st.lab,"mixed":g.tree.board(st,Scene::Mixed,None),"compare":{},
+            "overview":st.dashboard.clone().unwrap_or_default(),"cards":g.cards.iter().map(|c|json!({"id":c.id,"title":c.title,"type":c.label,"tool":st.functions.get(&c.id).filter(|_| !st.external_instances.contains_key(&c.id)).map(|_|st.tool(&c.id)),"external_definition":st.external_instances.get(&c.id).map(|e|&e.definition_id)})).collect::<Vec<_>>()}),
         )
     }
 }
@@ -249,6 +303,11 @@ fn run_plan(
                     | Step::Group { .. }
                     | Step::Spread { .. }
                     | Step::ResetOverview
+                    | Step::RegisterFunction { .. }
+                    | Step::CreateExternal { .. }
+                    | Step::SetExternalParams { .. }
+                    | Step::UpgradeExternal { .. }
+                    | Step::ExternalResult { .. }
             )
         })
     {
@@ -273,8 +332,13 @@ fn run_plan(
             | Step::Computation { .. }
             | Step::Overview { .. }
             | Step::ResetOverview
-            | Step::Record { .. } => (None, None),
+            | Step::Record { .. }
+            | Step::RegisterFunction { .. }
+            | Step::SetExternalParams { .. }
+            | Step::UpgradeExternal { .. }
+            | Step::ExternalResult { .. } => (None, None),
             Step::Create { scene, parent, .. }
+            | Step::CreateExternal { scene, parent, .. }
             | Step::Place { scene, parent, .. }
             | Step::Synthesize { scene, parent, .. }
             | Step::Group { scene, parent, .. }
@@ -378,6 +442,38 @@ fn run_plan(
                     return Err("当前画布没有这张卡片".into());
                 }
                 (id.clone(), Edit::Remove(id))
+            }
+            Step::RegisterFunction { definition } => {
+                let def_id = definition.definition_id.clone();
+                (def_id, Edit::ImportExternalDef(definition))
+            }
+            Step::CreateExternal {
+                id,
+                title,
+                definition_id,
+                inputs,
+                params,
+                at: pos,
+                ..
+            } => (
+                id.clone(),
+                Edit::NewExternal {
+                    id,
+                    title,
+                    definition_id,
+                    inputs,
+                    params,
+                    at: pos.unwrap_or_else(at),
+                },
+            ),
+            Step::SetExternalParams { id, params } => {
+                (id.clone(), Edit::SetExternalParams { id, params })
+            }
+            Step::UpgradeExternal { id, to_version } => {
+                (id.clone(), Edit::UpgradeExternal { id, to_version })
+            }
+            Step::ExternalResult { id, result } => {
+                (id.clone(), Edit::ApplyExternalResult { id, result })
             }
         };
         let cmd = st

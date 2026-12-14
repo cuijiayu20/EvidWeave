@@ -56,7 +56,7 @@ impl Mode {
             Self::Methods => "方法与架构",
         }
     }
-    fn collection(self) -> bool {
+    pub(super) fn collection(self) -> bool {
         matches!(self,Self::Collections | Self::Samples | Self::Phenomena | Self::Hypotheses | Self::Methods)
     }
     fn scene(self) -> Option<Scene> {
@@ -67,6 +67,15 @@ impl Mode {
             _ => None,
         }
     }
+    pub(super) fn is_canvas(self) -> bool {
+        self.scene().is_some()
+    }
+}
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(super) enum CanvasTool {
+    #[default]
+    Pan,
+    Select,
 }
 #[derive(Default)]
 pub(super) struct Desk {
@@ -78,10 +87,16 @@ pub(super) struct Desk {
     pub(super) view_query: String,
     pub(super) resume: Option<(Id, usize)>,
     pub(super) preview: Option<Id>,
+    reveal_preview: bool,
     cards_mode: bool,
     compare_picks: Vec<Id>,
     only_pending: bool,
     pub(super) return_to: Option<Mode>,
+    pub(super) pinned_canvases: Vec<Id>,
+    pub(super) canvas_tool: CanvasTool,
+    pub(super) can_undo: bool,
+    pub(super) can_redo: bool,
+    pub(super) cli_enabled: bool,
     pub reader: Option<Id>,
     stack: Vec<Id>,
     selection: Vec<Id>,
@@ -98,7 +113,13 @@ pub(super) struct Desk {
     pending_title: Option<(Id, f64)>,
     outline_open: bool,
     docked: bool,
-    sheet_wide: bool,
+    pub(super) sheet_wide: bool,
+    pub(super) reader_tabs: Vec<Id>,
+    pub(super) sheet_ratio: f32,
+    pub(super) narrow_side_right: bool,
+    pub(super) narrow_top_y: f32,
+    pub(super) split_reserved_width: f32,
+    pub(super) split_main_left: f32,
     sheet_stack: Vec<(Id, Option<Id>)>,
     sheet_version: Option<Id>,
     origin_page: Option<Page>,
@@ -119,6 +140,7 @@ pub(super) struct Desk {
     collection_filter: String,
     individual_samples: bool,
     sample_draft: Option<article::SampleDraft>,
+    pub(super) def_import: Option<String>,
     notice: Option<(String, f64)>,
     pub(super) focus_search: bool,
     reveal: Option<Id>,
@@ -153,8 +175,101 @@ enum Go {
     NewNote,
     NoteAt(Point),
     NewFunction(api::Tool, Option<Point>),
+    NewExternal(String, Option<Point>),
+    ExportExternalDef(String),
+    CopyExternalTask(Id),
+    SetExternalParams(Id, BTreeMap<String, serde_json::Value>),
+    UpgradeExternal(Id, String),
+    OpenInboxPaste,
     Pair(Vec<Id>),
+    OpenCompareCard(Id, Vec<Id>),
+    CopyProjectPrompt,
+    CopyContext(Vec<Id>, crate::cli_panel::CopyTask),
+    SplitRight(Id),
+    SwitchTab(Id),
+    CloseTab(Id),
+    CopyMarkdown(Id),
+    OpenCliSettings,
+    Demo,
+    Replay(bool),
+    PinSubcanvas(Id),
+    UnpinSubcanvas(Id),
+    NewPinnedSubcanvas,
 }
+
+pub(super) fn compare_scopes_for(
+    db: &Db,
+    ids: &[Id],
+    view_version: Option<&str>,
+    compare_scope: Option<&(Id, Id)>,
+) -> BTreeMap<Id, Id> {
+    let mut scopes: BTreeMap<Id, Id> = compare_scope.cloned().into_iter().collect();
+    if let Some(version) = view_version {
+        for id in ids {
+            if db.experiments.contains_key(id) {
+                scopes.insert(id.clone(), version.to_owned());
+            }
+        }
+    }
+    scopes
+}
+
+pub(super) fn find_existing_compare(
+    g: &Library,
+    st: &Studio,
+    scene: Scene,
+    parent: Option<&str>,
+    ids: &[Id],
+    scopes: &BTreeMap<Id, Id>,
+) -> Option<Id> {
+    if ids.len() < 2 {
+        return None;
+    }
+    let map = g.tree.board(st, scene, parent);
+    st.functions
+        .iter()
+        .find(|(k, v)| {
+            map.contains_key(*k)
+                && st.is_builtin(k, api::Tool::Compare)
+                && v.as_slice() == ids
+                && ids.iter().all(|i| map.contains_key(i))
+                && st.comparison_versions.get(*k).cloned().unwrap_or_default() == *scopes
+        })
+        .map(|(k, _)| k.clone())
+}
+fn context_for_cards(
+    db: &Db, graph: &Library, root: &std::path::Path, src: &std::path::Path,
+    ids: &[Id], active: Option<&str>, task: crate::cli_panel::CopyTask,
+) -> String {
+    let scopes = ids.iter().map(|id| {
+        // A filter is not proof that every selected record belongs to that version.
+        let version = graph.scope_version(db, id, active).or_else(|| {
+            let owners = graph.source_versions(db, id, None);
+            active.filter(|v| owners.contains(*v)).map(str::to_owned)
+                .or_else(|| (owners.len() == 1).then(|| owners.into_iter().next()).flatten())
+        });
+        version.map(|v| format!("{} ({v})", crate::views::tree_names::version_title(db, &v)))
+    }).collect::<Vec<_>>();
+    let refs = ids.iter().zip(&scopes).map(|(id, scope)| {
+        let face = graph.find(id);
+        crate::cli_panel::ItemContext {
+            kind: face.map_or("记录", |c| c.label.as_str()),
+            title: face.map_or(id.as_str(), |c| c.title.as_str()),
+            id, version_scope: scope.as_deref(),
+        }
+    }).collect::<Vec<_>>();
+    crate::cli_panel::codex_context_prompt(root, src, &refs, task)
+}
+
+fn calculation_prompt(store: &Store, db: &Db, graph: &Library, st: &Studio, id: &str) -> Result<String> {
+    let task = api::external::build_task(db, graph, st, id)?;
+    let raw = serde_json::to_string_pretty(&task).map_err(|e| e.to_string())?;
+    Ok(format!(
+        "当前研脉项目为 {}\n请用 $evidweave-cli 读取本次选定的输入，在项目库外完成计算。依照 references/external-functions.md 返回供桌面审阅的 ExternalResult JSON，保留任务 ID 和输入指纹。不要写入正式判定。\n{raw}",
+        store.root().display()
+    ))
+}
+
 struct Drag(Id);
 fn link(ui: &mut Ui, label: &str) -> bool {
     ui.add(egui::Button::new(text(label, 14.).color(Palette::from_ui(ui).flow)).frame(false))
@@ -221,6 +336,19 @@ fn card_menu(ui: &mut Ui, c: &Face, action: &mut Option<Go>) {
             ui.close();
         }
     }
+    if ui.button("右侧对照").clicked() {
+        *action = Some(Go::SplitRight(c.id.clone()));
+        ui.close();
+    }
+    ui.menu_button("复制上下文", |ui| {
+        ui.set_min_width(188.);
+        for task in crate::cli_panel::CopyTask::ALL {
+            if ui.button(task.label()).clicked() {
+                *action = Some(Go::CopyContext(vec![c.id.clone()], task));
+                ui.close();
+            }
+        }
+    });
     if ui.button("复制标题").clicked() {
         ui.ctx().copy_text(c.title.clone());
         ui.close();
@@ -294,33 +422,83 @@ impl App {
         }
     }
     pub(super) fn refresh_cards(&mut self, ui: &Ui) {
-        if let Err(e) = self.flush_articles(None) {
-            self.error = Some(e);
-            return;
-        }
+        self.sync_from_disk(ui, true);
+    }
+    pub(super) fn sync_from_disk(&mut self, ui: &Ui, manual: bool) {
+        // Reconcile dirty drafts against disk before attempting any save, including F5.
+        let can_retry = self.external_retry_at.take().is_none() && !manual;
         let Some((store, db)) = &mut self.project else {
             return;
         };
-        let Some(project) = db.project.as_mut() else {
+        let Some(project_id) = db.project.as_ref().map(|p| p.id.clone()) else {
             return;
         };
         // CLI synthesis can commit new research entities and canvas changes together.
         // Never combine the new layout with an earlier set of source records.
         match load(store) {
-            Ok((fresh, issues)) if fresh.project.as_ref().is_some_and(|p| p.id == project.id) => {
+            Ok((fresh, issues)) if fresh.project.as_ref().is_some_and(|p| p.id == project_id) => {
                 if !issues.is_empty() {
-                    self.error = issue_text(&issues);
+                    if !can_retry {
+                        self.error = issue_text(&issues);
+                    } else {
+                        self.external_retry_at = Some(ui.input(|i| i.time) + 0.45);
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(480));
+                    }
                     return;
                 }
-                if fresh.project.as_ref().unwrap().studio != project.studio {
+                self.external_retry_at = None;
+                let diff = super::watcher::diff_external_changes(db, &fresh);
+                if diff.has_changes() {
+                    let conflicts = match (db.project.as_ref(), fresh.project.as_ref()) {
+                        (Some(old_p), Some(new_p)) => {
+                            self.desk
+                                .reconcile_external_drafts(&old_p.studio, &new_p.studio)
+                        }
+                        _ => 0,
+                    };
                     self.history = History::default();
+                    *db = fresh;
+                    let _ = self.submissions.rescan(store, db, &self.space_db);
+                    match &mut self.external_notice {
+                        Some(existing) => existing.merge(diff),
+                        None => self.external_notice = Some(diff),
+                    }
+                    if conflicts > 0 {
+                        self.desk.notify(
+                            ui,
+                            &format!("外部更新与 {conflicts} 份本地草稿冲突，已保留你的草稿"),
+                        );
+                    } else if manual {
+                        self.desk.notify(ui, "已同步外部更新");
+                    }
+                    ui.ctx().request_repaint();
+                } else {
+                    let prev_pending = self.submissions.pending_count();
+                    let _ = self.submissions.rescan(store, db, &self.space_db);
+                    if self.submissions.pending_count() != prev_pending {
+                        ui.ctx().request_repaint();
+                    }
+                    if manual {
+                        self.desk.notify(ui, "已是最新");
+                    }
                 }
-                *db = fresh;
-                self.desk.notify(ui, "已更新卡片和总览");
-                ui.ctx().request_repaint();
             }
-            Ok(_) => self.error = Some("项目已切换，请重新打开".into()),
-            Err(e) => self.error = Some(format!("刷新卡片失败 · {e}")),
+            Ok(_) => {
+                if manual {
+                    self.error = Some("项目已切换，请重新打开".into());
+                }
+            }
+            Err(e) => {
+                if !can_retry {
+                    self.error = Some(format!("刷新卡片失败 · {e}"));
+                } else {
+                    // External writer may still be committing atomically; retry once shortly.
+                    self.external_retry_at = Some(ui.input(|i| i.time) + 0.45);
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(480));
+                }
+            }
         }
     }
     pub(super) fn studio_page(&mut self, ui: &mut Ui) {
@@ -395,6 +573,11 @@ impl App {
         let st = &project.studio;
         let graph = Library::new(db, &self.space_db, st);
         desk.rail_closed = self.rail_hidden;
+        desk.can_undo = self.history.layer(false).is_some();
+        desk.can_redo = self.history.layer(true).is_some();
+        desk.cli_enabled = self.cli_enabled;
+        desk.pinned_canvases.retain(|id| graph.find(id).is_some());
+        desk.reader_tabs.retain(|id| graph.find(id).is_some());
         if let Some(i) = desk.path.iter().position(|v| graph.find(&v.id).is_none()) {
             desk.up(i);
         }
@@ -408,8 +591,49 @@ impl App {
             }
         }
         if let Some(id) = desk.reader.clone() {
-            desk.article(ui, db, store, &graph, st, &id, None);
+            desk.remember_reader_tab(&id);
+            let narrow_split = self.sheet.is_some() && ui.available_width() < 820.;
+            if narrow_split {
+                let left_title = graph
+                    .find(&id)
+                    .map(|c| c.title.as_str())
+                    .unwrap_or("主阅读");
+                let right_title = self
+                    .sheet
+                    .as_ref()
+                    .and_then(|(_, sid)| graph.find(sid))
+                    .map(|c| c.title.as_str())
+                    .unwrap_or("右栏对照");
+                let mut close_right = false;
+                let bar = ui.horizontal(|ui| {
+                    theme::segmented_bar(ui, |ui| {
+                        if theme::segment(ui, !desk.narrow_side_right, &format!("A · {left_title}"))
+                            .clicked()
+                        {
+                            desk.narrow_side_right = false;
+                        }
+                        if theme::segment(ui, desk.narrow_side_right, &format!("B · {right_title}"))
+                            .clicked()
+                        {
+                            desk.narrow_side_right = true;
+                        }
+                    });
+                    if link(ui, "关闭对照") {
+                        close_right = true;
+                    }
+                });
+                desk.narrow_top_y = bar.response.rect.bottom();
+                ui.add_space(4.);
+                if close_right {
+                    self.sheet = None;
+                    desk.narrow_side_right = false;
+                }
+            }
+            if !narrow_split || !desk.narrow_side_right {
+                desk.article(ui, db, store, &graph, st, &id, None);
+            }
         } else if desk.parent().is_some() {
+            desk.canvas_tabs(ui, &graph);
             desk.header(ui, db, &graph, st);
             desk.board(ui, db, &graph, st);
         } else {
@@ -428,10 +652,21 @@ impl App {
                         if button(ui, "统计分析") {
                             desk.action = Some(Go::Page(Page::Statistics));
                         }
+                        if st.dashboard.is_some()
+                            && ui
+                                .button("恢复默认总览")
+                                .on_hover_text("清除自定义总览配置，恢复默认视图（可撤销）")
+                                .clicked()
+                        {
+                            desk.action = Some(Go::Edit(Scene::Mixed, Edit::Dashboard(None)));
+                        }
                     });
                 });
             } else if !matches!(desk.mode,Mode::Results|Mode::Study) && !desk.mode.collection() {
-                ui.horizontal(|ui| desk.canvas_bar(ui, db, &graph, st));
+                ui.horizontal(|ui| {
+                    desk.canvas_tabs(ui, &graph);
+                    desk.canvas_bar(ui, db, &graph, st);
+                });
             }
             ui.add_space(6.);
             match desk.mode {
@@ -447,8 +682,13 @@ impl App {
         }
         if let Some((msg, until)) = &desk.notice {
             if ui.input(|i| i.time) < *until {
+                let offset_y = if desk.reader.is_none() && desk.scene().is_some() {
+                    -78.
+                } else {
+                    -34.
+                };
                 egui::Area::new(egui::Id::unique("studio-status"))
-                    .anchor(Align2::CENTER_BOTTOM, vec2(0., -34.))
+                    .anchor(Align2::CENTER_BOTTOM, vec2(0., offset_y))
                     .order(egui::Order::Tooltip)
                     .interactable(false)
                     .show(ui.ctx(), |ui| {
@@ -462,6 +702,100 @@ impl App {
             desk.quick_picker(ui, &graph, st);
         }
         desk.group_modal(ui, &graph);
+        if desk.def_import.is_some() {
+            let mut raw = desk.def_import.take().unwrap_or_default();
+            let mut keep_open = true;
+            let mut confirm_def: Option<api::external::ExternalDefinition> = None;
+            egui::Modal::new(egui::Id::unique("external-def-import")).show(ui.ctx(), |ui| {
+                ui.set_width(520.);
+                ui.heading("导入外部功能卡定义");
+                ui.weak("粘贴或选择由外部 AI 生成的功能卡定义 JSON（不含项目实验数据，仅声明已有展示组件与通用操作）。");
+                ui.add_space(6.);
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                if ui.small_button("从文件读取 JSON…").clicked() {
+                    if let Some(path) = crate::settings::pick_file("选择外部功能卡定义 JSON") {
+                        match std::fs::read_to_string(&path) {
+                            Ok(s) => raw = s,
+                            Err(e) => self.error = Some(format!("读取文件失败：{e}")),
+                        }
+                    }
+                }
+                ui.add(
+                    egui::TextEdit::multiline(&mut raw)
+                        .desired_rows(6)
+                        .desired_width(f32::INFINITY)
+                        .code_editor()
+                        .hint_text("粘贴 definition_id / version / name / inputs / views / implementation_ref JSON…"),
+                );
+                let parsed: std::result::Result<api::external::ExternalDefinition, String> = if raw.trim().is_empty() {
+                    Err(String::new())
+                } else {
+                    serde_json::from_str::<api::external::ExternalDefinition>(raw.trim())
+                        .map_err(|e| format!("JSON 格式错误：{e}"))
+                        .and_then(|d| d.validate().map(|_| d))
+                };
+                ui.add_space(6.);
+                match &parsed {
+                    Ok(def) => {
+                        let p = Palette::from_ui(ui);
+                        Frame::NONE
+                            .fill(p.bg)
+                            .stroke(Stroke::new(1., p.ok))
+                            .corner_radius(8)
+                            .inner_margin(8)
+                            .show(ui, |ui| {
+                                ui.strong(format!("预览：{} (v{})", def.name, def.version));
+                                ui.small(format!("ID：{} · 实现：{}", def.definition_id, def.implementation_ref));
+                                let slots: Vec<String> = def
+                                    .inputs
+                                    .iter()
+                                    .map(|s| format!("{}[{}≥{}]", s.label, s.kind, s.min))
+                                    .collect();
+                                ui.small(format!("输入槽：{}", slots.join("、")));
+                                let views: Vec<&str> = def.views.iter().map(|v| v.label()).collect();
+                                ui.small(format!("展示组件：{}", views.join(" · ")));
+                                if let Some(ex) = &def.example {
+                                    ui.weak(format!("示例：{ex}"));
+                                }
+                            });
+                    }
+                    Err(msg) if !msg.is_empty() => {
+                        ui.colored_label(Palette::from_ui(ui).bad, msg);
+                    }
+                    Err(_) => {}
+                }
+                ui.add_space(8.);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(parsed.is_ok(), Button::new("启用并加入功能卡栏"))
+                        .clicked()
+                    {
+                        if let Ok(def) = parsed {
+                            confirm_def = Some(def);
+                            keep_open = false;
+                        }
+                    }
+                    if ui.button("取消").clicked() {
+                        keep_open = false;
+                    }
+                });
+            });
+            if keep_open {
+                desk.def_import = Some(raw);
+            }
+            if let Some(def) = confirm_def {
+                let name = def.name.clone();
+                let res = st
+                    .apply(db, &graph, Scene::Mixed, None, Edit::ImportExternalDef(def))
+                    .and_then(|cmd| self.history.submit(store, db, cmd));
+                match res {
+                    Ok(()) => desk.notify(ui, &format!("已启用外部功能卡「{name}」")),
+                    Err(e) => self.error = Some(e),
+                }
+                ui.ctx().request_repaint();
+                return;
+            }
+        }
         if desk.sample_draft.is_some() {
             desk.action=None;
             desk.pending_title=None;
@@ -581,7 +915,137 @@ impl App {
                     desk.descend(id);
                 }
             }
-            Go::Sidebar => self.rail_hidden = false,
+            Go::Sidebar => {
+                self.set_sidebar_open(true);
+                return;
+            }
+            Go::CopyProjectPrompt => {
+                let root = store.root().to_path_buf();
+                let src = self.prefs.source_root(&root).to_path_buf();
+                let prompt = crate::cli_panel::codex_project_prompt(&root, &src);
+                self.clipboard.copy(ui.ctx(), prompt, "项目指令");
+                self.desk.notify(ui, "已复制项目指令");
+                return;
+            }
+            Go::CopyContext(ids, task) => {
+                let root = store.root();
+                let prompt = context_for_cards(db, &graph, root, self.prefs.source_root(root),
+                    &ids, desk.view_version.as_deref(), task);
+                self.clipboard.copy(ui.ctx(), prompt, "记录上下文");
+                desk.notify(ui, "已复制记录上下文，可直接粘贴给外部 AI");
+                return;
+            }
+            Go::SplitRight(id) => {
+                desk.sheet_wide = false;
+                desk.narrow_side_right = true;
+                crate::views::graph_canvas::request(
+                    ui,
+                    crate::views::graph_canvas::Inspect::Read(id),
+                );
+                return;
+            }
+            Go::SwitchTab(id) => {
+                if graph.find(&id).is_some() {
+                    desk.reader = Some(id);
+                }
+                return;
+            }
+            Go::CloseTab(id) => {
+                desk.close_reader_tab(&id);
+                return;
+            }
+            Go::CopyMarkdown(id) => {
+                let md = article::format_markdown(&graph, st, desk.drafts.get(&id), &id);
+                self.clipboard.copy(ui.ctx(), md, "卡片正文");
+                self.desk.notify(ui, "已复制卡片 Markdown 全文");
+                return;
+            }
+            Go::OpenCliSettings => {
+                self.dispatch(Action::Page(Page::Settings));
+                self.preferences.select_commands();
+                return;
+            }
+            Go::Demo => {
+                self.dispatch(Action::Demo);
+                return;
+            }
+            Go::Replay(redo) => {
+                self.replay(redo);
+                return;
+            }
+            Go::PinSubcanvas(id) => {
+                if graph.find(&id).is_some() {
+                    if !desk.pinned_canvases.contains(&id) {
+                        desk.pinned_canvases.push(id.clone());
+                    }
+                    let root = store.root().to_path_buf();
+                    let pins = desk.pinned_canvases.clone();
+                    desk.up(0);
+                    desk.reader = None;
+                    desk.stack.clear();
+                    desk.descend(id);
+                    self.prefs.pinned_canvases.insert(root, pins);
+                    let _ = self.save_prefs();
+                }
+                return;
+            }
+            Go::UnpinSubcanvas(id) => {
+                desk.pinned_canvases.retain(|k| k != &id);
+                let root = store.root().to_path_buf();
+                let pins = desk.pinned_canvases.clone();
+                if pins.is_empty() {
+                    self.prefs.pinned_canvases.remove(&root);
+                } else {
+                    self.prefs.pinned_canvases.insert(root, pins);
+                }
+                let _ = self.save_prefs();
+                return;
+            }
+            Go::NewPinnedSubcanvas => {
+                let id = api::fresh();
+                let count = desk.pinned_canvases.len() + 1;
+                let title = format!("子画布 {count}");
+                let scene = Scene::Mixed;
+                let at = desk.free(st, &graph, scene, false);
+                let res = st
+                    .apply(
+                        db,
+                        &graph,
+                        scene,
+                        None,
+                        Edit::New {
+                            id: id.clone(),
+                            title,
+                            tool: None,
+                            inputs: vec![],
+                            at,
+                        },
+                    )
+                    .and_then(|cmd| self.history.submit(store, db, cmd));
+                match res {
+                    Ok(()) => {
+                        desk.pinned_canvases.push(id.clone());
+                        let root = store.root().to_path_buf();
+                        let pins = desk.pinned_canvases.clone();
+                        desk.up(0);
+                        desk.reader = None;
+                        desk.stack.clear();
+                        desk.descend(id);
+                        self.prefs.pinned_canvases.insert(root, pins);
+                        let _ = self.save_prefs();
+                    }
+                    Err(msg) => self.error = Some(msg),
+                }
+                return;
+            }
+            Go::OpenCompareCard(key, inputs) => {
+                self.sheet = None;
+                if desk.scene().is_none() {
+                    desk.change(Mode::Lab);
+                }
+                desk.focus_tool(key, inputs);
+                return;
+            }
             Go::Group => desk.start_group(),
             Go::Frameworks => {
                 self.reasoning.methods(db, &self.space_db);
@@ -691,33 +1155,22 @@ impl App {
                 }
             }
             Go::Pair(ids) => {
-                let mut scopes = desk
-                    .compare_scope
-                    .take()
-                    .into_iter()
-                    .collect::<BTreeMap<_, _>>();
-                if desk.mode == Mode::Results && !desk.is_inside() {
-                    if let Some(version) = desk.view_version.clone() {
-                        for id in &ids {
-                            if db.experiments.contains_key(id) {
-                                scopes.insert(id.clone(), version.clone());
-                            }
-                        }
-                    }
-                }
+                let scopes = compare_scopes_for(
+                    db,
+                    &ids,
+                    (desk.mode == Mode::Results && !desk.is_inside())
+                        .then_some(desk.view_version.as_deref())
+                        .flatten(),
+                    desk.compare_scope.take().as_ref(),
+                );
                 if desk.scene().is_none() {
                     desk.change(Mode::Lab);
                 }
                 let scene = desk.scene().unwrap_or(Scene::Lab);
-                let map = graph.tree.board(st, scene, desk.parent());
-                if let Some((key, _)) = st.functions.iter().find(|(k, v)| {
-                    map.contains_key(*k)
-                        && st.tool(k) == api::Tool::Compare
-                        && **v == ids
-                        && ids.iter().all(|i| map.contains_key(i))
-                        && st.comparison_versions.get(*k).cloned().unwrap_or_default() == scopes
-                }) {
-                    desk.focus_tool(key.clone(), ids);
+                if let Some(key) =
+                    find_existing_compare(&graph, st, scene, desk.parent(), &ids, &scopes)
+                {
+                    desk.focus_tool(key, ids);
                     return;
                 }
                 edit = Some((scene, Edit::Pair(ids, scopes)));
@@ -733,6 +1186,80 @@ impl App {
                 edit = Some((s, Edit::Place(id, at)));
             }
             Go::Edit(s, op) => edit = Some((s, op)),
+            Go::OpenInboxPaste => {
+                self.submissions.open_paste_box();
+                self.dispatch(Action::Page(Page::Submissions));
+                return;
+            }
+            Go::ExportExternalDef(def_id) => {
+                if let Some(def) = st.external_defs.get(&def_id) {
+                    if let Ok(raw) = serde_json::to_string_pretty(def) {
+                        self.clipboard.copy(ui.ctx(), raw, "外部功能卡定义");
+                        self.desk.notify(ui, "已复制便携定义 JSON（不含项目数据）");
+                    }
+                }
+                return;
+            }
+            Go::CopyExternalTask(card_id) => {
+                match calculation_prompt(store, db, &graph, st, &card_id) {
+                    Ok(prompt) => {
+                        self.clipboard.copy(ui.ctx(), prompt, "外部功能卡计算任务");
+                        desk.notify(ui, "已复制计算任务与输入指纹");
+                    }
+                    Err(msg) => self.error = Some(msg),
+                }
+                return;
+            }
+            Go::SetExternalParams(id, params) => {
+                edit = Some((Scene::Mixed, Edit::SetExternalParams { id, params }));
+            }
+            Go::UpgradeExternal(id, to_version) => {
+                edit = Some((Scene::Mixed, Edit::UpgradeExternal { id, to_version }));
+            }
+            Go::NewExternal(def_id, drop) => {
+                let scene = desk.scene().unwrap_or(Scene::Mixed);
+                let Some(def) = st.external_defs.get(&def_id) else {
+                    self.error = Some(format!("找不到外部功能卡定义 `{def_id}`"));
+                    return;
+                };
+                let inputs: Vec<Id> = desk
+                    .selection
+                    .iter()
+                    .filter(|id| {
+                        !st.functions.contains_key(*id)
+                            && graph.tree.board(st, scene, desk.parent()).contains_key(*id)
+                    })
+                    .cloned()
+                    .collect();
+                let at = drop.unwrap_or_else(|| {
+                    if !inputs.is_empty() {
+                        st.beside(graph.tree.board(st, scene, desk.parent()), &inputs)
+                    } else {
+                        desk.free(st, &graph, scene, true)
+                    }
+                });
+                let n = st
+                    .external_instances
+                    .values()
+                    .filter(|inst| inst.definition_id == def_id)
+                    .count();
+                let title = if n == 0 {
+                    def.name.clone()
+                } else {
+                    format!("{} · {}", def.name, n + 1)
+                };
+                edit = Some((
+                    scene,
+                    Edit::NewExternal {
+                        id: api::fresh(),
+                        title,
+                        definition_id: def_id,
+                        inputs,
+                        params: def.default_params(),
+                        at,
+                    },
+                ));
+            }
             Go::NewNote | Go::NoteAt(_) | Go::NewFunction(..) => {
                 let (tool, drop) = match action {
                     Go::NewFunction(tool, drop) => (Some(tool), drop),
@@ -754,6 +1281,19 @@ impl App {
                 } else {
                     vec![]
                 };
+                if tool == Some(api::Tool::Compare) && inputs.len() >= 2 && drop.is_none() {
+                    if let Some(key) = find_existing_compare(
+                        &graph,
+                        st,
+                        scene,
+                        desk.parent(),
+                        &inputs,
+                        &BTreeMap::new(),
+                    ) {
+                        desk.focus_tool(key, inputs);
+                        return;
+                    }
+                }
                 let at = drop.unwrap_or_else(|| {
                     if compare && !inputs.is_empty() {
                         st.beside(graph.tree.board(st, scene, desk.parent()), &inputs)
@@ -762,7 +1302,7 @@ impl App {
                     }
                 });
                 let title = if let Some(kind) = tool {
-                    let n = st.functions.keys().filter(|k| st.tool(k) == kind).count();
+                    let n = st.functions.keys().filter(|k| st.is_builtin(k, kind)).count();
                     if n == 0 {
                         kind.label().into()
                     } else {
@@ -795,7 +1335,8 @@ impl App {
                     id,
                     inputs,
                     ..
-                } => Some((id.clone(), inputs.clone())),
+                }
+                | Edit::NewExternal { id, inputs, .. } => Some((id.clone(), inputs.clone())),
                 Edit::Connect {
                     src,
                     dst,
@@ -891,6 +1432,78 @@ impl App {
     }
 }
 impl Desk {
+    pub(in crate::shell) fn reconcile_external_drafts(
+        &mut self,
+        old_st: &Studio,
+        fresh_st: &Studio,
+    ) -> usize {
+        let mut conflicts = 0;
+        for (id, d) in &mut self.drafts {
+            let old_doc = old_st.documents.get(id).cloned().unwrap_or_default();
+            let new_doc = fresh_st.documents.get(id).cloned().unwrap_or_default();
+            let old_title = old_st.names.get(id);
+            let new_title = fresh_st.names.get(id);
+            if old_doc == new_doc && old_title == new_title {
+                continue;
+            }
+            if d.has_unsaved_edits(old_st, id) || d.conflict.is_some() {
+                d.due = None;
+                d.conflict = Some(article::ExternalConflict {
+                    disk_doc: new_doc,
+                    disk_title: new_title.cloned(),
+                });
+                conflicts += 1;
+            } else {
+                *d = article::Draft::load(fresh_st, id);
+            }
+        }
+        conflicts
+    }
+    pub(super) fn remember_reader_tab(&mut self, id: &str) {
+        if !self.reader_tabs.iter().any(|k| k == id) {
+            self.reader_tabs.push(id.to_owned());
+            if self.reader_tabs.len() > 6 {
+                self.reader_tabs.remove(0);
+            }
+        }
+    }
+    pub(super) fn close_reader_tab(&mut self, id: &str) {
+        if let Some(pos) = self.reader_tabs.iter().position(|k| k == id) {
+            self.reader_tabs.remove(pos);
+            if self.reader.as_deref() == Some(id) {
+                self.reader = self
+                    .reader_tabs
+                    .get(pos.saturating_sub(1))
+                    .or_else(|| self.reader_tabs.first())
+                    .cloned();
+            }
+        }
+    }
+    pub(in crate::shell) fn append_picture(
+        &mut self,
+        store: &Store,
+        st: &Studio,
+        id: &str,
+        bytes: &[u8],
+        now: f64,
+    ) -> Result<()> {
+        let rel = api::import_image(store.root(), bytes)?;
+        let d = self
+            .drafts
+            .entry(id.to_owned())
+            .or_insert_with(|| article::Draft::start(st, id));
+        d.append_block(Content::Picture(rel), now);
+        Ok(())
+    }
+    pub(in crate::shell) fn show_toast(&mut self, ui: &Ui, msg: &str) {
+        self.notify(ui, msg);
+    }
+    pub(super) fn trigger_new_note(&mut self) {
+        self.action = Some(Go::NewNote);
+    }
+    pub(super) fn trigger_new_sample(&mut self) {
+        self.action = Some(Go::Sample(String::new(), None));
+    }
     pub(super) fn has_catalog(&self) -> bool {
         self.reader.is_none() && self.scene().is_some()
     }
@@ -1046,9 +1659,13 @@ impl Desk {
                         }
                     });
             }
-            ui.add(egui::TextEdit::singleline(&mut self.collection_query)
+            let search = ui.add(egui::TextEdit::singleline(&mut self.collection_query)
                 .hint_text(if mode == Mode::Samples {"搜索编号、实验或错误内容"} else {"搜索卡片"})
                 .desired_width(230.));
+            if self.focus_search {
+                search.request_focus();
+                self.focus_search = false;
+            }
             if mode == Mode::Samples && ui.button("记录失败样例").clicked() {
                 self.individual_samples = true;
                 self.action = Some(Go::Sample(String::new(),None));
@@ -1246,8 +1863,28 @@ impl Desk {
         }
         ui.horizontal_wrapped(|ui| {
             ui.weak(format!("{} 个实验", items.len()));
-            if ui.add_enabled(self.selection.len()>1,Button::new(format!("比较所选 ({})",self.selection.len()))).clicked(){
-                self.action=Some(Go::Pair(self.selection.clone()));
+            let st = &db.project.as_ref().unwrap().studio;
+            let scopes = compare_scopes_for(
+                db,
+                &self.selection,
+                self.view_version.as_deref(),
+                self.compare_scope.as_ref(),
+            );
+            let existing = find_existing_compare(g, st, Scene::Lab, None, &self.selection, &scopes);
+            let label = if existing.is_some() {
+                format!("打开比较卡 ({})", self.selection.len())
+            } else {
+                format!("创建比较卡 ({})", self.selection.len())
+            };
+            if ui
+                .add_enabled(self.selection.len() > 1, Button::new(label))
+                .clicked()
+            {
+                if let Some(key) = existing {
+                    self.action = Some(Go::OpenCompareCard(key, self.selection.clone()));
+                } else {
+                    self.action = Some(Go::Pair(self.selection.clone()));
+                }
             }
             ui.weak("按住 Shift 或 Ctrl 多选");
             if items.is_empty() { ui.weak("没有符合条件的实验"); }
@@ -1550,10 +2187,15 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    Panel::left("sidebar")
-                        .default_size(278.)
-                        .show(ui, |ui| a.sidebar(ui));
-                    egui::CentralPanel::default().show(ui, |ui| a.studio_page(ui));
+                    Panel::left("activity")
+                        .exact_size(48.)
+                        .show(ui, |ui| a.activity_bar(ui));
+                    if a.sidebar_is_open() {
+                        Panel::left("sidebar")
+                            .default_size(252.)
+                            .show(ui, |ui| a.sidebar(ui));
+                    }
+                    egui::CentralPanel::default().show(ui, |ui| a.content(ui));
                 },
             );
             out.shapes
@@ -1579,11 +2221,15 @@ mod tests {
         };
         frame(&mut a, vec![]);
         let initial = frame(&mut a, vec![]);
+        // Bottom dock shows `功能卡 ▾` when the functions tab is not open in the sidebar.
+        assert!(initial.contains_key("功能卡 ▾"));
         let tab = initial["功能卡"];
-        frame(&mut a, event(tab,true));
-        frame(&mut a, event(tab,false));
+        frame(&mut a, event(tab, true));
+        frame(&mut a, event(tab, false));
         let texts = frame(&mut a, vec![]);
-        for label in ["版本树", "问题工作台", "实验进度", "全部视图"] {
+        // When functions tab is open in sidebar, bottom dock must not duplicate `功能卡 ▾`.
+        assert!(!texts.contains_key("功能卡 ▾"));
+        for label in ["工作画布", "推理画布", "实验画布", "实验进度"] {
             assert!(texts.contains_key(label), "{label} {:?}", texts.keys());
         }
         let pos = texts["实验进度"];
@@ -1611,24 +2257,20 @@ mod tests {
         frame(&mut a, event(loc, true));
         frame(&mut a, event(loc, false));
         assert_eq!(a.desk.selection, vec![key]);
-        let db=&a.project.as_ref().unwrap().1;
-        let st=&db.project.as_ref().unwrap().studio;
-        let g=Library::new(db,&a.space_db,st);
-        assert_eq!(g.find(&a.desk.selection[0]).unwrap().title,title);
-        assert!(g.linked(db,&a.desk.selection).is_empty());
-        let blank = pos2(941.,750.);
-        frame(&mut a,event(blank,true));
-        frame(&mut a,event(blank,false));
+        let db = &a.project.as_ref().unwrap().1;
+        let st = &db.project.as_ref().unwrap().studio;
+        let g = Library::new(db, &a.space_db, st);
+        assert_eq!(g.find(&a.desk.selection[0]).unwrap().title, title);
+        assert!(g.linked(db, &a.desk.selection).is_empty());
+        let blank = pos2(941., 750.);
+        frame(&mut a, event(blank, true));
+        frame(&mut a, event(blank, false));
         assert!(a.desk.selection.is_empty());
 
-        // The canvas shares the lower sidebar with the catalog. Return to
-        // the full-height rail before interacting with the lower menu.
-        let home = frame(&mut a, vec![])["项目总览"];
-        frame(&mut a, event(home, true));
-        frame(&mut a, event(home, false));
-        assert_eq!(a.desk.mode, Mode::Home);
+        // Switch to Research Library and open the unified「全部视图」menu.
+        a.studio_mode(Mode::Results);
         frame(&mut a, vec![]);
-        let menu = frame(&mut a, vec![])["全部视图"];
+        let menu = frame(&mut a, vec![])["全部视图 ▾"];
         frame(&mut a, event(menu, true));
         frame(&mut a, event(menu, false));
         frame(&mut a, vec![]);
@@ -1742,5 +2384,172 @@ mod tests {
             frame(&mut desk, event(target, false));
         }
         assert!(matches!(desk.action,Some(Go::Dive(id)) if id==f));
+    }
+
+    #[test]
+    fn m1_empty_notes_only_and_compare_dedup_and_sidebar_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let (space, _) = Store::init_space(dir.path(), "M1 验收空间").unwrap();
+        let (_, proj_db) =
+            workspace::create_project(&space, &dir.path().join("empty_proj"), "空课题").unwrap();
+        let empty_id = proj_db.project.unwrap().id;
+        let ctx = egui::Context::default();
+        let mut app = App::new(
+            &ctx,
+            Options {
+                space: Some(dir.path().to_owned()),
+                page: Some(crate::StartPage::Work(Page::Overview)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        app.run(Action::Project(empty_id)).unwrap();
+        // Overview defaults to collapsed secondary sidebar; Canvas defaults to expanded.
+        assert!(!app.sidebar_is_open());
+        app.studio_mode(Mode::Mixed);
+        assert!(app.sidebar_is_open());
+        app.studio_mode(Mode::Home);
+        assert!(!app.sidebar_is_open());
+        app.remember_sidebar_width(310.);
+        assert!((app.sidebar_width() - 310.).abs() < 0.1);
+
+        let texts = |app: &mut App| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280., 800.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| app.content(ui));
+                },
+            );
+            out.shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // 1. Empty project shows Codex prompt + freeform note + demo entry.
+        let empty_labels = texts(&mut app);
+        assert!(empty_labels.iter().any(|t| t == "复制项目指令"));
+        assert!(empty_labels.iter().any(|t| t == "＋ 写自由笔记"));
+        assert!(empty_labels.iter().any(|t| t == "打开独立示例项目"));
+
+        // 2. Adding a single freeform note exits empty state and persists into resume.
+        app.desk.action = Some(Go::NewNote);
+        texts(&mut app);
+        let note_id = app
+            .project
+            .as_ref()
+            .unwrap()
+            .1
+            .project
+            .as_ref()
+            .unwrap()
+            .studio
+            .names
+            .keys()
+            .next()
+            .cloned()
+            .expect("created freeform note");
+        app.desk.reader = Some(note_id.clone());
+        app.desk.resume = Some((note_id.clone(), 0));
+        app.desk.reader = None;
+        let resumed_labels = texts(&mut app);
+        assert!(
+            resumed_labels.iter().any(|t| t == "继续上次研究"),
+            "notes-only project should resume: {resumed_labels:?}"
+        );
+        assert!(!resumed_labels.iter().any(|t| t == "复制项目指令"));
+
+        // 3. Pinning and unpinning a sub-canvas never deletes the card.
+        app.desk.action = Some(Go::PinSubcanvas(note_id.clone()));
+        texts(&mut app);
+        assert_eq!(app.desk.pinned_canvases, vec![note_id.clone()]);
+        app.desk.action = Some(Go::UnpinSubcanvas(note_id.clone()));
+        texts(&mut app);
+        assert!(app.desk.pinned_canvases.is_empty());
+        assert!(app
+            .project
+            .as_ref()
+            .unwrap()
+            .1
+            .project
+            .as_ref()
+            .unwrap()
+            .studio
+            .names
+            .contains_key(&note_id));
+
+        // 4. Demo project: compare card deduplicates & list filters/picks survive round-trip.
+        app.run(Action::Demo).unwrap();
+        app.studio_mode(Mode::Results);
+        app.desk.view_query = "切分".into();
+        app.desk.only_pending = false;
+        app.desk.compare_picks = vec!["exp_distinguish".into(), "exp_verify".into()];
+        let before_labels = texts(&mut app);
+        assert!(
+            before_labels.iter().any(|t| t == "创建比较卡 (2)"),
+            "expected 创建比较卡 (2): {before_labels:?}"
+        );
+        app.desk.action = Some(Go::Pair(app.desk.compare_picks.clone()));
+        texts(&mut app);
+        let count_after_first = app
+            .project
+            .as_ref()
+            .unwrap()
+            .1
+            .project
+            .as_ref()
+            .unwrap()
+            .studio
+            .functions
+            .len();
+        app.studio_mode(Mode::Results);
+        assert_eq!(app.desk.view_query, "切分");
+        assert_eq!(
+            app.desk.compare_picks,
+            vec!["exp_distinguish".to_string(), "exp_verify".to_string()]
+        );
+        let after_labels = texts(&mut app);
+        assert!(
+            after_labels.iter().any(|t| t == "打开比较卡 (2)"),
+            "expected 打开比较卡 (2): {after_labels:?}"
+        );
+        // Re-triggering pair for same order & scope must NOT create a duplicate function card.
+        app.desk.action = Some(Go::Pair(app.desk.compare_picks.clone()));
+        texts(&mut app);
+        let count_after_second = app
+            .project
+            .as_ref()
+            .unwrap()
+            .1
+            .project
+            .as_ref()
+            .unwrap()
+            .studio
+            .functions
+            .len();
+        assert_eq!(count_after_first, count_after_second);
+
+        // 5. Canvas select tool (`V`) allows plain drag marquee without holding Ctrl.
+        app.desk.canvas_tool = CanvasTool::Pan;
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: Key::V,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| app.desk.keys(ui),
+        );
+        assert_eq!(app.desk.canvas_tool, CanvasTool::Select);
     }
 }

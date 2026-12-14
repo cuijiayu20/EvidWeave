@@ -7,7 +7,7 @@ use super::metric_chart::Scale;
 
 use super::{badge, id_pill, JumpTarget};
 use crate::theme::{self, Palette};
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Frame, Rect, Stroke, Ui};
+use egui::{pos2, vec2, Align2, CornerRadius, FontId, Frame, Rect, Stroke, Ui};
 use rc_core::derive::{version_diff, version_solution_roles};
 use rc_core::{Comparison, Db, EvalRecord, Id, Role, Run, Store, Trace};
 use std::collections::{BTreeMap, BTreeSet};
@@ -601,7 +601,8 @@ impl RunsCompareState {
                                 &mut jump,
                             );
                         } else {
-                            let mut curves: BTreeMap<String, Vec<CurveSeries>> = BTreeMap::new();
+                            let mut curves: BTreeMap<String, Vec<PlotSeries>> = BTreeMap::new();
+                            let mut missing_curve_runs = Vec::new();
                             for r in &chosen {
                                 if let Some(reference) = &r.curves_ref {
                                     let name = run_name(db, r, &chosen);
@@ -614,13 +615,21 @@ impl RunsCompareState {
                                                 curves
                                                     .entry(metric)
                                                     .or_default()
-                                                    .push((name.clone(), points));
+                                                    .push(PlotSeries {
+                                                        name: name.clone(),
+                                                        source_id: Some(r.id.clone()),
+                                                        tag: None,
+                                                        dashed: false,
+                                                        points,
+                                                    });
                                             }
                                         }
                                         Err(e) => {
                                             ui.weak(format!("{name} 曲线读取失败，{e}"));
                                         }
                                     }
+                                } else {
+                                    missing_curve_runs.push(run_name(db, r, &chosen));
                                 }
                             }
                             if curves.is_empty() {
@@ -628,6 +637,12 @@ impl RunsCompareState {
                                     "所选运行没有训练曲线。单次评测数值可在「按运行查看」中找到。",
                                 );
                                 return;
+                            }
+                            if !missing_curve_runs.is_empty() {
+                                ui.weak(format!(
+                                    "以下运行未提供曲线数据：{}",
+                                    missing_curve_runs.join("、")
+                                ));
                             }
                             if !curves.contains_key(&self.curve_metric) {
                                 self.curve_metric = curves.keys().next().unwrap().clone();
@@ -644,7 +659,25 @@ impl RunsCompareState {
                                     }
                                 });
                             ui.add_space(8.);
-                            draw_curve_chart(ui, &curves[&self.curve_metric], &palette);
+                            let (metric_name, x_axis) = self
+                                .curve_metric
+                                .split_once(" · ")
+                                .unwrap_or((self.curve_metric.as_str(), "步数"));
+                            let unit = raw_unit(metric_name);
+                            if let Some(src_run) = draw_interactive_curves(
+                                ui,
+                                ("runs_compare_curve", &self.curve_metric),
+                                x_axis,
+                                unit,
+                                &curves[&self.curve_metric],
+                                true,
+                                &palette,
+                            ) {
+                                jump = Some(JumpTarget::RunEval {
+                                    run_id: src_run,
+                                    eval_id: None,
+                                });
+                            }
                         }
                     }
                     Panel::Trace => {
@@ -1112,8 +1145,6 @@ enum Panel {
     Trace,
 }
 
-type CurveSeries = (String, Vec<(f64, f64)>);
-
 fn run_name(db: &Db, run: &Run, all: &[&Run]) -> String {
     let mut name = super::experiment_scope::run_label(db, run);
     let title = super::experiment_scope::record_title(run);
@@ -1438,7 +1469,92 @@ fn parse_curves(data: &str) -> Result<Curves, String> {
     Ok(curves)
 }
 
-fn draw_curve_chart(ui: &mut Ui, series: &[(String, Vec<(f64, f64)>)], palette: &Palette) {
+#[derive(Clone, Debug)]
+pub(crate) struct PlotSeries {
+    pub name: String,
+    pub source_id: Option<String>,
+    pub tag: Option<String>,
+    pub dashed: bool,
+    pub points: Vec<(f64, f64)>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct CurveInteraction {
+    hidden: BTreeSet<usize>,
+    log_y: bool,
+    zoom_x: Option<(f64, f64)>,
+    zoom_y: Option<(f64, f64)>,
+    drag_start: Option<egui::Pos2>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CurveReadout {
+    pub items: Vec<(String, f64, f64, Option<String>)>,
+    pub exact_delta: Option<(f64, f64)>,
+    pub offset_warning: bool,
+}
+
+pub(crate) fn can_log_y(series: &[&PlotSeries]) -> bool {
+    let mut has_any = false;
+    for s in series {
+        for &(_, y) in &s.points {
+            has_any = true;
+            if !y.is_finite() || y <= 0.0 {
+                return false;
+            }
+        }
+    }
+    has_any
+}
+
+/// Computes exact hover readout using each series's nearest real sampled point (no interpolation).
+/// Computes a delta ONLY when two visible series share the exact same sampling X coordinate.
+pub(crate) fn compute_curve_readout(
+    visible: &[&PlotSeries],
+    target_x: f64,
+    allow_delta: bool,
+) -> CurveReadout {
+    let mut items = Vec::new();
+    for s in visible {
+        if let Some(&(px, py)) = s.points.iter().min_by(|a, b| {
+            (a.0 - target_x)
+                .abs()
+                .partial_cmp(&(b.0 - target_x).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        }) {
+            items.push((s.name.clone(), px, py, s.tag.clone()));
+        }
+    }
+    let mut exact_delta = None;
+    let mut offset_warning = false;
+    if allow_delta && items.len() == 2 {
+        if (items[0].1 - items[1].1).abs() < 1e-9 {
+            exact_delta = Some((items[0].1, items[1].2 - items[0].2));
+        } else {
+            offset_warning = true;
+        }
+    } else if items.len() > 2 {
+        let first_x = items[0].1;
+        if items.iter().any(|it| (it.1 - first_x).abs() >= 1e-9) {
+            offset_warning = true;
+        }
+    }
+    CurveReadout {
+        items,
+        exact_delta,
+        offset_warning,
+    }
+}
+
+pub(crate) fn draw_interactive_curves(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    x_axis: &str,
+    unit: &str,
+    series: &[PlotSeries],
+    allow_delta: bool,
+    palette: &Palette,
+) -> Option<String> {
     let colors = [
         palette.flow,
         palette.ok,
@@ -1446,15 +1562,76 @@ fn draw_curve_chart(ui: &mut Ui, series: &[(String, Vec<(f64, f64)>)], palette: 
         palette.warn,
         palette.bad,
     ];
+    let state_id = ui.make_persistent_id(id_salt);
+    let mut st = ui
+        .data(|d| d.get_temp::<CurveInteraction>(state_id))
+        .unwrap_or_default();
+    let mut jump_source: Option<String> = None;
+
+    let visible: Vec<(usize, &PlotSeries)> = series
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !st.hidden.contains(i))
+        .collect();
+    let visible_refs: Vec<&PlotSeries> = visible.iter().map(|(_, s)| *s).collect();
+    let log_ok = can_log_y(&visible_refs);
+    let use_log = st.log_y && log_ok;
+
+    // 图例开关、来源回溯、对数轴与缩放复位
     ui.horizontal_wrapped(|ui| {
-        ui.strong("曲线对比：");
-        for (i, (name, _)) in series.iter().enumerate() {
-            badge(ui, name, colors[i % colors.len()], palette.panel);
+        for (i, s) in series.iter().enumerate() {
+            let col = colors[i % colors.len()];
+            let on = !st.hidden.contains(&i);
+            let label_text = match &s.tag {
+                Some(t) => format!("{} ({t})", s.name),
+                None => s.name.clone(),
+            };
+            let btn = ui
+                .add(
+                    egui::Button::new(
+                        theme::text(label_text, 12.5)
+                            .color(if on { col } else { palette.muted }),
+                    )
+                    .fill(if on { palette.panel } else { palette.bg })
+                    .stroke(Stroke::new(1.0, if on { col } else { palette.line }))
+                    .corner_radius(6),
+                )
+                .on_hover_text(if on { "单击隐藏此曲线" } else { "单击显示此曲线" });
+            if btn.clicked() {
+                if on {
+                    st.hidden.insert(i);
+                } else {
+                    st.hidden.remove(&i);
+                }
+            }
+            if let Some(src) = &s.source_id {
+                if ui
+                    .small_button("↗")
+                    .on_hover_text(format!("跳回来源记录 ({src})"))
+                    .clicked()
+                {
+                    jump_source = Some(src.clone());
+                }
+            }
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if st.zoom_x.is_some() && ui.small_button("复位视图").clicked() {
+                st.zoom_x = None;
+                st.zoom_y = None;
+            }
+            ui.add_enabled_ui(log_ok, |ui| {
+                ui.checkbox(&mut st.log_y, "对数 Y 轴")
+                    .on_disabled_hover_text("仅当所有可见点均为正值（y > 0）时启用对数轴");
+            });
+        });
     });
+    if st.log_y && !log_ok {
+        ui.weak("当前曲线含非正值（≤ 0），已自动保持线性 Y 轴。");
+    }
+
     let w = ui.available_width().max(260.0);
-    let h = 235.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(w, h), egui::Sense::hover());
+    let h = 250.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), egui::Sense::click_and_drag());
     let p = ui.painter().with_clip_rect(rect);
     p.rect_filled(rect, CornerRadius::same(8), palette.bg);
     p.rect_stroke(
@@ -1464,66 +1641,218 @@ fn draw_curve_chart(ui: &mut Ui, series: &[(String, Vec<(f64, f64)>)], palette: 
         egui::StrokeKind::Inside,
     );
 
-    let plot = rect.shrink2(vec2(34.0, 18.0));
+    if visible.is_empty() || visible.iter().all(|(_, s)| s.points.is_empty()) {
+        p.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "暂无可见曲线数据",
+            FontId::proportional(13.0),
+            palette.muted,
+        );
+        ui.data_mut(|d| d.insert_temp(state_id, st));
+        return jump_source;
+    }
+
+    let plot = Rect::from_min_max(
+        pos2(rect.left() + 52.0, rect.top() + 16.0),
+        pos2(rect.right() - 16.0, rect.bottom() - 26.0),
+    );
+    let map_y = |y: f64| if use_log { y.log10() } else { y };
+    let unmap_y = |ty: f64| if use_log { 10f64.powf(ty) } else { ty };
+
     let mut min_x = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    for (_, pts) in series {
-        for &(x, y) in pts {
+    let mut min_ty = f64::INFINITY;
+    let mut max_ty = f64::NEG_INFINITY;
+    for (_, s) in &visible {
+        for &(x, y) in &s.points {
+            let ty = map_y(y);
             min_x = min_x.min(x);
             max_x = max_x.max(x);
-            min_y = min_y.min(y);
-            max_y = max_y.max(y);
+            min_ty = min_ty.min(ty);
+            max_ty = max_ty.max(ty);
         }
+    }
+    if let Some((zx0, zx1)) = st.zoom_x {
+        min_x = zx0;
+        max_x = zx1;
+    }
+    if let Some((zy0, zy1)) = st.zoom_y {
+        min_ty = zy0;
+        max_ty = zy1;
     }
     if (max_x - min_x).abs() < 1e-9 {
         max_x = min_x + 1.0;
     }
-    if (max_y - min_y).abs() < 1e-9 {
-        max_y = min_y + 1.0;
+    if (max_ty - min_ty).abs() < 1e-9 {
+        max_ty = min_ty + 1.0;
     }
-    min_y -= 0.05;
-    max_y = max_y + 0.05;
+    let pad_y = (max_ty - min_ty) * 0.06;
+    min_ty -= pad_y;
+    max_ty += pad_y;
 
-    // 网格与刻度
-    for step in 0..=2 {
-        let frac = step as f32 / 2.0;
+    let to_screen = |x: f64, y: f64| -> egui::Pos2 {
+        let nx = ((x - min_x) / (max_x - min_x)) as f32;
+        let ny = ((map_y(y) - min_ty) / (max_ty - min_ty)) as f32;
+        pos2(
+            plot.left() + nx * plot.width(),
+            plot.bottom() - ny * plot.height(),
+        )
+    };
+    let from_screen = |pt: egui::Pos2| -> (f64, f64) {
+        let nx = ((pt.x - plot.left()) / plot.width()).clamp(0.0, 1.0) as f64;
+        let ny = ((plot.bottom() - pt.y) / plot.height()).clamp(0.0, 1.0) as f64;
+        (min_x + nx * (max_x - min_x), min_ty + ny * (max_ty - min_ty))
+    };
+
+    // Y 网格与刻度
+    for step in 0..=4 {
+        let frac = step as f32 / 4.0;
         let y = plot.bottom() - frac * plot.height();
-        let val = min_y + frac as f64 * (max_y - min_y);
+        let val = unmap_y(min_ty + frac as f64 * (max_ty - min_ty));
         p.line_segment(
             [pos2(plot.left(), y), pos2(plot.right(), y)],
-            Stroke::new(0.8, palette.line),
+            Stroke::new(0.7, palette.line),
         );
         p.text(
             pos2(rect.left() + 4.0, y),
             Align2::LEFT_CENTER,
-            format!("{val:.2}"),
+            if use_log && val.abs() < 1e-2 {
+                format!("{val:.1e}")
+            } else {
+                format!("{val:.3}")
+            },
             FontId::monospace(10.0),
             palette.muted,
         );
     }
+    // X 刻度与轴标题
+    for step in 0..=4 {
+        let frac = step as f32 / 4.0;
+        let x = plot.left() + frac * plot.width();
+        let val = min_x + frac as f64 * (max_x - min_x);
+        p.text(
+            pos2(x, rect.bottom() - 12.0),
+            Align2::CENTER_CENTER,
+            format!("{val:.0}"),
+            FontId::monospace(10.0),
+            palette.muted,
+        );
+    }
+    p.text(
+        pos2(plot.right(), rect.bottom() - 12.0),
+        Align2::RIGHT_CENTER,
+        x_axis,
+        FontId::proportional(10.5),
+        palette.muted,
+    );
 
-    for (idx, (_, pts)) in series.iter().enumerate() {
-        let col: Color32 = colors[idx % colors.len()];
-        let screen_pts: Vec<egui::Pos2> = pts
-            .iter()
-            .map(|&(x, y)| {
-                let nx = ((x - min_x) / (max_x - min_x)) as f32;
-                let ny = ((y - min_y) / (max_y - min_y)) as f32;
-                pos2(
-                    plot.left() + nx * plot.width(),
-                    plot.bottom() - ny * plot.height(),
-                )
-            })
-            .collect();
-        for pair in screen_pts.windows(2) {
-            p.line_segment([pair[0], pair[1]], Stroke::new(2.0, col));
+    // 绘制曲线
+    let plot_painter = p.with_clip_rect(plot.expand(4.0));
+    for &(idx, s) in &visible {
+        let col = colors[idx % colors.len()];
+        let screen_pts: Vec<egui::Pos2> = s.points.iter().map(|&(x, y)| to_screen(x, y)).collect();
+        let stroke = Stroke::new(if s.dashed { 1.5 } else { 2.0 }, col);
+        for (seg_i, pair) in screen_pts.windows(2).enumerate() {
+            if !s.dashed || seg_i % 2 == 0 {
+                plot_painter.line_segment([pair[0], pair[1]], stroke);
+            }
         }
         for &pt in &screen_pts {
-            p.circle_filled(pt, 3.0, col);
+            plot_painter.circle_filled(pt, if s.dashed { 2.2 } else { 3.0 }, col);
         }
     }
+
+    // 框选缩放与双击复位
+    if resp.double_clicked() {
+        st.zoom_x = None;
+        st.zoom_y = None;
+    }
+    if resp.drag_started_by(egui::PointerButton::Primary) {
+        st.drag_start = ui.input(|i| i.pointer.press_origin()).filter(|pt| plot.contains(*pt));
+    }
+    if let (Some(start), Some(cur)) = (
+        st.drag_start,
+        resp.interact_pointer_pos()
+            .or_else(|| ui.input(|i| i.pointer.latest_pos())),
+    ) {
+        let box_rect = Rect::from_two_pos(plot.clamp(start), plot.clamp(cur));
+        if resp.dragged() {
+            p.rect_filled(box_rect, 2, palette.flow.linear_multiply(0.14));
+            p.rect_stroke(
+                box_rect,
+                2,
+                Stroke::new(1.0, palette.flow),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if resp.drag_stopped_by(egui::PointerButton::Primary) {
+            if box_rect.width() > 14.0 && box_rect.height() > 10.0 {
+                let (x0, ty0) = from_screen(pos2(box_rect.left(), box_rect.bottom()));
+                let (x1, ty1) = from_screen(pos2(box_rect.right(), box_rect.top()));
+                if x1 > x0 && ty1 > ty0 {
+                    st.zoom_x = Some((x0, x1));
+                    st.zoom_y = Some((ty0, ty1));
+                }
+            }
+            st.drag_start = None;
+        }
+    } else if !resp.dragged() {
+        st.drag_start = None;
+    }
+
+    // 悬停读数（仅用各自真实采样坐标；仅同 X 时计算差值）
+    if let Some(hover) = resp.hover_pos().filter(|pt| plot.contains(*pt)) {
+        let (target_x, _) = from_screen(hover);
+        let readout = compute_curve_readout(&visible_refs, target_x, allow_delta);
+        p.line_segment(
+            [pos2(hover.x, plot.top()), pos2(hover.x, plot.bottom())],
+            Stroke::new(1.0, palette.muted.linear_multiply(0.65)),
+        );
+        for (&(idx, _), (_, px, py, _)) in visible.iter().zip(&readout.items) {
+            let pt = to_screen(*px, *py);
+            plot_painter.circle_stroke(pt, 5.0, Stroke::new(2.0, colors[idx % colors.len()]));
+        }
+        ui.add_space(4.0);
+        Frame::new()
+            .fill(palette.panel)
+            .stroke(Stroke::new(0.8, palette.line))
+            .corner_radius(6)
+            .inner_margin(egui::Margin::symmetric(8, 5))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (&(idx, _), (name, px, py, tag)) in visible.iter().zip(&readout.items) {
+                        let col = colors[idx % colors.len()];
+                        let suffix = if unit.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" {unit}")
+                        };
+                        let origin_txt = tag
+                            .as_deref()
+                            .map(|t| format!(" [{t}]"))
+                            .unwrap_or_default();
+                        ui.label(
+                            theme::text(
+                                format!("{name}{origin_txt}: {x_axis}={px}, 值={py:.4}{suffix}"),
+                                12.0,
+                            )
+                            .color(col),
+                        );
+                    }
+                    if let Some((sx, delta)) = readout.exact_delta {
+                        ui.strong(format!("同位置 ({x_axis}={sx}) 差值：{delta:+.4}"));
+                    } else if readout.offset_warning {
+                        ui.weak("采样位置错开，仅显示各自原坐标（不拼差值）");
+                    }
+                });
+            });
+    } else {
+        ui.weak("悬停查看精确采样读数 · 框选局部缩放 · 双击复位 · 点图例开关曲线");
+    }
+
+    ui.data_mut(|d| d.insert_temp(state_id, st));
+    jump_source
 }
 
 #[cfg(test)]
@@ -1939,5 +2268,62 @@ mod tests {
         assert_eq!(live["acc · 训练步数"], vec![(1., 0.5)]);
         assert!(!live.keys().any(|k| k.starts_with("ts")));
         assert!(parse_curves("{broken").is_err());
+    }
+
+    #[test]
+    fn m3_curve_readout_computes_delta_only_on_exact_step_and_guards_log_axis() {
+        let a = PlotSeries {
+            name: "基线".into(),
+            source_id: Some("run_a0".into()),
+            tag: None,
+            dashed: false,
+            points: vec![(10.0, 0.50), (20.0, 0.30)],
+        };
+        let b_aligned = PlotSeries {
+            name: "候选".into(),
+            source_id: Some("run_a1".into()),
+            tag: None,
+            dashed: false,
+            points: vec![(10.0, 0.40), (20.0, 0.25)],
+        };
+        let b_offset = PlotSeries {
+            name: "错步候选".into(),
+            source_id: Some("run_a2".into()),
+            tag: None,
+            dashed: false,
+            points: vec![(12.0, 0.41), (22.0, 0.24)],
+        };
+        let neg = PlotSeries {
+            name: "含零曲线".into(),
+            source_id: None,
+            tag: None,
+            dashed: false,
+            points: vec![(10.0, 0.0), (20.0, 0.1)],
+        };
+
+        // Case 1: Same sampling step -> exact delta computed!
+        let r_same = compute_curve_readout(&[&a, &b_aligned], 19.5, true);
+        assert_eq!(r_same.items.len(), 2);
+        assert!(!r_same.offset_warning);
+        let (sx, delta) = r_same.exact_delta.expect("exact step delta");
+        assert!((sx - 20.0).abs() < 1e-9);
+        assert!((delta - (-0.05)).abs() < 1e-9);
+
+        // Case 2: Offset sampling steps -> NO fabricated delta, exact original coordinates preserved!
+        let r_offset = compute_curve_readout(&[&a, &b_offset], 11.0, true);
+        assert!(r_offset.exact_delta.is_none());
+        assert!(r_offset.offset_warning);
+        assert_eq!(r_offset.items[0].1, 10.0);
+        assert_eq!(r_offset.items[1].1, 12.0);
+
+        // Case 3: Missing one side (single series) -> exact point, no warning or delta!
+        let r_single = compute_curve_readout(&[&a], 10.0, true);
+        assert_eq!(r_single.items.len(), 1);
+        assert!(r_single.exact_delta.is_none());
+        assert!(!r_single.offset_warning);
+
+        // Case 4: Log Y axis only enabled when all visible points are strictly positive!
+        assert!(can_log_y(&[&a, &b_aligned]));
+        assert!(!can_log_y(&[&a, &neg]));
     }
 }

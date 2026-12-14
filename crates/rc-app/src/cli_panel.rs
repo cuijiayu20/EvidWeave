@@ -6,20 +6,123 @@ use crate::{
 use egui::{Align, Button, Context, Frame, Label, Layout, RichText, ScrollArea};
 use std::path::Path;
 
+fn shell_quote(value: &str) -> String {
+    if cfg!(windows) {
+        // PowerShell single-quoted literals preserve `$`, spaces, and backslashes verbatim.
+        format!("'{}'", value.replace('\'', "''"))
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
 pub(crate) fn inspect_command(path: &str, src: &str) -> String {
-    let quoted = |value: &str| {
-        if cfg!(windows) {
-            // PowerShell single-quoted literals preserve `$`, spaces, and backslashes verbatim.
-            format!("'{}'", value.replace('\'', "''"))
-        } else {
-            format!("'{}'", value.replace('\'', "'\\''"))
-        }
-    };
-    let mut cmd = format!("rc-cli inspect {}", quoted(path));
+    let mut cmd = format!("rc-cli inspect {}", shell_quote(path));
     if path != src {
-        cmd.push_str(&format!(" --source-root {}", quoted(src)));
+        cmd.push_str(&format!(" --source-root {}", shell_quote(src)));
     }
     format!("{cmd} --json")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CopyTask {
+    ReadOnlyCheck,
+    OrganizeProposal,
+    ExternalCardDef,
+}
+
+impl CopyTask {
+    pub(crate) const ALL: [Self; 3] = [
+        Self::ReadOnlyCheck,
+        Self::OrganizeProposal,
+        Self::ExternalCardDef,
+    ];
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::ReadOnlyCheck => "只读核对（代码/参数/证据）",
+            Self::OrganizeProposal => "整理并生成变更计划",
+            Self::ExternalCardDef => "生成外部功能卡定义草案",
+        }
+    }
+    fn prompt_line(self) -> &'static str {
+        match self {
+            Self::ReadOnlyCheck => {
+                "请用 $evidweave-cli 只读核对所选记录相对父版本的代码、参数与评测，列出证据来源，缺失项标「未提供」。"
+            }
+            Self::OrganizeProposal => {
+                "请用 $evidweave-cli 读取所选记录及关联证据，先生成 plan.json 预览差异，经我确认后再应用。"
+            }
+            Self::ExternalCardDef => {
+                "请基于所选记录，按研脉外部功能卡约定起草可复用的定义（inputs/parameters/views/implementation_ref）与外部计算脚本方案，先只给草案不落盘。"
+            }
+        }
+    }
+}
+
+pub(crate) struct ItemContext<'a> {
+    pub kind: &'a str,
+    pub title: &'a str,
+    pub id: &'a str,
+    pub version_scope: Option<&'a str>,
+}
+
+pub(crate) fn codex_context_prompt(
+    root: &Path,
+    src: &Path,
+    items: &[ItemContext<'_>],
+    task: CopyTask,
+) -> String {
+    let root_str = root.to_string_lossy();
+    let src_str = src.to_string_lossy();
+    let mut out = format!("$evidweave-cli\n项目目录: {}", shell_quote(&root_str));
+    if root_str != src_str {
+        out.push_str(&format!("\n源码目录: {}", shell_quote(&src_str)));
+    }
+    if !items.is_empty() {
+        out.push_str("\n所选记录:");
+        for item in items {
+            let clean_title = item.title.split_whitespace().collect::<Vec<_>>().join(" ");
+            out.push_str(&format!("\n- [{}] 「{}」 (id: {})", item.kind, clean_title, item.id));
+            if let Some(ver) = item.version_scope.filter(|v| !v.trim().is_empty()) {
+                out.push_str(&format!(" · 版本范围: {ver}"));
+            }
+        }
+    }
+    out.push('\n');
+    out.push_str(task.prompt_line());
+    out
+}
+
+pub(crate) fn sync_runs_command(remote_source: &str, project_root: &Path) -> String {
+    let dest = project_root.join("runs");
+    let dest_str = dest.to_string_lossy();
+    let src = remote_source.trim();
+    if cfg!(windows) {
+        format!(
+            "# 将远端完整运行目录同步到当前项目 runs/，完成后在研脉点击「导入运行」自动去重识别\nscp -r {} {}",
+            shell_quote(src),
+            shell_quote(&dest_str)
+        )
+    } else {
+        format!(
+            "# 将远端完整运行目录同步到当前项目 runs/，完成后在研脉点击「导入运行」自动去重识别\nrsync -avz --partial --include='*/' --include='rc_run.json' --include='curves.jsonl' --include='*.png' --include='*.json' {} {}",
+            shell_quote(src),
+            shell_quote(&dest_str)
+        )
+    }
+}
+
+pub(crate) fn codex_project_prompt(root: &Path, src: &Path) -> String {
+    let root_str = root.to_string_lossy();
+    let src_str = src.to_string_lossy();
+    let mut out = format!("$evidweave-cli\n项目目录: {}", shell_quote(&root_str));
+    if root_str != src_str {
+        out.push_str(&format!("\n源码目录: {}", shell_quote(&src_str)));
+    }
+    out.push_str(&format!(
+        "\n请先运行 {} 查看项目结构，再按我的说明读取并整理研究记录。",
+        inspect_command(&root_str, &src_str)
+    ));
+    out
 }
 
 pub fn show(ctx: &Context, root: &Path, src: &Path, clipboard: &mut Clipboard) -> bool {
@@ -38,6 +141,9 @@ pub fn show(ctx: &Context, root: &Path, src: &Path, clipboard: &mut Clipboard) -
                     ui.weak(format!("源码根目录 · {}",src.display()));
                 }
                 ui.horizontal_wrapped(|ui|{
+                    if ui.button("复制项目指令").clicked(){
+                        clipboard.copy(ctx, codex_project_prompt(root, src), "项目指令");
+                    }
                     if ui.button("复制路径").clicked(){
                         clipboard.copy(ctx, path.to_string(), "项目路径");
                     }
@@ -87,6 +193,15 @@ mod tests {
             inspect_command(path, path),
             "rc-cli inspect '/项目/Lee'\\''s study $1' --json"
         );
+    }
+
+    #[test]
+    fn codex_project_prompt_includes_skill_and_paths() {
+        let prompt = codex_project_prompt(Path::new("/项目/研究A"), Path::new("/项目/源码"));
+        assert!(prompt.contains("$evidweave-cli"));
+        assert!(prompt.contains("/项目/研究A"));
+        assert!(prompt.contains("/项目/源码"));
+        assert!(prompt.contains("rc-cli inspect"));
     }
 
     #[test]

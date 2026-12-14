@@ -80,6 +80,7 @@ impl App {
             return;
         };
         let active_canvas = self.in_studio() && self.desk.has_catalog();
+        let reading_split = self.in_studio() && self.desk.reader.is_some();
         let Some((store, db)) = &mut self.project else {
             return;
         };
@@ -100,15 +101,40 @@ impl App {
                 .or_insert_with(|| article::Draft::start(st, &id))
                 .focus_empty_note();
         }
-        let rect = ui.ctx().content_rect().shrink2(vec2(12., 20.));
+        let content_rect = ui.ctx().content_rect();
+        let main_w = (content_rect.width() - desk.split_main_left).max(320.);
+        let narrow_split = reading_split && main_w < 820.;
+        if narrow_split && !desk.narrow_side_right {
+            // Left reader A owns the viewport in narrow split mode; keep `self.sheet` alive.
+            return;
+        }
+        let rect = content_rect.shrink2(vec2(12., 20.));
         let wide = desk.sheet_wide;
-        let width = if wide {
-            rect.width()
+        let ratio = if desk.sheet_ratio <= 0.1 {
+            0.45
         } else {
-            (rect.width() * 0.37).clamp(395., 590.).min(rect.width())
+            desk.sheet_ratio.clamp(0.28, 0.68)
         };
-        let height = (rect.height() - 25.).max(180.);
-        let pos = pos2(rect.right() - width, rect.bottom() - height);
+        let (pos, width, height) = if narrow_split {
+            let top = desk.narrow_top_y.max(rect.top() + 36.) + 4.;
+            let w = (main_w - 28.).max(260.);
+            let h = (rect.bottom() - top).max(180.);
+            (pos2(desk.split_main_left + 14., top), w, h)
+        } else if wide {
+            let w = (main_w - 24.).max(360.).min(rect.width());
+            let h = (rect.height() - 25.).max(180.);
+            (pos2(rect.right() - w, rect.bottom() - h), w, h)
+        } else if reading_split {
+            let w = (main_w * ratio).clamp(320., (main_w - 340.).max(320.));
+            let h = (rect.height() - 25.).max(180.);
+            (pos2(rect.right() - w, rect.bottom() - h), w, h)
+        } else {
+            let w = (rect.width() * ratio.min(0.55))
+                .clamp(380., 680.)
+                .min(rect.width());
+            let h = (rect.height() - 25.).max(180.);
+            (pos2(rect.right() - w, rect.bottom() - h), w, h)
+        };
         // Use the layer underneath the sheet, including after following several references.
         let scene = desk.scene().filter(|_| active_canvas);
         let present =
@@ -128,19 +154,49 @@ impl App {
         let mut insert = false;
         let old = desk.action.take();
         desk.docked = true;
-        egui::Area::new(ui.make_persistent_id(("node-record", wide)))
+        egui::Area::new(ui.make_persistent_id(("node-record", wide, narrow_split)))
             .fixed_pos(pos)
             .movable(false)
+            .fade_in(false)
             .order(egui::Order::Middle)
             .show(ui.ctx(), |ui| {
                 ui.set_max_size(vec2(width, height));
-                egui::Frame::window(ui.style())
+                let frame_resp = egui::Frame::window(ui.style())
                     .inner_margin(15)
                     .show(ui, |ui| {
-                        ui.set_width(width - 32.);
-                        ui.set_height(height - 32.);
+                        ui.set_width((width - 32.).max(180.));
+                        ui.set_height((height - 32.).max(120.));
                         insert = desk.article(ui, db, store, &graph, st, &id, placement);
                     });
+                if !wide && !narrow_split {
+                    let edge = Rect::from_min_max(
+                        pos2(frame_resp.response.rect.left() - 4., frame_resp.response.rect.top()),
+                        pos2(frame_resp.response.rect.left() + 4., frame_resp.response.rect.bottom()),
+                    );
+                    let drag = ui.interact(
+                        edge,
+                        ui.make_persistent_id("node-sheet-resize"),
+                        Sense::drag(),
+                    );
+                    if drag.hovered() || drag.dragged() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                        let line_color = Palette::from_ui(ui).flow;
+                        ui.painter().line_segment(
+                            [
+                                pos2(frame_resp.response.rect.left(), frame_resp.response.rect.top() + 8.),
+                                pos2(frame_resp.response.rect.left(), frame_resp.response.rect.bottom() - 8.),
+                            ],
+                            Stroke::new(2., line_color),
+                        );
+                    }
+                    if drag.dragged() {
+                        if let Some(pointer) = ui.ctx().pointer_latest_pos() {
+                            let new_w = (rect.right() - pointer.x).max(260.);
+                            let denom = if reading_split { main_w } else { rect.width() }.max(320.);
+                            desk.sheet_ratio = (new_w / denom).clamp(0.28, 0.68);
+                        }
+                    }
+                }
             });
         desk.docked = false;
         let action = std::mem::replace(&mut desk.action, old);
@@ -246,6 +302,87 @@ impl App {
             Some(Go::Jump(j)) => {
                 self.sheet = None;
                 self.jump_from_tree(j);
+            }
+            Some(Go::CopyContext(ids, task)) => {
+                if let Some((store, db)) = &self.project {
+                    let st = &db.project.as_ref().unwrap().studio;
+                    let g = Library::new(db, &self.space_db, st);
+                    let root = store.root();
+                    let prompt = context_for_cards(db, &g, root, self.prefs.source_root(root), &ids,
+                        self.desk.sheet_version.as_deref().or(self.desk.view_version.as_deref()), task);
+                    self.clipboard.copy(ui.ctx(), prompt, "记录上下文");
+                    self.desk.notify(ui, "已复制记录上下文，可直接粘贴给外部 AI");
+                }
+            }
+            Some(Go::CopyMarkdown(cid)) => {
+                if let Some((_, db)) = &self.project {
+                    let st = &db.project.as_ref().unwrap().studio;
+                    let g = Library::new(db, &self.space_db, st);
+                    let md = article::format_markdown(&g, st, self.desk.drafts.get(&cid), &cid);
+                    self.clipboard.copy(ui.ctx(), md, "卡片正文");
+                    self.desk.notify(ui, "已复制卡片 Markdown 全文");
+                }
+            }
+            Some(Go::CopyExternalTask(cid)) => {
+                if let Some((store, db)) = &self.project {
+                    let st = &db.project.as_ref().unwrap().studio;
+                    let g = Library::new(db, &self.space_db, st);
+                    match calculation_prompt(store, db, &g, st, &cid) {
+                        Ok(prompt) => {
+                            self.clipboard.copy(ui.ctx(), prompt, "外部功能卡计算任务");
+                            self.desk.notify(ui, "已复制计算任务与 input_digest");
+                        }
+                        Err(msg) => self.error = Some(msg),
+                    }
+                }
+            }
+            Some(Go::OpenInboxPaste) => {
+                self.sheet = None;
+                self.submissions.open_paste_box();
+                self.dispatch(Action::Page(Page::Submissions));
+            }
+            Some(Go::SetExternalParams(cid, params)) => {
+                if let Some((store, db)) = &mut self.project {
+                    let st = db.project.as_ref().unwrap().studio.clone();
+                    let g = Library::new(db, &self.space_db, &st);
+                    if let Err(e) = st
+                        .apply(
+                            db,
+                            &g,
+                            Scene::Mixed,
+                            None,
+                            Edit::SetExternalParams { id: cid, params },
+                        )
+                        .and_then(|cmd| self.history.submit(store, db, cmd))
+                    {
+                        self.error = Some(e);
+                    } else {
+                        self.desk.notify(ui, "已更新外部功能卡参数");
+                    }
+                }
+            }
+            Some(Go::UpgradeExternal(cid, to_version)) => {
+                if let Some((store, db)) = &mut self.project {
+                    let st = db.project.as_ref().unwrap().studio.clone();
+                    let g = Library::new(db, &self.space_db, &st);
+                    if let Err(e) = st
+                        .apply(
+                            db,
+                            &g,
+                            Scene::Mixed,
+                            None,
+                            Edit::UpgradeExternal {
+                                id: cid,
+                                to_version,
+                            },
+                        )
+                        .and_then(|cmd| self.history.submit(store, db, cmd))
+                    {
+                        self.error = Some(e);
+                    } else {
+                        self.desk.notify(ui, "已升级外部功能卡定义版本");
+                    }
+                }
             }
             _ => {}
         }

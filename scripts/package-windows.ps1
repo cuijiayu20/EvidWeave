@@ -23,10 +23,11 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 }
 
 # Read workspace version from Cargo.toml.
-$Version = "2.1.0"
 $CargoToml = Get-Content (Join-Path $RepoRoot "Cargo.toml") -Raw
 if ($CargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
     $Version = $Matches[1]
+} else {
+    throw "Cargo.toml 缺少工作区版本号"
 }
 
 # GNU binutils ld.exe on Windows can fail when output paths contain non-ASCII characters.

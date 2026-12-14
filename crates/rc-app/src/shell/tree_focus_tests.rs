@@ -291,8 +291,10 @@ fn project_navigation_opens_the_experiment_desk_and_results() {
                 ..Default::default()
             },
             |ui| {
-                egui::Panel::left("rail").default_size(234.).show(ui,|ui|app.sidebar(ui));
-                egui::CentralPanel::default().show(ui,|ui|app.content(ui));
+                egui::Panel::left("activity")
+                    .exact_size(48.)
+                    .show(ui, |ui| app.activity_bar(ui));
+                egui::CentralPanel::default().show(ui, |ui| app.content(ui));
             },
         )
     };
@@ -310,12 +312,11 @@ fn project_navigation_opens_the_experiment_desk_and_results() {
         })
         .collect();
     for label in [
-        "版本树", "推理画布", "工作画布", "实验画布", "实验记录", "问题工作台",
-        "领域与理想模型", "异常样本", "全部视图", "方法与架构", "结论与决策",
+        "实验记录", "问题工作台", "版本树", "异常样本", "方法与架构", "全部视图", "关联探索",
     ] {
         assert!(
             labels.iter().any(|(text, _)| text.trim().starts_with(label)),
-            "首页缺少入口「{label}」"
+            "研究库缺少入口「{label}」"
         );
     }
     for label in [

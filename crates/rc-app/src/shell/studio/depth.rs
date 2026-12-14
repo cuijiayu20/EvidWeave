@@ -28,7 +28,7 @@ impl Desk {
     pub(super) fn parent(&self) -> Option<&str> {
         self.path.last().map(|v| v.id.as_str())
     }
-    pub(super) fn scene(&self) -> Option<Scene> {
+    pub(in crate::shell) fn scene(&self) -> Option<Scene> {
         if self.path.is_empty() {
             self.mode.scene()
         } else {
@@ -104,6 +104,12 @@ impl Desk {
             return;
         }
         if self.scene().is_some() {
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::H)) {
+                self.canvas_tool = CanvasTool::Pan;
+            }
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::V)) {
+                self.canvas_tool = CanvasTool::Select;
+            }
             if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Num1)) {
                 self.fit = true;
             }

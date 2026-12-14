@@ -7,6 +7,7 @@ mod records;
 mod onboarding;
 mod menubar;
 mod manual;
+mod watcher;
 use navigator::{Choices, Location};
 use crate::{
     board::BoardState,
@@ -93,7 +94,10 @@ pub struct App {
     tree_collapsed: bool,
     rail_hidden: bool,
     nav_folded: bool,
-    nav_height: Option<f32>,
+    last_library: notebook::Destination,
+    last_canvas: studio::Mode,
+    cli_enabled: bool,
+    prev_prefs_visible: bool,
     nav: menubar::Navigation,
     manual: manual::Manual,
     comparisons: ComparisonWindows,
@@ -130,6 +134,10 @@ pub struct App {
     splash_preview: bool,
     splash: Splash,
     tour: Option<onboarding::Tour>,
+    watcher: Option<watcher::ProjectWatcher>,
+    external_notice: Option<watcher::ExternalDiff>,
+    external_retry_at: Option<f64>,
+    pending_drop: Option<Vec<PathBuf>>,
     pub error: Option<String>,
 }
 fn load(store: &Store) -> Result<(Db, Vec<Issue>)> {
@@ -238,7 +246,19 @@ impl App {
             tree_collapsed: false,
             rail_hidden: false,
             nav_folded: false,
-            nav_height: None,
+            last_library: notebook::Destination::Results,
+            last_canvas: studio::Mode::Mixed,
+            cli_enabled: {
+                #[cfg(all(any(windows, target_os = "macos"), not(test)))]
+                {
+                    crate::cli_setup::is_enabled()
+                }
+                #[cfg(not(all(any(windows, target_os = "macos"), not(test))))]
+                {
+                    false
+                }
+            },
+            prev_prefs_visible: false,
             nav: Default::default(),
             manual: Default::default(),
             comparisons: ComparisonWindows::default(),
@@ -263,6 +283,10 @@ impl App {
             submissions: SubmissionsState::default(),
             outputs: OutputsState::default(),
             tour: show_tour.then(onboarding::Tour::default),
+            watcher: None,
+            external_notice: None,
+            external_retry_at: None,
+            pending_drop: None,
             splash: Splash::new(pref.launched && !splash_page, settings::reduce_motion()),
             splash_preview,
             prefs: pref,
@@ -403,6 +427,10 @@ impl App {
     }
     pub fn activate_space(&mut self, s: Store) -> Result<()> {
         self.flush_articles(None)?;
+        self.watcher = None;
+        self.external_notice = None;
+        self.external_retry_at = None;
+        self.pending_drop = None;
         self.desk=Default::default();
         self.sheet=None;
         self.nav=Default::default();
@@ -441,6 +469,10 @@ impl App {
     }
     pub fn set_project(&mut self, p: (Store, Db)) {
         if let Err(e)=self.flush_articles(None) { self.error=Some(e); return; }
+        self.watcher = None;
+        self.external_notice = None;
+        self.external_retry_at = None;
+        self.pending_drop = None;
         self.nav=Default::default();
         self.trail.clear();
         self.history = History::default();
@@ -455,6 +487,7 @@ impl App {
         self.book.switch(&root);
         self.desk=Default::default();
         self.desk.resume=self.prefs.resume.get(&root).cloned();
+        self.desk.pinned_canvases=self.prefs.pinned_canvases.get(&root).cloned().unwrap_or_default();
         self.sheet=None;
         self.project = Some((Store::new(root), db));
         if self.prefs.continue_project_tour && self.pref_dir.is_some() && self.tour.is_none() {
@@ -486,6 +519,9 @@ impl App {
         self.metro = MetroState::default();
         self.runs_compare = RunsCompareState::default();
         self.submissions = SubmissionsState::default();
+        if let Some((store, db)) = &self.project {
+            let _ = self.submissions.rescan(store, db, &self.space_db);
+        }
         self.cli_open = false;
         self.outputs = OutputsState::default();
     }
@@ -1057,8 +1093,458 @@ impl App {
         self.page == Page::Overview && self.project.is_some()
     }
 
+    fn ensure_watcher(&mut self, ctx: &egui::Context) {
+        if cfg!(test) || self.screenshot.is_some() {
+            return;
+        }
+        let target_root = self.project.as_ref().map(|(s, _)| s.root().to_path_buf());
+        match (&self.watcher, target_root) {
+            (Some(w), Some(root)) if w.root() == root => {}
+            (_, Some(root)) => {
+                self.watcher = watcher::ProjectWatcher::start(root, ctx.clone());
+            }
+            (Some(_), None) => {
+                self.watcher = None;
+            }
+            (None, None) => {}
+        }
+    }
+
+    fn external_update_banner(&mut self, ui: &mut Ui) {
+        let Some(diff) = self.external_notice.clone() else {
+            return;
+        };
+        let Some((_, db)) = &self.project else {
+            self.external_notice = None;
+            return;
+        };
+        let p = theme::Palette::from_ui(ui);
+        let mut locate: Option<String> = None;
+        let mut dismiss = false;
+        let total = diff.count();
+        let removed: Vec<_> = diff
+            .items
+            .iter()
+            .filter(|c| c.change == watcher::ChangeKind::Removed)
+            .collect();
+        let active: Vec<_> = diff
+            .items
+            .iter()
+            .filter(|c| c.change != watcher::ChangeKind::Removed)
+            .collect();
+        Frame::NONE
+            .fill(p.panel)
+            .stroke(egui::Stroke::new(1., p.flow.linear_multiply(0.55)))
+            .corner_radius(8)
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        theme::text(format!("外部更新 {total} 项"), 13.)
+                            .strong()
+                            .color(p.flow),
+                    );
+                    for item in active.iter().take(4) {
+                        let chip = format!("{} · {}", item.change.label(), item.title);
+                        if ui
+                            .add(
+                                Button::new(theme::text(chip, 12.5).color(p.ink))
+                                    .fill(p.bg)
+                                    .stroke(egui::Stroke::new(0.8, p.line))
+                                    .corner_radius(6),
+                            )
+                            .on_hover_text(format!("定位此{} ({})", item.kind_label, item.id))
+                            .clicked()
+                        {
+                            locate = Some(item.id.clone());
+                        }
+                    }
+                    if active.len() > 4 {
+                        ui.weak(format!("等 {} 项", active.len()));
+                    }
+                    if !removed.is_empty() {
+                        let summary = removed
+                            .iter()
+                            .take(3)
+                            .map(|c| format!("{}「{}」", c.kind_label, c.title))
+                            .collect::<Vec<_>>()
+                            .join("、");
+                        ui.weak(format!("已删除 {} 项：{}", removed.len(), summary));
+                    } else if active.is_empty() {
+                        let kind = match (diff.studio_changed, diff.links_changed) {
+                            (true, true) => "画布布局与关联关系已更新",
+                            (true, false) => "画布布局或总览已更新",
+                            (false, true) => "卡片关联关系已更新",
+                            (false, false) => "项目记录已同步",
+                        };
+                        ui.weak(kind);
+                    }
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(Button::new(theme::text("×", 14.).color(p.muted)).frame(false))
+                            .on_hover_text("关闭提示")
+                            .clicked()
+                        {
+                            dismiss = true;
+                        }
+                    });
+                });
+            });
+        ui.add_space(4.);
+        if dismiss {
+            self.external_notice = None;
+        } else if let Some(id) = locate {
+            let exists = db.contains(&id)
+                || db
+                    .project
+                    .as_ref()
+                    .is_some_and(|proj| proj.studio.names.contains_key(&id));
+            if exists {
+                crate::views::graph_canvas::request(
+                    ui,
+                    crate::views::graph_canvas::Inspect::Read(id),
+                );
+            }
+        }
+    }
+
+    fn handle_file_drops(&mut self, ui: &Ui) {
+        if self.project.is_none() {
+            return;
+        }
+        let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
+        if hovering {
+            let p = theme::Palette::from_ui(ui);
+            egui::Area::new(egui::Id::unique("drop-hover-hint"))
+                .anchor(egui::Align2::CENTER_BOTTOM, vec2(0., -36.))
+                .order(egui::Order::Foreground)
+                .fade_in(false)
+                .interactable(false)
+                .show(ui.ctx(), |ui| {
+                    Frame::NONE
+                        .fill(p.panel)
+                        .stroke(egui::Stroke::new(1.5, p.flow))
+                        .corner_radius(10)
+                        .inner_margin(egui::Margin::symmetric(14, 8))
+                        .show(ui, |ui| {
+                            ui.label(
+                                theme::text("松开鼠标以选择拖入文件的归属", 14.)
+                                    .strong()
+                                    .color(p.flow),
+                            );
+                        });
+                });
+        }
+        let dropped: Vec<PathBuf> = ui.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect()
+        });
+        if !dropped.is_empty() {
+            self.pending_drop = Some(dropped);
+        }
+    }
+
+    fn show_drop_modal(&mut self, ui: &Ui) {
+        let Some(paths) = self.pending_drop.clone() else {
+            return;
+        };
+        let Some((store, db)) = &mut self.project else {
+            self.pending_drop = None;
+            return;
+        };
+        let has_json = paths.iter().any(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+        });
+        let has_zip = paths.iter().any(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+        });
+        let has_dir = paths.iter().any(|p| p.is_dir());
+        let has_img = paths.iter().any(|p| {
+            p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                e.eq_ignore_ascii_case("png")
+                    || e.eq_ignore_ascii_case("jpg")
+                    || e.eq_ignore_ascii_case("jpeg")
+            })
+        });
+        let has_file = paths.iter().any(|p| p.is_file());
+        let active_card = self
+            .sheet
+            .as_ref()
+            .map(|(_, id)| id.clone())
+            .or_else(|| self.desk.reader.clone());
+
+        #[derive(Clone, Copy)]
+        enum DropChoice {
+            ReviewJson,
+            ImportZip,
+            LinkFolder,
+            RegisterRuns,
+            AttachImage,
+            SaveOriginal(bool),
+            Cancel,
+        }
+        let mut choice: Option<DropChoice> = None;
+        egui::Modal::new(egui::Id::unique("file-drop-ownership")).show(ui.ctx(), |ui| {
+            ui.set_width(480.);
+            ui.heading("选择拖入文件的归属");
+            ui.add_space(4.);
+            ui.weak("研脉不会静默覆盖或改写源文件，请选择处理方式：");
+            ui.add_space(6.);
+            egui::ScrollArea::vertical().max_height(150.).show(ui, |ui| {
+                for p in &paths {
+                    let name = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("未命名");
+                    let tag = if p.is_dir() {
+                        "文件夹"
+                    } else {
+                        match p
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(|s| s.to_ascii_lowercase())
+                            .as_deref()
+                        {
+                            Some("json") => "JSON",
+                            Some("zip") => "ZIP",
+                            Some("png" | "jpg" | "jpeg") => "图片",
+                            Some("pdf") => "PDF",
+                            Some("csv" | "tsv") => "表格数据",
+                            Some("log" | "txt" | "md") => "文本/日志",
+                            _ => "原件",
+                        }
+                    };
+                    ui.horizontal(|ui| {
+                        ui.strong(format!("[{tag}]"));
+                        ui.label(name);
+                    });
+                }
+            });
+            ui.add_space(8.);
+            ui.separator();
+            ui.add_space(6.);
+            ui.vertical(|ui| {
+                if has_json
+                    && theme::primary_button(ui, "送入审阅箱预览（CLI 计划 / 提议 JSON）")
+                        .clicked()
+                {
+                    choice = Some(DropChoice::ReviewJson);
+                }
+                if has_zip && ui.button("导入为只读 ZIP 材料快照").clicked() {
+                    choice = Some(DropChoice::ImportZip);
+                }
+                if has_dir {
+                    if ui.button("关联为增量材料文件夹（只读不改原目录）").clicked() {
+                        choice = Some(DropChoice::LinkFolder);
+                    }
+                    if ui.button("登记为外部运行目录并扫描导入新运行").clicked() {
+                        choice = Some(DropChoice::RegisterRuns);
+                    }
+                }
+                if has_img && active_card.is_some()
+                    && ui.button("附入当前打开卡片正文").clicked()
+                {
+                    choice = Some(DropChoice::AttachImage);
+                }
+                if has_file {
+                    if ui
+                        .button("保存原件到项目 materials/dropped/（保留原件待核对）")
+                        .clicked()
+                    {
+                        choice = Some(DropChoice::SaveOriginal(false));
+                    }
+                    if ui
+                        .button("保存原件并复制解析指令给外部 AI / 脚本")
+                        .clicked()
+                    {
+                        choice = Some(DropChoice::SaveOriginal(true));
+                    }
+                }
+                ui.add_space(4.);
+                if ui.button("取消").clicked() {
+                    choice = Some(DropChoice::Cancel);
+                }
+            });
+        });
+
+        let Some(choice) = choice else {
+            return;
+        };
+        self.pending_drop = None;
+        let now = ui.input(|i| i.time);
+        match choice {
+            DropChoice::Cancel => {}
+            DropChoice::ReviewJson => {
+                let mut ok_msg = None;
+                for p in paths.iter().filter(|p| {
+                    p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                }) {
+                    match fs::read_to_string(p) {
+                        Ok(raw) => match self.submissions.ingest_json(store, db, &self.space_db, &raw)
+                        {
+                            Ok(msg) => ok_msg = Some(msg),
+                            Err(err) => self.error = Some(err),
+                        },
+                        Err(err) => self.error = Some(format!("读取 JSON 失败：{err}")),
+                    }
+                }
+                if let Some(msg) = ok_msg {
+                    self.page = Page::Submissions;
+                    self.desk.show_toast(ui, &msg);
+                }
+            }
+            DropChoice::ImportZip => {
+                let mut count = 0usize;
+                for p in paths.iter().filter(|p| {
+                    p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+                }) {
+                    match rc_core::materials::import_zip_material(store, db, p) {
+                        Ok(_) => count += 1,
+                        Err(e) => self.error = Some(e.to_string()),
+                    }
+                }
+                if count > 0 {
+                    self.desk
+                        .show_toast(ui, &format!("已导入 {count} 份 ZIP 只读快照材料"));
+                }
+            }
+            DropChoice::LinkFolder => {
+                let mut count = 0usize;
+                for p in paths.iter().filter(|p| p.is_dir()) {
+                    match rc_core::materials::link_folder_material(store, db, p) {
+                        Ok(_) => count += 1,
+                        Err(e) => self.error = Some(e.to_string()),
+                    }
+                }
+                if count > 0 {
+                    self.desk
+                        .show_toast(ui, &format!("已关联 {count} 个材料文件夹"));
+                }
+            }
+            DropChoice::RegisterRuns => {
+                let mut added_dirs = 0usize;
+                for p in paths.iter().filter(|p| p.is_dir()) {
+                    match store.add_run_root(db, p) {
+                        Ok(()) => added_dirs += 1,
+                        Err(e) => self.error = Some(e.to_string()),
+                    }
+                }
+                if added_dirs > 0 {
+                    match store.import_rc_runs(db) {
+                        Ok(ids) => self.desk.show_toast(
+                            ui,
+                            &format!(
+                                "已登记 {added_dirs} 个运行目录，导入 {} 条完整新运行",
+                                ids.len()
+                            ),
+                        ),
+                        Err(e) => self.error = Some(e.to_string()),
+                    }
+                }
+            }
+            DropChoice::AttachImage => {
+                if let (Some(card_id), Some(st)) =
+                    (active_card, db.project.as_ref().map(|p| p.studio.clone()))
+                {
+                    let mut count = 0usize;
+                    for p in paths.iter().filter(|p| {
+                        p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                            e.eq_ignore_ascii_case("png")
+                                || e.eq_ignore_ascii_case("jpg")
+                                || e.eq_ignore_ascii_case("jpeg")
+                        })
+                    }) {
+                        match fs::read(p)
+                            .map_err(|e| e.to_string())
+                            .and_then(|bytes| self.desk.append_picture(store, &st, &card_id, &bytes, now))
+                        {
+                            Ok(()) => count += 1,
+                            Err(e) => self.error = Some(format!("附加图片失败：{e}")),
+                        }
+                    }
+                    if count > 0 {
+                        self.desk
+                            .show_toast(ui, &format!("已将 {count} 张图片附入当前卡片正文"));
+                    }
+                }
+            }
+            DropChoice::SaveOriginal(copy_prompt) => {
+                let dest_dir = store.root().join("materials").join("dropped");
+                if let Err(e) = fs::create_dir_all(&dest_dir) {
+                    self.error = Some(format!("创建材料目录失败：{e}"));
+                    return;
+                }
+                let mut saved_paths = Vec::new();
+                for p in paths.iter().filter(|p| p.is_file()) {
+                    let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    let mut target = dest_dir.join(fname);
+                    if target.exists() {
+                        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
+                        let ext = p.extension().and_then(|s| s.to_str());
+                        for idx in 1..1000u32 {
+                            let candidate = match ext {
+                                Some(e) => dest_dir.join(format!("{stem}_{idx}.{e}")),
+                                None => dest_dir.join(format!("{stem}_{idx}")),
+                            };
+                            if !candidate.exists() {
+                                target = candidate;
+                                break;
+                            }
+                        }
+                    }
+                    match fs::copy(p, &target) {
+                        Ok(_) => saved_paths.push(target),
+                        Err(e) => self.error = Some(format!("保存原件失败：{e}")),
+                    }
+                }
+                if !saved_paths.is_empty() {
+                    if copy_prompt {
+                        let list = saved_paths
+                            .iter()
+                            .map(|p| format!("- {}", p.display()))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        let prompt = format!(
+                            "当前研脉项目：{}\n已保存以下原始材料文件（未修改原件）：\n{list}\n请使用外部脚本解析上述原件，并用 $evidweave-cli 生成结构化提议（提交至 submissions/）或预览计划 JSON，不要直接覆盖正式结论。",
+                            store.root().display()
+                        );
+                        self.clipboard.copy(ui.ctx(), prompt, "原件解析指令");
+                        self.desk.show_toast(
+                            ui,
+                            &format!(
+                                "已保存 {} 份原件并复制解析指令给外部 AI",
+                                saved_paths.len()
+                            ),
+                        );
+                    } else {
+                        self.desk.show_toast(
+                            ui,
+                            &format!("已保存 {} 份原件到 materials/dropped/", saved_paths.len()),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     fn content(&mut self, ui: &mut Ui) {
         self.nav_path(ui);
+        self.library_bar(ui);
+        self.external_update_banner(ui);
         if self.in_studio(){self.studio_page(ui);}else if self.in_notebook() {
             self.book_page(ui);
         } else {
@@ -1623,9 +2109,22 @@ impl eframe::App for App {
             ui.input_mut(|i|i.consume_key(Modifiers::NONE,Key::F1)) {
             self.manual.open(0);
         }
-        let refresh=ui.data_mut(|d|d.remove_temp::<bool>(egui::Id::unique("refresh-cards"))).unwrap_or(false);
-        if refresh || ui.input(|i|i.events.iter().any(|e|matches!(e,egui::Event::WindowFocused(true)))) {
-            self.refresh_cards(ui);
+        self.ensure_watcher(ui.ctx());
+        let fs_changed = self.watcher.as_mut().is_some_and(|w| w.take_changed());
+        let now = ui.input(|i| i.time);
+        let retry_due = self.external_retry_at.is_some_and(|t| now >= t);
+        let focused = ui.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::WindowFocused(true)))
+        });
+        let refresh = ui
+            .data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("refresh-cards")))
+            .unwrap_or(false);
+        if refresh {
+            self.sync_from_disk(ui, true);
+        } else if fs_changed || retry_due || focused {
+            self.sync_from_disk(ui, false);
         }
         let enabled = !modal_open && self.dialog.is_none() && self.palette.is_none();
         for redo in history_actions(ui, enabled, &self.board, &self.compare, native_history) {
@@ -1648,11 +2147,25 @@ impl eframe::App for App {
                 self.dispatch(Action::Dialog(DialogKind::OpenSpace));
             }
             self.book_keys(ui);
-            if !ui.ctx().text_edit_focused() && ui.input_mut(|i|i.consume_key(Modifiers::COMMAND, Key::B)){
-                self.rail_hidden=!self.rail_hidden;
+            let typing = ui.ctx().text_edit_focused();
+            if !typing && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {
+                self.toggle_sidebar();
             }
-            if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::OpenBracket)) {self.travel(false);}
-            if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::CloseBracket)) {self.travel(true);}
+            if !typing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5)) {
+                self.refresh_cards(ui);
+            }
+            if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::OpenBracket))
+                || (!typing && ui.input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowLeft)))
+                || ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1))
+            {
+                self.travel(false);
+            }
+            if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::CloseBracket))
+                || (!typing && ui.input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowRight)))
+                || ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra2))
+            {
+                self.travel(true);
+            }
             for (k, p) in [
                 (Key::Num1, Page::Board),
                 (Key::Num2, Page::Compare),
@@ -1664,42 +2177,70 @@ impl eframe::App for App {
                 }
             }
         }
-        self.remember_research();
-        self.top_menu(ui);
-        if self.rail_hidden {
-            #[cfg(target_os = "macos")]
-            if let Some(native)=&mut self.native_sidebar {
-                native.sync(0.,ui.max_rect().width(),ui.visuals().dark_mode);
-            }
-        } else {
-            let side=if ui.visuals().dark_mode { egui::Color32::from_rgb(19,26,38) } else {egui::Color32::from_rgb(239,243,248)};
-            #[cfg(target_os = "macos")]
-            let side = {
-                if self.native_sidebar.is_none() {
-                    self.native_sidebar = crate::macos_sidebar::Sidebar::install(_frame);
-                }
-                // 导出的引擎截图只含 Metal 图层，用当前主题衬底保证文字可读。
-                if self.native_sidebar.is_some() && self.screenshot.is_none() && self.ready_frames == 0 {
-                    egui::Color32::TRANSPARENT
-                } else {
-                    side
-                }
-            };
-            #[cfg(target_os = "macos")]
-            let viewport_width = ui.max_rect().width();
-            let _sidebar = Panel::left("sidebar")
-                .show_separator_line(false)
-                .resizable(true)
-                .default_size(278.0)
-                .min_size(215.0)
-                .max_size(395.0)
-                .frame(Frame::NONE.fill(side).inner_margin(14))
-                .show(ui, |ui| self.sidebar(ui));
-            #[cfg(target_os = "macos")]
-            if let Some(native) = &mut self.native_sidebar {
-                native.sync(_sidebar.response.rect.width(), viewport_width, ui.visuals().dark_mode);
+        if self.prev_prefs_visible && !self.preferences.visible {
+            #[cfg(all(any(windows, target_os = "macos"), not(test)))]
+            {
+                self.cli_enabled = crate::cli_setup::is_enabled();
             }
         }
+        self.prev_prefs_visible = self.preferences.visible;
+        self.remember_research();
+        self.remember_area_destination();
+        self.top_menu(ui);
+        let side = if ui.visuals().dark_mode {
+            egui::Color32::from_rgb(19, 26, 38)
+        } else {
+            egui::Color32::from_rgb(239, 243, 248)
+        };
+        let rail_bg = if ui.visuals().dark_mode {
+            egui::Color32::from_rgb(15, 21, 31)
+        } else {
+            egui::Color32::from_rgb(233, 238, 245)
+        };
+        #[cfg(target_os = "macos")]
+        let viewport_width = ui.max_rect().width();
+        #[cfg(target_os = "macos")]
+        let (side, rail_bg) = {
+            if self.native_sidebar.is_none() {
+                self.native_sidebar = crate::macos_sidebar::Sidebar::install(_frame);
+            }
+            // 导出的引擎截图只含 Metal 图层，用当前主题衬底保证文字可读。
+            if self.native_sidebar.is_some() && self.screenshot.is_none() && self.ready_frames == 0 {
+                (egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT)
+            } else {
+                (side, rail_bg)
+            }
+        };
+        let activity = Panel::left("activity-bar")
+            .resizable(false)
+            .exact_size(48.0)
+            .show_separator_line(true)
+            .frame(Frame::NONE.fill(rail_bg).inner_margin(egui::Margin::symmetric(6, 6)))
+            .show(ui, |ui| self.activity_bar(ui));
+        let mut total_left = activity.response.rect.width();
+        let show_side = self.sidebar_is_open();
+        self.rail_hidden = !show_side;
+        if show_side {
+            let sidebar = Panel::left("sidebar")
+                .show_separator_line(false)
+                .resizable(true)
+                .default_size(self.sidebar_width())
+                .min_size(215.0)
+                .max_size(395.0)
+                .frame(Frame::NONE.fill(side).inner_margin(12))
+                .show(ui, |ui| self.sidebar(ui));
+            let width = sidebar.response.rect.width();
+            total_left += width;
+            if !ui.input(|i| i.pointer.any_down()) {
+                self.remember_sidebar_width(width);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(native) = &mut self.native_sidebar {
+            native.sync(total_left, viewport_width, ui.visuals().dark_mode);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = total_left;
         if let Some(err) = &self.error {
             let msg = err.clone();
             Panel::bottom("issue")
@@ -1728,6 +2269,22 @@ impl eframe::App for App {
                     });
                 });
         }
+        let main_w = (ui.ctx().content_rect().width() - total_left).max(0.);
+        self.desk.split_main_left = total_left;
+        let split_wide = self.in_studio()
+            && self.desk.reader.is_some()
+            && self.sheet.is_some()
+            && main_w >= 820.;
+        self.desk.split_reserved_width = if split_wide && !self.desk.sheet_wide {
+            let ratio = if self.desk.sheet_ratio <= 0.1 {
+                0.45
+            } else {
+                self.desk.sheet_ratio.clamp(0.28, 0.68)
+            };
+            (main_w * ratio).clamp(320., (main_w - 340.).max(320.)) + 14.
+        } else {
+            0.
+        };
         let margin = egui::Margin::symmetric(22, 14);
         let colors = theme::Palette::from_ui(ui);
         let surface = if self.in_notebook() && (!self.in_studio()||self.desk.reader.is_some()) { colors.panel } else { colors.bg };
@@ -1781,6 +2338,8 @@ impl eframe::App for App {
         self.show_palette(ui.ctx());
         self.preferences_window(ui.ctx());
         self.manual_window(ui.ctx());
+        self.handle_file_drops(ui);
+        self.show_drop_modal(ui);
         if guiding {self.show_tour(ui);}
         if self.cli_open {
             self.cli_open = self.project.as_ref().is_some_and(|(store, _)|

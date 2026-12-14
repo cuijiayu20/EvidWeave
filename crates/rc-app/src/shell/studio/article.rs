@@ -1,12 +1,18 @@
 use super::*;
+#[derive(Clone)]
+pub(super) struct ExternalConflict {
+    pub disk_doc: Document,
+    pub disk_title: Option<String>,
+}
 pub(super) struct Draft {
     pub original: Document,
     pub doc: Document,
     pub title: Option<String>,
-    due: Option<f64>,
+    pub(super) due: Option<f64>,
     error: String,
     focus_key: Option<usize>,
     focus_body: Option<(usize, usize)>,
+    pub(super) conflict: Option<ExternalConflict>,
 }
 impl Draft {
     pub(super) fn begin_editing(&mut self) {
@@ -25,7 +31,7 @@ impl Draft {
         d.begin_editing();
         d
     }
-    fn load(st: &Studio, id: &str) -> Self {
+    pub(super) fn load(st: &Studio, id: &str) -> Self {
         let doc = st.documents.get(id).cloned().unwrap_or_default();
         Self {
             original: doc.clone(),
@@ -35,6 +41,23 @@ impl Draft {
             error: String::new(),
             focus_key: None,
             focus_body: None,
+            conflict: None,
+        }
+    }
+    pub(super) fn has_unsaved_edits(&self, st: &Studio, id: &str) -> bool {
+        let local_doc = self.snapshot();
+        let local_title = self.title.as_deref().map(str::trim);
+        let disk_title = st.names.get(id).map(|s| s.trim());
+        self.due.is_some() || local_doc != self.original || local_title != disk_title
+    }
+    pub(super) fn append_block(&mut self, block: Content, now: f64) {
+        if matches!(self.doc.blocks.last(), Some(Content::Paragraph(s)) if s.is_empty()) {
+            self.doc.blocks.pop();
+        }
+        self.doc.blocks.push(block);
+        self.doc.blocks.push(Content::Paragraph(String::new()));
+        if self.conflict.is_none() {
+            self.due = Some(now);
         }
     }
     fn snapshot(&self) -> Document {
@@ -80,6 +103,27 @@ impl App {
             .map(|(_, k)| k)
             .or(self.desk.reader.as_ref());
         for (id, d) in &mut self.desk.drafts {
+            if d.conflict.is_some() {
+                if now.is_none() {
+                    let st = &db.project.as_ref().ok_or("当前项目已关闭")?.studio;
+                    let graph = Library::new(db, &self.space_db, st);
+                    if let Some(card) = graph.find(id) {
+                        return Err(format!("「{}」的本地草稿与外部修改冲突。请打开这张卡，选择保留本地草稿或采用外部版本后再离开。", card.title));
+                    }
+                    // The source was removed externally. Preserve the draft without
+                    // resurrecting deleted records or leaving the user stuck on exit.
+                    let dir = store.root().join(".rc").join("drafts");
+                    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                    let data = serde_json::to_vec_pretty(&serde_json::json!({
+                        "id": id, "title": d.title, "doc": d.snapshot()
+                    })).map_err(|e| e.to_string())?;
+                    let path = dir.join(format!("{}.json", blake3::hash(&data)));
+                    std::fs::write(&path, data).map_err(|e| e.to_string())?;
+                    d.conflict = None;
+                    return Err(format!("原卡已被移除，本地草稿已另存到 {}。可再次关闭。", path.display()));
+                }
+                continue;
+            }
             let Some(due) = d.due else {
                 if now.is_none() && !d.error.is_empty() {
                     return Err(d.error.clone());
@@ -119,6 +163,60 @@ impl App {
         Ok(())
     }
 }
+pub(super) fn format_markdown(g: &Library, st: &Studio, draft: Option<&Draft>, id: &str) -> String {
+    let mut out = String::new();
+    let title = draft
+        .and_then(|d| d.title.as_deref())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| g.find(id).map(|c| c.title.as_str()))
+        .unwrap_or(id);
+    out.push_str(&format!("# {title}\n\n"));
+    let doc = draft
+        .map(Draft::snapshot)
+        .or_else(|| st.documents.get(id).cloned())
+        .unwrap_or_default();
+    if !doc.properties.is_empty() {
+        for (k, v) in &doc.properties {
+            if !k.trim().is_empty() || !v.trim().is_empty() {
+                out.push_str(&format!("- **{k}**: {v}\n"));
+            }
+        }
+        out.push('\n');
+    }
+    for blk in &doc.blocks {
+        match blk {
+            Content::Heading(s) => out.push_str(&format!("## {s}\n\n")),
+            Content::Paragraph(s) if !s.trim().is_empty() => out.push_str(&format!("{s}\n\n")),
+            Content::Formula(s) => out.push_str(&format!("$$\n{s}\n$$\n\n")),
+            Content::Table(rows) if !rows.is_empty() => {
+                for (ri, r) in rows.iter().enumerate() {
+                    out.push('|');
+                    for cell in r {
+                        out.push(' ');
+                        out.push_str(&cell.replace('|', "\\|"));
+                        out.push_str(" |");
+                    }
+                    out.push('\n');
+                    if ri == 0 {
+                        out.push('|');
+                        for _ in r {
+                            out.push_str(" --- |");
+                        }
+                        out.push('\n');
+                    }
+                }
+                out.push('\n');
+            }
+            Content::Picture(path) => out.push_str(&format!("![]({path})\n\n")),
+            Content::Mention(to) => {
+                let target = g.find(to).map(|c| c.title.as_str()).unwrap_or(to);
+                out.push_str(&format!("[[{target}]]\n\n"));
+            }
+            _ => {}
+        }
+    }
+    out.trim_end().to_owned()
+}
 fn editline(ui: &mut Ui, value: &mut String, hint: &str) {
     ui.add(
         egui::TextEdit::singleline(value)
@@ -136,34 +234,60 @@ fn draw_table(ui: &mut Ui, t: &mut Vec<Vec<String>>, edit: bool) {
         crate::views::table::show(ui, t, &|_, _| false, 14.);
         return;
     }
+    let col_count = t[0].len();
+    let default_w = ((ui.available_width() - 8.) / col_count as f32).max(122.);
+    let widths_id = ui.scope_id().with("table_col_widths");
+    let mut widths: Vec<f32> = ui
+        .data(|d| d.get_temp::<Vec<f32>>(widths_id))
+        .filter(|w| w.len() == col_count)
+        .unwrap_or_else(|| vec![default_w; col_count]);
     egui::ScrollArea::horizontal()
         .id_salt(ui.scope_id().with("table_cells"))
         .show(ui, |ui| {
-            let w = ((ui.available_width() - 4.) / t[0].len() as f32).max(122.);
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             for (i, r) in t.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
-                    for v in r {
-                        Frame::NONE
+                    for (ci, v) in r.iter_mut().enumerate() {
+                        let cw = widths.get(ci).copied().unwrap_or(default_w).max(68.);
+                        let cell_resp = Frame::NONE
                             .fill(if i == 0 { p.bg } else { p.panel })
                             .stroke(Stroke::new(0.5, p.line))
                             .inner_margin(8)
                             .show(ui, |ui| {
-                                ui.set_width(w - 17.);
-                                if edit {
-                                    editline(ui, v, if i == 0 { "列名" } else { "数值或文字" });
-                                } else {
-                                    ui.label(if i == 0 {
-                                        text(&*v, 14.).strong()
-                                    } else {
-                                        text(&*v, 14.)
-                                    });
-                                }
+                                ui.set_width((cw - 17.).max(48.));
+                                editline(ui, v, if i == 0 { "列名" } else { "数值或文字" });
                             });
+                        if i == 0 {
+                            let edge = Rect::from_min_max(
+                                pos2(cell_resp.response.rect.right() - 3., cell_resp.response.rect.top()),
+                                pos2(cell_resp.response.rect.right() + 3., cell_resp.response.rect.bottom()),
+                            );
+                            let drag = ui.interact(
+                                edge,
+                                widths_id.with(("col-resize", ci)),
+                                Sense::drag(),
+                            );
+                            if drag.hovered() || drag.dragged() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                                ui.painter().line_segment(
+                                    [
+                                        pos2(cell_resp.response.rect.right(), cell_resp.response.rect.top() + 2.),
+                                        pos2(cell_resp.response.rect.right(), cell_resp.response.rect.bottom() - 2.),
+                                    ],
+                                    Stroke::new(2., p.flow),
+                                );
+                            }
+                            if drag.dragged() {
+                                if let Some(w) = widths.get_mut(ci) {
+                                    *w = (*w + drag.drag_delta().x).clamp(68., 520.);
+                                }
+                            }
+                        }
                     }
                 });
             }
         });
+    ui.data_mut(|d| d.insert_temp(widths_id, widths));
 }
 fn picture(
     ui: &mut Ui,
@@ -501,7 +625,8 @@ impl Desk {
             .drafts
             .entry(id.to_owned())
             .or_insert_with(|| Draft::load(st, id));
-        if d.due.is_none()
+        if d.conflict.is_none()
+            && !d.has_unsaved_edits(st, id)
             && d.error.is_empty()
             && (st.documents.get(id).cloned().unwrap_or_default() != d.original
                 || d.title.as_deref().map(str::trim) != st.names.get(id).map(String::as_str))
@@ -513,6 +638,79 @@ impl Desk {
         let old_title = d.title.clone();
         let mut close = false;
         let mut save = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S));
+        if !self.docked && self.split_reserved_width > 0. {
+            let avail = (ui.available_width() - self.split_reserved_width).max(260.);
+            ui.set_max_width(avail);
+        }
+        if !self.docked && !self.reader_tabs.is_empty() {
+            let tabs = self.reader_tabs.clone();
+            egui::ScrollArea::horizontal()
+                .id_salt("reader-tabs-strip")
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.;
+                        for tab_id in tabs {
+                            let active = tab_id == id;
+                            let title = g
+                                .find(&tab_id)
+                                .map(|c| c.title.as_str())
+                                .unwrap_or(tab_id.as_str());
+                            let short: String = if title.chars().count() > 18 {
+                                format!("{}…", title.chars().take(17).collect::<String>())
+                            } else {
+                                title.to_owned()
+                            };
+                            Frame::NONE
+                                .fill(if active { p.flow_bg } else { p.bg })
+                                .stroke(Stroke::new(
+                                    1.,
+                                    if active { p.flow } else { p.line },
+                                ))
+                                .corner_radius(6)
+                                .inner_margin(egui::Margin::symmetric(8, 3))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.;
+                                        let label = if active {
+                                            text(&short, 12.5).strong().color(p.flow)
+                                        } else {
+                                            text(&short, 12.5).color(p.ink)
+                                        };
+                                        let resp = ui
+                                            .add(Button::new(label).frame(false))
+                                            .on_hover_text(format!(
+                                                "{title}\n单击切换 · 右键在右栏对照打开"
+                                            ));
+                                        if resp.clicked() && !active {
+                                            self.action = Some(Go::SwitchTab(tab_id.clone()));
+                                        }
+                                        resp.context_menu(|ui| {
+                                            if ui.button("在右栏对照打开").clicked() {
+                                                self.action = Some(Go::SplitRight(tab_id.clone()));
+                                                ui.close();
+                                            }
+                                            if ui.button("关闭此标签").clicked() {
+                                                self.action = Some(Go::CloseTab(tab_id.clone()));
+                                                ui.close();
+                                            }
+                                        });
+                                        if ui
+                                            .add(
+                                                Button::new(text("×", 12.).color(p.muted))
+                                                    .frame(false),
+                                            )
+                                            .on_hover_text("关闭标签")
+                                            .clicked()
+                                        {
+                                            self.action = Some(Go::CloseTab(tab_id.clone()));
+                                        }
+                                    });
+                                });
+                        }
+                    });
+                });
+            ui.add_space(4.);
+        }
         ui.horizontal_wrapped(|ui| {
             if self.docked && button(ui, if self.sheet_wide { "靠右" } else { "放大" }) {
                 self.sheet_wide = !self.sheet_wide;
@@ -566,6 +764,18 @@ impl Desk {
             if !c.experiment && !self.docked && link(ui, &open) {
                 self.action = Some(Go::Dive(id.into()));
             }
+            ui.menu_button(text("复制上下文 ▾", 13.5).color(p.flow), |ui| {
+                ui.set_min_width(188.);
+                for task in crate::cli_panel::CopyTask::ALL {
+                    if ui.button(task.label()).clicked() {
+                        self.action = Some(Go::CopyContext(vec![id.to_owned()], task));
+                        ui.close();
+                    }
+                }
+            });
+            if link(ui, "复制全文") {
+                self.action = Some(Go::CopyMarkdown(id.into()));
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if !d.error.is_empty() {
                     save |= link(ui, "重新保存");
@@ -604,10 +814,84 @@ impl Desk {
         if !d.error.is_empty() {
             ui.colored_label(p.bad, &d.error);
         }
+        let mut adopt_external = false;
+        let mut keep_local = false;
+        if let Some(ext) = d.conflict.clone() {
+            ui.add_space(6.);
+            Frame::NONE
+                .fill(p.warn_bg)
+                .stroke(Stroke::new(1., p.warn))
+                .corner_radius(8)
+                .inner_margin(egui::Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            text("外部已修改此卡片，已自动保留你的未保存草稿", 13.5)
+                                .strong()
+                                .color(p.ink),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("采用外部版本").clicked() {
+                                adopt_external = true;
+                            }
+                            if theme::primary_button(ui, "保留本地草稿并保存").clicked() {
+                                keep_local = true;
+                            }
+                        });
+                    });
+                    ui.collapsing("对照外部磁盘版本", |ui| {
+                        if let Some(title) = &ext.disk_title {
+                            if !title.is_empty() {
+                                ui.label(text(format!("标题：{title}"), 13.).strong());
+                            }
+                        }
+                        if ext.disk_doc.blocks.is_empty() && ext.disk_doc.properties.is_empty() {
+                            ui.weak("（外部版本正文为空）");
+                        } else {
+                            for (k, v) in &ext.disk_doc.properties {
+                                ui.weak(format!("{k}: {v}"));
+                            }
+                            for blk in &ext.disk_doc.blocks {
+                                match blk {
+                                    Content::Heading(s) => {
+                                        ui.label(text(s, 14.).strong());
+                                    }
+                                    Content::Paragraph(s) if !s.trim().is_empty() => {
+                                        ui.label(text(s, 13.));
+                                    }
+                                    Content::Formula(s) => {
+                                        ui.monospace(s);
+                                    }
+                                    Content::Table(rows) => {
+                                        ui.weak(format!("[表格 · {} 行]", rows.len()));
+                                    }
+                                    Content::Picture(path) => {
+                                        ui.weak(format!("[图片 · {path}]"));
+                                    }
+                                    Content::Mention(to) => {
+                                        ui.weak(format!("[引用 · {to}]"));
+                                    }
+                                    Content::Paragraph(_) => {}
+                                }
+                            }
+                        }
+                    });
+                });
+        }
+        if adopt_external {
+            *d = Draft::start(st, id);
+            return false;
+        }
+        if keep_local {
+            if let Some(ext) = d.conflict.take() {
+                d.original = ext.disk_doc;
+                save = true;
+            }
+        }
         ui.add_space(10.);
         let w = (ui.available_width() - 37.).clamp(195., if c.function { 1020. } else { 830. });
         egui::ScrollArea::vertical()
-            .id_salt(("document", id))
+            .id_salt(("document", self.docked, id))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
@@ -656,8 +940,15 @@ impl Desk {
                             ui.label(text(&c.title, 26.).strong());
                         }
                         ui.add_space(10.);
-                        let report = g.result_article(db, id, version);
-                        report_body(ui, db, &report, c.experiment, &mut self.action, store, &mut self.sample);
+                        let is_external = st.external_instances.contains_key(id);
+                        let report = if is_external {
+                            Vec::new()
+                        } else {
+                            g.result_article(db, id, version)
+                        };
+                        if !is_external {
+                            report_body(ui, db, &report, c.experiment, &mut self.action, store, &mut self.sample);
+                        }
                         if let Some(eid) = g
                             .graph
                             .issue_cards
@@ -670,7 +961,10 @@ impl Desk {
                                     Some(Go::Sample(eid.into(), version.map(str::to_owned)));
                             }
                         }
-                        if let Some(inputs) = st.functions.get(id).filter(|_| !st.is_sample_set(id))
+                        if is_external {
+                            external_function_panel(ui, db, store, g, st, id, &mut self.action);
+                        } else if let Some(inputs) =
+                            st.functions.get(id).filter(|_| !st.is_sample_set(id))
                         {
                             compare_table(ui, db, g, st, id, inputs, &mut self.action);
                         }
@@ -807,7 +1101,9 @@ impl Desk {
                             );
                         }
                         contents(ui, store, g, id, d, &mut self.images, &mut self.action);
-                        if save || d.doc != before || old_title != d.title {
+                        if d.conflict.is_none()
+                            && (save || d.doc != before || old_title != d.title)
+                        {
                             let instant = save
                                 || close
                                 || self.action.is_some()
@@ -824,6 +1120,231 @@ impl Desk {
             });
 
         insert
+    }
+}
+
+fn external_function_panel(
+    ui: &mut Ui,
+    db: &Db,
+    store: &Store,
+    g: &Library,
+    st: &Studio,
+    id: &str,
+    action: &mut Option<Go>,
+) {
+    use api::external;
+    let Some(inst) = st.external_instances.get(id) else {
+        return;
+    };
+    let p = Palette::from_ui(ui);
+    let def = inst.definition(st);
+    let inputs = st.functions.get(id).map(Vec::as_slice).unwrap_or(&[]);
+    let current_digest = external::compute_input_digest(db, st, id);
+    let stale = inst.is_stale(&current_digest);
+
+    Frame::NONE
+        .fill(p.bg)
+        .stroke(Stroke::new(1., p.line))
+        .corner_radius(10)
+        .inner_margin(12)
+        .show(ui, |ui| {
+            ui.set_min_width((ui.available_width() - 24.).max(180.));
+            ui.horizontal_wrapped(|ui| {
+                let def_name = def.map(|d| d.name.as_str()).unwrap_or(&inst.definition_id);
+                ui.strong(format!("{def_name} · v{}", inst.definition_version));
+                if let Some(d) = def {
+                    ui.weak(&d.implementation_ref);
+                } else {
+                    ui.colored_label(
+                        p.warn,
+                        "当前项目未注册该定义/脚本，仍保留已确认结果快照",
+                    );
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (lbl, col) = match (&inst.result, stale) {
+                        (None, _) => ("待计算", p.muted),
+                        (Some(_), true) => ("待重算", p.warn),
+                        (Some(_), false) => ("已确认", p.ok),
+                    };
+                    ui.label(text(lbl, 12.5).strong().color(col));
+                });
+            });
+
+            if let Some(d) = st.external_defs.get(&inst.definition_id) {
+                if d.version != inst.definition_version {
+                    ui.add_space(4.);
+                    Frame::NONE
+                        .fill(p.warn_bg)
+                        .stroke(Stroke::new(1., p.warn))
+                        .corner_radius(6)
+                        .inner_margin(egui::Margin::symmetric(8, 5))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(format!(
+                                    "检测到新定义版本 v{}（当前实例为 v{}，不会静默升级）",
+                                    d.version, inst.definition_version
+                                ));
+                                if ui.small_button(format!("升级到 v{}", d.version)).clicked() {
+                                    *action = Some(Go::UpgradeExternal(
+                                        id.to_owned(),
+                                        d.version.clone(),
+                                    ));
+                                }
+                            });
+                        });
+                }
+            }
+
+            ui.add_space(6.);
+            ui.horizontal_wrapped(|ui| {
+                ui.weak(format!("输入记录（{}）：", inputs.len()));
+                if inputs.is_empty() {
+                    ui.weak("尚未连入卡片（在画布上拖圆点连入本卡）");
+                }
+                for inp in inputs {
+                    let title = g.find(inp).map(|c| c.title.as_str()).unwrap_or(inp);
+                    if link(ui, title) {
+                        *action = Some(Go::Open(inp.clone()));
+                    }
+                }
+            });
+            if let Some(d) = def {
+                if let Some(missing) = external::missing_input_hint(d, inputs.len()) {
+                    ui.colored_label(p.warn, missing);
+                }
+            }
+
+            // 可编辑参数区
+            let param_keys: Vec<(String, String)> = if let Some(d) = def {
+                d.parameters
+                    .iter()
+                    .map(|sp| (sp.key.clone(), sp.label.clone()))
+                    .collect()
+            } else {
+                inst.parameters
+                    .keys()
+                    .map(|k| (k.clone(), k.clone()))
+                    .collect()
+            };
+            if !param_keys.is_empty() {
+                ui.add_space(4.);
+                let draft_id = ui.make_persistent_id((
+                    "ext-params-draft", db.project.as_ref().map(|p| &p.id), id,
+                    &inst.definition_version, &inst.parameters
+                ));
+                let mut edits: BTreeMap<String, String> = ui
+                    .data(|d| d.get_temp::<BTreeMap<String, String>>(draft_id))
+                    .unwrap_or_else(|| {
+                        param_keys
+                            .iter()
+                            .map(|(k, _)| {
+                                let v = inst
+                                    .parameters
+                                    .get(k)
+                                    .map(serde_json::Value::to_string)
+                                    .unwrap_or_default();
+                                (k.clone(), v)
+                            })
+                            .collect()
+                    });
+                ui.collapsing("参数配置", |ui| {
+                    for (k, lbl) in &param_keys {
+                        let entry = edits.entry(k.clone()).or_default();
+                        ui.horizontal(|ui| {
+                            ui.weak(format!("{lbl} ({k})"));
+                            ui.add(
+                                egui::TextEdit::singleline(entry)
+                                    .desired_width(220.)
+                                    .hint_text("输入数字、JSON 或文字"),
+                            );
+                        });
+                    }
+                    if ui.small_button("保存参数（需重新计算生效）").clicked() {
+                        let parsed: BTreeMap<String, serde_json::Value> = edits
+                            .iter()
+                            .map(|(k, raw)| {
+                                let val = serde_json::from_str::<serde_json::Value>(raw.trim())
+                                    .unwrap_or_else(|_| serde_json::Value::String(raw.clone()));
+                                (k.clone(), val)
+                            })
+                            .collect();
+                        *action = Some(Go::SetExternalParams(id.to_owned(), parsed));
+                    }
+                });
+                ui.data_mut(|d| d.insert_temp(draft_id, edits));
+            }
+
+            ui.add_space(6.);
+            ui.horizontal_wrapped(|ui| {
+                if theme::primary_button(
+                    ui,
+                    if stale {
+                        "复制重算任务给外部 AI"
+                    } else {
+                        "复制计算任务给外部 AI"
+                    },
+                )
+                .on_hover_text("生成含当前输入指纹（input_digest）的任务 JSON 与提示词，仅复制不自动执行")
+                .clicked()
+                {
+                    *action = Some(Go::CopyExternalTask(id.to_owned()));
+                }
+                if ui
+                    .button("在审阅箱导入结果")
+                    .on_hover_text("打开统一审阅箱粘贴或拖入外部脚本返回的结果 JSON")
+                    .clicked()
+                {
+                    *action = Some(Go::OpenInboxPaste);
+                }
+                ui.weak(format!("当前输入指纹 {}", &current_digest[..12]));
+            });
+        });
+
+    ui.add_space(10.);
+    if let Some(res) = &inst.result {
+        if stale {
+            Frame::NONE
+                .fill(p.warn_bg)
+                .stroke(Stroke::new(1., p.warn))
+                .corner_radius(6)
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.label(
+                        text(
+                            format!(
+                                "输入或参数已变化（旧结果指纹 {} → 当前 {}）。下方保留上次已确认结果快照，请复制重算任务更新。",
+                                &res.input_digest.chars().take(12).collect::<String>(),
+                                &current_digest[..12]
+                            ),
+                            12.5,
+                        )
+                        .color(p.ink),
+                    );
+                });
+            ui.add_space(6.);
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(text("派生计算结果 · 非正式判定", 13.).strong().color(p.flow));
+            ui.weak(format!(
+                "状态：{} · 脚本：{} · 指纹：{}",
+                res.status.label(),
+                res.script_version,
+                res.input_digest.chars().take(12).collect::<String>()
+            ));
+        });
+        if !res.summary.trim().is_empty() {
+            ui.add_space(4.);
+            crate::math::show_rich_math_text(ui, &res.summary, 15.);
+        }
+        if let Some(reason) = &res.missing_reason {
+            if !reason.trim().is_empty() {
+                ui.colored_label(p.warn, format!("缺失说明：{reason}"));
+            }
+        }
+        if let Some(src) = crate::views::external_result::show(ui, store, g, res) {
+            *action = Some(Go::Open(src));
+        }
+        ui.add_space(6.);
     }
 }
 

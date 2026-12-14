@@ -25,6 +25,7 @@ $Files = @(
     "references\cards.md",
     "references\experiment-report.md",
     "references\canvas.md",
+    "references\external-functions.md",
     "references\relations.md",
     "references\replay.md",
     "scripts\paired_labels.py"

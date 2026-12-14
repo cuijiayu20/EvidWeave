@@ -37,8 +37,8 @@ pub(crate) fn read_text_file_strip_bom(path: &str) -> Result<String, String> {
     Ok(text.trim_start_matches('\u{feff}').to_owned())
 }
 
-const USAGE: &str = "rc-cli ai --help                               # 卡片、计算图与项目总览
-rc-cli ai <项目> list|get <ID>|overview|preview @plan.json|apply @plan.json [--json]
+const USAGE: &str = "rc-cli ai --help                               # 卡片、外部功能卡、计算图与项目总览
+rc-cli ai <项目> list|get <ID>|defs|task <卡片ID>|overview|preview @plan.json|apply @plan.json [--json]
 rc-cli guide                                    # 查看项目操作示例和命令说明
 rc-cli canvas <项目> list|get <卡片ID>|preview @plan.json|apply @plan.json [--space 空间目录] [--json]
 rc-cli inspect <项目或空间目录> [--json]         # 导出项目概览、版本研究链与差异摘要
@@ -148,18 +148,20 @@ fn resolved(path: &Path) -> Result<PathBuf, String> {
     Ok(resolved(parent)?.join(path.file_name().ok_or("无效目标路径")?))
 }
 
-const AI_HELP:&str=r#"研脉 · 卡片、画布与项目总览
+const AI_HELP:&str=r#"研脉 · 卡片、画布、外部功能卡与项目总览
   rc-cli ai <项目> list [--search 关键词]  查找卡片与分类
-  rc-cli ai <项目> get <ID>                查看报告、正文、来源、关系、计算图和梯度
+  rc-cli ai <项目> get <ID>                查看报告、正文、来源、关系、计算图、外部功能卡与梯度
+  rc-cli ai <项目> defs                    查看当前项目已注册的外部功能卡定义
+  rc-cli ai <项目> task <卡片ID>           生成外部功能卡计算任务与 input_digest
   rc-cli ai <项目> overview                获取项目总览及配置
   rc-cli ai <项目> example --json           预览示例计划，空白演示项目另含三种画布和分类归档
   rc-cli ai <项目> preview @plan.json      预览，校验后不写入
   rc-cli ai <项目> apply @plan.json        按 revision 原子提交
   rc-cli overview <项目>                   查看总览
 可加 --json 读取完整数据。ai 子命令可加 --space <目录>。
-计划字段为 revision 和 steps。允许 card、record、computation、overview、reset_overview。
+计划字段为 revision 和 steps。允许 card、record、computation、overview、reset_overview、register_function、create_external、set_external_params、upgrade_external、external_result。
 画布支持 create、place、connect、label、group、synthesize、spread、remove。顶层 scene 选 mixed、reasoning 或 lab，子层指定 parent。
-示例见 skills/evidweave-cli/references/plan.md。"#;
+示例见 skills/evidweave-cli/references/plan.md 与 external-functions.md。"#;
 fn show_ai(v:&serde_json::Value,json:bool){
     if json {println!("{}",serde_json::to_string_pretty(v).unwrap());return}
     if let Some(stats)=v.get("stats"){
@@ -248,6 +250,8 @@ fn run(args: &[String]) -> Result<bool, String> {
             let st=&db.project.as_ref().unwrap().studio;
             let result=match (action.as_str(),rest){
                 ("example",[])=>plan::example(&db,st)?,
+                ("defs",[])=>plan::external_defs(&db,st),
+                ("task",[id])=>plan::external_task(&db,&space,st,id)?,
                 ("overview",[])=>plan::dashboard(&db,&rc_core::studio::Library::new(&db,&space,st),st),
                 ("list",[])=>plan::inspect(&db,&space,st,None)?,
                 ("list", [flag,term]) if flag=="--search"=>{

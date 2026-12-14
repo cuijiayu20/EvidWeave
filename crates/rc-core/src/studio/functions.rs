@@ -325,6 +325,9 @@ fn sources(db: &Db, id: &Id) -> Vec<Id> {
     }
 }
 pub fn report(db: &Db, g: &Library, st: &Studio, id: &str) -> Table {
+    if st.external_instances.contains_key(id) {
+        return external::preview_table(db, st, id);
+    }
     let kind = st.tool(id);
     let inputs = st.functions.get(id).map(Vec::as_slice).unwrap_or_default();
     if inputs.is_empty() {

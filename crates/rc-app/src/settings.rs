@@ -36,6 +36,12 @@ pub struct Preferences {
     pub recent_projects: std::collections::BTreeMap<PathBuf, String>,
     // ID and question tab per local project. Titles and data stay in the project.
     pub resume: std::collections::BTreeMap<PathBuf, (String, usize)>,
+    // Remember user's secondary sidebar width and collapse preference per view kind.
+    pub sidebar_width: Option<f32>,
+    pub sidebar_list_open: Option<bool>,
+    pub sidebar_detail_open: Option<bool>,
+    // Pinned sub-canvas card IDs per local project (closing a tab only unpins it).
+    pub pinned_canvases: std::collections::BTreeMap<PathBuf, Vec<String>>,
 }
 pub fn user_home_dir() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]

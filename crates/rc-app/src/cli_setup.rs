@@ -41,6 +41,13 @@ const COMMAND: &str = if cfg!(windows) {
     "rc-cli"
 };
 
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn is_enabled() -> bool {
+    user_install()
+        .and_then(|install| install.state())
+        .is_ok_and(|state| matches!(state, State::On | State::Manual))
+}
+
 fn user_install() -> Result<Install<impl SearchPath>> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let root = exe.parent().ok_or("找不到研脉的安装目录。")?;

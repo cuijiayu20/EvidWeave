@@ -172,18 +172,36 @@ impl App {
                     #[cfg(target_os = "macos")]
                     ui.add_space(78. / ui.ctx().zoom_factor());
                     ui.spacing_mut().item_spacing.x = 7.;
-                    if icon(ui, 0, true, "显示或收起左栏") {
-                        self.rail_hidden = !self.rail_hidden;
+                    if icon(
+                        ui,
+                        0,
+                        true,
+                        &format!("显示或收起左栏  {}", theme::shortcut("B")),
+                    ) {
+                        self.toggle_sidebar();
                     }
                     if icon(
                         ui,
                         -1,
                         !self.nav.past.is_empty() || !self.trail.is_empty(),
-                        "后退",
+                        if cfg!(target_os = "macos") {
+                            "后退  ⌘["
+                        } else {
+                            "后退  Alt+←"
+                        },
                     ) {
                         self.travel(false);
                     }
-                    if icon(ui, 1, !self.nav.future.is_empty(), "前进") {
+                    if icon(
+                        ui,
+                        1,
+                        !self.nav.future.is_empty(),
+                        if cfg!(target_os = "macos") {
+                            "前进  ⌘]"
+                        } else {
+                            "前进  Alt+→"
+                        },
+                    ) {
                         self.travel(true);
                     }
                     ui.add_space(6.);
@@ -256,27 +274,20 @@ impl App {
                     });
                     ui.menu_button(title("视图"), |ui| {
                         ui.set_min_width(189.);
+                        let open = self.sidebar_is_open();
                         if ui
-                            .button(if self.rail_hidden {
-                                "显示左栏"
-                            } else {
-                                "收起左栏"
-                            })
+                            .button(format!(
+                                "{}    {}",
+                                if open { "收起左栏" } else { "显示左栏" },
+                                theme::shortcut("B")
+                            ))
                             .clicked()
                         {
-                            self.rail_hidden = !self.rail_hidden;
+                            self.toggle_sidebar();
                             ui.close();
                         }
-                        if ui
-                            .button(if self.nav_folded {
-                                "展开左侧导航"
-                            } else {
-                                "收起左侧导航"
-                            })
-                            .clicked()
-                        {
-                            self.nav_folded = !self.nav_folded;
-                            self.rail_hidden = false;
+                        if project && ui.button("刷新项目    F5").clicked() {
+                            self.refresh_cards(ui);
                             ui.close();
                         }
                         if ui.button("空间总览").clicked() {

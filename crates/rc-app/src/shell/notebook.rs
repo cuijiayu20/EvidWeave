@@ -280,15 +280,32 @@ impl App {
         if !self.in_notebook() || egui::Popup::is_any_open(ui.ctx()) {
             return;
         }
+        let typing = ui.ctx().text_edit_focused();
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
-            self.rail_hidden = false;
-            if self.in_studio(){
-                if !self.desk.is_inside() && self.desk.mode==super::studio::Mode::Home{self.desk.change(super::studio::Mode::Lab);}
-                self.desk.focus_search=true;
-            }else{self.book.focus_search=true;}
+            if self.in_studio() {
+                if self.desk.has_catalog() {
+                    self.set_sidebar_open(true);
+                    self.desk.focus_search = true;
+                } else if self.desk.mode == super::studio::Mode::Results
+                    || self.desk.mode.collection()
+                {
+                    self.desk.focus_search = true;
+                } else {
+                    self.open_palette();
+                }
+            } else {
+                self.set_sidebar_open(true);
+                self.book.focus_search = true;
+            }
         }
-        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
-            self.jump_from_tree(new_experiment());
+        if !typing && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
+            if self.in_studio() && self.desk.has_catalog() {
+                self.desk.trigger_new_note();
+            } else if self.in_studio() && self.desk.mode == super::studio::Mode::Samples {
+                self.desk.trigger_new_sample();
+            } else {
+                self.jump_from_tree(new_experiment());
+            }
         }
     }
     pub(super) fn book_side(&mut self, ui: &mut Ui) {

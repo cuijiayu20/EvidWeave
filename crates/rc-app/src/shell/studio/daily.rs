@@ -14,7 +14,9 @@ impl App {
         let Some((store, db)) = &self.project else {
             return;
         };
-        let next = if self.in_studio() {
+        let next = if let Some((_, id)) = &self.sheet {
+            Some((id.clone(), 0))
+        } else if self.in_studio() {
             if let Some(card) = self.desk.reader.as_ref() {
                 Some((card.clone(), 0))
             } else if self.desk.mode == Mode::Study {
@@ -32,9 +34,17 @@ impl App {
         let Some((id, tab)) = next else {
             return;
         };
+        let in_studio = db
+            .project
+            .as_ref()
+            .is_some_and(|p| p.studio.names.contains_key(&id) || p.studio.documents.contains_key(&id));
         if !(db.experiments.contains_key(&id)
             || db.questions.contains_key(&id)
-            || db.versions.contains_key(&id))
+            || db.versions.contains_key(&id)
+            || db.baselines.contains_key(&id)
+            || db.cards.contains_key(&id)
+            || db.materials.contains_key(&id)
+            || in_studio)
         {
             return;
         }
@@ -73,17 +83,41 @@ fn needs_check(db: &Db, id: &str) -> bool {
 impl Desk {
     pub(super) fn daily_start(&mut self, ui: &mut Ui, db: &Db, g: &Library, o: &api::Overview) {
         let p = Palette::from_ui(ui);
-        let last = self.resume.as_ref().filter(|(id, _)| g.find(id).is_some());
+        let st = db.project.as_ref().map(|p| &p.studio);
+        let last = self
+            .resume
+            .as_ref()
+            .filter(|(id, _)| g.find(id).is_some() || db.materials.contains_key(id));
         let picked = last
             .cloned()
             .or_else(|| o.recent.first().cloned().map(|s| (s, 0)))
-            .or_else(|| db.questions.keys().next().cloned().map(|s| (s, 0)));
+            .or_else(|| db.questions.keys().next().cloned().map(|s| (s, 0)))
+            .or_else(|| db.baselines.keys().next().cloned().map(|s| (s, 0)))
+            .or_else(|| {
+                st.and_then(|s| {
+                    s.names
+                        .keys()
+                        .chain(s.documents.keys())
+                        .find(|id| g.find(id).is_some())
+                        .cloned()
+                })
+                .map(|s| (s, 0))
+            })
+            .or_else(|| db.cards.keys().next().cloned().map(|s| (s, 0)))
+            .or_else(|| db.phenomena.keys().next().cloned().map(|s| (s, 0)))
+            .or_else(|| db.hypotheses.keys().next().cloned().map(|s| (s, 0)))
+            .or_else(|| db.anomalies.keys().next().cloned().map(|s| (s, 0)));
         let pending = o
             .recent
             .iter()
             .filter(|id| needs_check(db, id))
             .collect::<Vec<_>>();
         let any = picked.as_ref().and_then(|(id, _)| g.find(id));
+        let material = if any.is_none() {
+            db.materials.values().next()
+        } else {
+            None
+        };
         theme::card_frame(&p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -91,7 +125,7 @@ impl Desk {
                     text(
                         if last.is_some() {
                             "继续上次研究"
-                        } else if any.is_some() {
+                        } else if any.is_some() || material.is_some() {
                             "最近研究"
                         } else {
                             "开始研究"
@@ -150,14 +184,60 @@ impl Desk {
                 };
                 ui.add(egui::Label::new(text(summary, 13.).color(p.muted)).truncate())
                     .on_hover_text(summary);
+            } else if let Some(mat) = material {
+                let mat_label = Path::new(&mat.path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&mat.path);
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - 130.).max(96.);
+                    let (area, title) = ui.allocate_exact_size(vec2(w, 32.), Sense::click());
+                    cell(ui, area, mat_label, 18., p.ink);
+                    let title = title.on_hover_text(&mat.path);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if theme::primary_button(ui, "查看材料  →").clicked() || title.clicked() {
+                            self.action = Some(Go::Page(Page::Submissions));
+                        }
+                    });
+                });
+                ui.label(
+                    text(
+                        format!("已导入 {} 份材料，可随时写自由笔记或补充实验记录", db.materials.len()),
+                        13.,
+                    )
+                    .color(p.muted),
+                );
             } else {
-                ui.label(text("从研究问题、已有模型或一份运行记录开始", 18.).strong());
+                ui.label(text("先记下一条想法，或把项目交给外部 AI 整理", 18.).strong());
+                ui.add_space(4.);
+                ui.horizontal_wrapped(|ui| {
+                    if theme::primary_button(ui, "复制项目指令")
+                        .on_hover_text("复制 $evidweave-cli 与项目路径，贴给 Codex 开始整理")
+                        .clicked()
+                    {
+                        self.action = Some(Go::CopyProjectPrompt);
+                    }
+                    if ui.button("＋ 写自由笔记").clicked() {
+                        self.action = Some(Go::NewNote);
+                    }
+                    #[cfg(any(windows, target_os = "macos"))]
+                    if !self.cli_enabled && link(ui, "前往设置开启命令行") {
+                        self.action = Some(Go::OpenCliSettings);
+                    }
+                });
+                ui.add_space(2.);
                 ui.horizontal_wrapped(|ui| {
                     if link(ui, "新建研究问题") {
                         self.action = Some(Go::Mode(Mode::Study));
                     }
+                    ui.weak("·");
                     if link(ui, "添加基线模型") {
                         self.action = Some(Go::Tree(View::Versions));
+                    }
+                    ui.weak("·");
+                    if link(ui, "打开独立示例项目") {
+                        self.action = Some(Go::Demo);
                     }
                 });
             }
@@ -205,12 +285,30 @@ impl Desk {
             ui.weak(format!("{} 项", items.len()));
             ui.separator();
             let n = self.compare_picks.len();
+            let existing = db.project.as_ref().and_then(|proj| {
+                let scopes = compare_scopes_for(
+                    db,
+                    &self.compare_picks,
+                    self.view_version.as_deref(),
+                    self.compare_scope.as_ref(),
+                );
+                find_existing_compare(g, &proj.studio, Scene::Lab, None, &self.compare_picks, &scopes)
+            });
+            let compare_label = if existing.is_some() {
+                format!("打开比较卡 ({n})")
+            } else {
+                format!("创建比较卡 ({n})")
+            };
             if ui
-                .add_enabled(n >= 2, Button::new(format!("比较所选 ({n})")))
+                .add_enabled(n >= 2, Button::new(compare_label))
                 .on_disabled_hover_text("请勾选至少两项实验")
                 .clicked()
             {
-                self.action = Some(Go::Pair(self.compare_picks.clone()));
+                if let Some(key) = existing {
+                    self.action = Some(Go::OpenCompareCard(key, self.compare_picks.clone()));
+                } else {
+                    self.action = Some(Go::Pair(self.compare_picks.clone()));
+                }
             }
             if n > 0 && ui.button("清空").clicked() {
                 self.compare_picks.clear();
@@ -251,6 +349,24 @@ impl Desk {
             .filter(|k| items.iter().any(|(id, _)| id == *k))
             .unwrap_or(&items[0].0)
             .clone();
+        let can_key = !ui.ctx().text_edit_focused()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.memory(|m| m.top_modal_layer().is_none());
+        if can_key {
+            let pos = items.iter().position(|(id, _)| id == &active).unwrap_or(0);
+            for (key, step) in [(Key::ArrowUp, -1isize), (Key::ArrowDown, 1isize)] {
+                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+                    let next = pos.saturating_add_signed(step).min(items.len().saturating_sub(1));
+                    if let Some((id, _)) = items.get(next) {
+                        self.preview = Some(id.clone());
+                        self.reveal_preview = true;
+                    }
+                }
+            }
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                self.action = Some(Go::Jump(Jump::ExperimentResults(active.clone())));
+            }
+        }
         let mut show = |ui: &mut Ui| {
             ui.allocate_ui_with_layout(vec2(list_w, list_h), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(list_w);
@@ -328,11 +444,64 @@ impl Desk {
                                 12.5,
                                 p.muted,
                             );
+                            if chosen && self.reveal_preview {
+                                row.scroll_to_me(Some(Align::Center));
+                                self.reveal_preview = false;
+                            }
                             if row.double_clicked() {
                                 self.action = Some(Go::Jump(Jump::ExperimentResults(id.clone())));
                             } else if row.clicked() && !tick.changed() {
                                 self.preview = Some(id.clone());
                             }
+                            row.context_menu(|ui| {
+                                ui.set_min_width(148.);
+                                if ui.button("查看指标明细").clicked() {
+                                    self.action = Some(Go::Jump(Jump::ExperimentResults(id.clone())));
+                                    ui.close();
+                                }
+                                if ui.button("编辑实验").clicked() {
+                                    self.action =
+                                        Some(Go::Jump(Jump::EditTree(TreeEdit::Record(id.clone()))));
+                                    ui.close();
+                                }
+                                if ui.button("关联版本和运行").clicked() {
+                                    self.action =
+                                        Some(Go::Jump(Jump::EditExperimentLinks(id.clone())));
+                                    ui.close();
+                                }
+                                if ui.button("记录失败样例").clicked() {
+                                    self.action = Some(Go::Sample(
+                                        id.clone(),
+                                        self.view_version.clone(),
+                                    ));
+                                    ui.close();
+                                }
+                                if ui.button("打开实验卡").clicked() {
+                                    self.action = Some(Go::Related(
+                                        id.clone(),
+                                        self.view_version.clone(),
+                                    ));
+                                    ui.close();
+                                }
+                                ui.menu_button("复制上下文", |ui| {
+                                    ui.set_min_width(188.);
+                                    for task in crate::cli_panel::CopyTask::ALL {
+                                        if ui.button(task.label()).clicked() {
+                                            self.action = Some(Go::CopyContext(vec![id.clone()], task));
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                                ui.separator();
+                                let picked = self.compare_picks.contains(id);
+                                if ui
+                                    .button(if picked { "移出比较" } else { "加入比较" })
+                                    .clicked()
+                                {
+                                    toggle(&mut self.compare_picks, id, true);
+                                    ui.close();
+                                }
+                            });
                             if row.hovered() {
                                 row.on_hover_text(&exp.title);
                             }
@@ -373,6 +542,9 @@ impl Desk {
             if link(ui, "指标明细") {
                 self.action = Some(Go::Jump(Jump::ExperimentResults(id.into())));
             }
+            if ui.button("编辑").clicked() {
+                self.action = Some(Go::Jump(Jump::EditTree(TreeEdit::Record(id.into()))));
+            }
             if ui.button("关联运行").clicked() {
                 self.action = Some(Go::Jump(Jump::EditExperimentLinks(id.into())));
             }
@@ -382,6 +554,15 @@ impl Desk {
             if ui.button("打开实验卡").clicked() {
                 self.action = Some(Go::Related(id.into(), version.map(str::to_owned)));
             }
+            ui.menu_button("复制上下文", |ui| {
+                ui.set_min_width(188.);
+                for task in crate::cli_panel::CopyTask::ALL {
+                    if ui.button(task.label()).clicked() {
+                        self.action = Some(Go::CopyContext(vec![id.to_owned()], task));
+                        ui.close();
+                    }
+                }
+            });
         });
         let questions = db
             .links
@@ -602,5 +783,94 @@ mod tests {
         }
         assert_eq!(app.desk.compare_picks.len(), 2);
         assert!(app.desk.preview.is_none());
+    }
+
+    #[test]
+    fn keyboard_arrows_switch_experiment_preview_and_material_only_project_is_non_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new(
+            &ctx,
+            Options {
+                space: Some(dir.path().to_owned()),
+                demo: true,
+                page: Some(crate::StartPage::Work(Page::Overview)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        app.desk.change(Mode::Results);
+        let run_frame = |app: &mut App, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(985., 760.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| app.content(ui));
+                },
+            )
+        };
+        run_frame(&mut app, vec![]);
+        run_frame(
+            &mut app,
+            vec![egui::Event::Key {
+                key: Key::ArrowDown,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        let second = app.desk.preview.clone().expect("arrow down selects second row");
+        run_frame(
+            &mut app,
+            vec![egui::Event::Key {
+                key: Key::ArrowUp,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        let first = app.desk.preview.clone().expect("arrow up returns to first row");
+        assert_ne!(first, second);
+
+        // Material-only project must NOT stay in empty onboarding state.
+        let dir2 = tempfile::tempdir().unwrap();
+        let (space, _) = Store::init_space(dir2.path(), "材料项目").unwrap();
+        let (store, mut db) =
+            workspace::create_project(&space, &dir2.path().join("mat_p"), "纯材料课题").unwrap();
+        let mat = rc_core::Material {
+            id: "mat_1".into(),
+            kind: rc_core::MaterialKind::Folder,
+            path: "papers/survey.pdf".into(),
+            snapshot_hash: String::new(),
+        };
+        store.save(&mat).unwrap();
+        db.put(mat);
+        let pid = db.project.as_ref().unwrap().id.clone();
+        let mut app2 = App::new(
+            &ctx,
+            Options {
+                space: Some(dir2.path().to_owned()),
+                page: Some(crate::StartPage::Work(Page::Overview)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        app2.run(Action::Project(pid)).unwrap();
+        let out = run_frame(&mut app2, vec![]);
+        let texts: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t == "查看材料  →"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "复制项目指令"));
     }
 }

@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.1.0/EvidWeave-2.1.0-Windows-x64-Setup.exe"><strong>Windows x64 · EXE</strong></a> ·
-  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.1.0/EvidWeave-2.1.0-macOS-arm64.dmg"><strong>macOS Apple Silicon · DMG</strong></a> ·
+  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.2.0/EvidWeave-2.2.0-Windows-x64-Setup.exe"><strong>Windows x64 · EXE</strong></a> ·
+  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.2.0/EvidWeave-2.2.0-macOS-arm64.dmg"><strong>macOS Apple Silicon · DMG</strong></a> ·
   <a href="#安装">安装</a> · <a href="#将-cli-加入-path">CLI 加入 PATH</a> · <a href="#试用示例">试用示例</a> ·
   <a href="#接入-codex">接入 Codex</a> · <a href="docs/guide.md">使用手册</a> ·
   <a href="CHANGELOG.md">更新记录</a>
@@ -23,11 +23,19 @@
 
 训练和评测继续用你自己的脚本。研脉在本地保存研究记录，可以单独使用，也可以让 Codex 通过随附的 `rc-cli` 读取项目、整理卡片。
 
+## 从哪里开始
+
+左侧三个入口分别是**总览、研究库、画布**。新建项目后可以先写一条笔记，或将运行记录、日志和图片拖入窗口。建立模型、实验和假设的顺序由你决定。多个项目可在一个工作空间里切换。旧版的领域与理想模型、统计分析、结论与决策在「研究库 → 全部视图」。
+
+- **左屏用 Codex，右屏看研脉。** 右键复制卡片上下文，带上所选记录和模型版本。外部写入后，研脉提示哪些记录发生变化。需要先核对时，把计划粘贴到左下角「导入与审阅」，查看具体字段和正文再决定是否采纳。
+- **对着证据写笔记。** 在阅读标签上右键选择「在右栏对照打开」。画布下方提供选择、平移、连线、笔记、缩放与撤销。按 F1 查当前操作。
+- **让外部 AI 定义可复用的分析。** 先用六种内置功能卡。需要自定义统计时，在功能卡栏导入定义，连接实验，复制计算任务。外部脚本计算后交回表格、曲线或样本，研脉核对来源和输入指纹。改变参数后上次结果仍可查看，并标记待重算。[外部功能卡协议和两个示例](skills/evidweave-cli/references/external-functions.md)
+
 ## 继续上次的研究
 
 打开「项目总览」，从上次的实验、问题或版本继续。点「待核对实验」查缺测版本、对照条件和代码差异。每个项目单独记住上次查看的记录。
 
-在「实验记录」单击一项，右侧会列出实际运行、登记版本、代码改动、指标和关联假设。点版本名查看完整报告，点「结构与源码」定位组件。勾选两项或多项实验，点「比较所选」。窄窗口中详情移到列表下方。
+在「实验记录」单击一项，右侧会列出实际运行、登记版本、代码改动、指标和关联假设。点版本名查看完整报告，点「结构与源码」定位组件。勾选两项或多项实验，点「创建比较卡」或「打开比较卡」。窄窗口中详情移到列表下方。
 
 <img src="docs/images/experiment-review.png" alt="实验列表和同一窗口中的实际运行、代码与评测详情，使用长文本推理模拟数据" width="100%">
 
@@ -74,14 +82,14 @@
 
 ## 安装
 
-- **Windows x64**　下载 [安装程序 EXE](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.1.0/EvidWeave-2.1.0-Windows-x64-Setup.exe)，退出旧版后运行，从桌面或开始菜单打开研脉。
-- **macOS · Apple Silicon**　打开 [磁盘映像 DMG](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.1.0/EvidWeave-2.1.0-macOS-arm64.dmg)，将研脉拖到「应用程序」，从那里启动。
+- **Windows x64**　下载 [安装程序 EXE](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.2.0/EvidWeave-2.2.0-Windows-x64-Setup.exe)，退出旧版后运行，从桌面或开始菜单打开研脉。
+- **macOS · Apple Silicon**　打开 [磁盘映像 DMG](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.2.0/EvidWeave-2.2.0-macOS-arm64.dmg)，将研脉拖到「应用程序」，从那里启动。
 
 首次打开时，跟随高亮区域点「下一步」。按 `Esc` 跳过，随时可从「帮助 → 重新开始新手引导」重看。按 `F1` 搜索使用手册。
 
 从「文件 → 新建空间」选择保存位置，再新建或关联项目。左上角可以切换项目。需要给项目树留出空间时，拖动左栏分隔条或点「收起导航」。进入子卡片后，点击顶部路径中的名称返回任意上级。
 
-升级前请导出空间备份，另行保存外链文件、源码仓库、原始运行目录和模型权重。Windows 包未做商业代码签名，Mac 包使用本地签名，未经 Apple 公证。[发布页](https://github.com/cuijiayu20/EvidWeave/releases/tag/v2.1.0)另提供 ZIP 包和 `SHA256SUMS.txt`。
+升级前请导出空间备份，另行保存外链文件、源码仓库、原始运行目录和模型权重。Windows 包未做商业代码签名，Mac 包使用本地签名，未经 Apple 公证。[发布页](https://github.com/cuijiayu20/EvidWeave/releases/tag/v2.2.0)另提供 ZIP 包和 `SHA256SUMS.txt`。
 
 ### 将 CLI 加入 PATH
 
@@ -102,7 +110,7 @@ rc-cli ai "$HOME/EvidWeave-Demo/projects/long-context-demo" get mv_a2 --json
 
 ## 接入 Codex
 
-1. [下载配套技能](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.1.0/evidweave-cli-2.1.0.zip)，把解压后的 `evidweave-cli` 文件夹放进 Codex 的技能目录。默认位置为 Windows 的 `%USERPROFILE%\.codex\skills` 或 macOS 的 `~/.codex/skills`。重新打开 Codex 会话。
+1. [下载配套技能](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.2.0/evidweave-cli-2.2.0.zip)，把解压后的 `evidweave-cli` 文件夹放进 Codex 的技能目录。默认位置为 Windows 的 `%USERPROFILE%\.codex\skills` 或 macOS 的 `~/.codex/skills`。重新打开 Codex 会话。
 2. 从研脉「设置 → 命令行与 AI」复制项目路径。需要核对代码时，同时提供模型仓库的位置。若 Codex 找不到命令，可直接提供 `rc-cli` 的完整路径。
 3. 选择下面一段交给 Codex，把方括号内的内容替换成你的项目资料。
 
@@ -137,7 +145,7 @@ rc-cli ai . overview --json
 rc-cli ai . preview "@plan.json" --json
 ```
 
-确认预览后运行 `rc-cli ai . apply "@plan.json" --json`。如果项目已经变化，重新读取受影响的卡片并合并改动。回到桌面端，从总览标题菜单选择「刷新卡片与总览」。
+确认预览后运行 `rc-cli ai . apply "@plan.json" --json`。如果项目已经变化，重新读取受影响的卡片并合并改动。桌面端会提示「外部更新」，点击可定位。未看到变化时按 F5 刷新。
 
 </details>
 

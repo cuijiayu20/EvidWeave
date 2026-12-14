@@ -92,6 +92,66 @@ impl App {
         }
     }
 
+    fn space_entries(&self, ui: &mut Ui) -> Option<Action> {
+        let mut action = None;
+        ui.set_max_width(300.);
+        if let Some(space) = &self.space_db.space {
+            ui.weak(format!("当前工作空间 · {}", space.name));
+            ui.separator();
+        }
+        for &page in WORKSPACE_PAGES {
+            if !matches!(page, Page::Settings | Page::Backup)
+                && ui.selectable_label(self.page == page, page.name()).clicked()
+            {
+                action = Some(Action::Page(page));
+            }
+        }
+        ui.separator();
+        for kind in [
+            DialogKind::NewSpace,
+            DialogKind::OpenSpace,
+            DialogKind::Register,
+            DialogKind::Migrate,
+        ] {
+            if ui.button(kind.title()).clicked() {
+                action = Some(Action::Dialog(kind));
+            }
+        }
+        if action.is_some() {
+            ui.close();
+        }
+        action
+    }
+
+    pub(super) fn space_picker(&mut self, ui: &mut Ui) {
+        let p = theme::Palette::from_ui(ui);
+        let name = self
+            .space_db
+            .space
+            .as_ref()
+            .map_or("工作空间", |s| s.name.as_str())
+            .to_owned();
+        let mut action = None;
+        let max_w = (ui.available_width() * 0.2).clamp(64., 165.);
+        let w = theme::crumb_width(ui, &format!("{name}  ▾"), 13.5, max_w);
+        let hit = ui
+            .add_sized(
+                vec2(w, 26.),
+                Button::new(theme::text(format!("{name} ▾"), 13.5).color(p.muted))
+                    .frame(false)
+                    .truncate(),
+            )
+            .on_hover_text(format!("工作空间 · {name}\n查看跨项目问题、收集箱或切换空间"));
+        egui::Popup::menu(&hit).show(|ui| {
+            if let Some(target) = self.space_entries(ui) {
+                action = Some(target);
+            }
+        });
+        if let Some(action) = action {
+            self.dispatch(action);
+        }
+    }
+
     fn project_entries(&self, ui: &mut Ui) -> Option<Action> {
         let current = self.project.as_ref().and_then(|(_, db)| db.project.as_ref());
         let mut action = None;
@@ -99,19 +159,30 @@ impl App {
         for (id, name) in &self.titles {
             let selected = current.is_some_and(|p| p.id == *id);
             if ui.selectable_label(selected, name).clicked() {
-                action = Some(if selected { Action::Page(Page::Overview) }
-                    else { Action::Project(id.clone()) });
+                action = Some(if selected {
+                    Action::Page(Page::Overview)
+                } else {
+                    Action::Project(id.clone())
+                });
             }
         }
         ui.separator();
         if ui.button("新建项目").clicked() {
             action = Some(Action::Dialog(DialogKind::NewProject));
         }
+        if ui.button("添加已有项目").clicked() {
+            action = Some(Action::Dialog(DialogKind::Register));
+        }
         if self.project.is_some() {
+            ui.separator();
             if let Some((_, db)) = &self.project {
-                let count=db.method_maps.values().filter(|m|!crate::views::tree_names::has_parent(db,m)).count();
-                if count>0 && ui.button(format!("整理归属（{count} 张图）")).clicked() {
-                    action=Some(Action::OrganizeMaps);
+                let count = db
+                    .method_maps
+                    .values()
+                    .filter(|m| !crate::views::tree_names::has_parent(db, m))
+                    .count();
+                if count > 0 && ui.button(format!("整理归属（{count} 张图）")).clicked() {
+                    action = Some(Action::OrganizeMaps);
                 }
             }
             for (title, page) in [
@@ -120,54 +191,51 @@ impl App {
                 ("导入与审阅", Page::Submissions),
                 ("导出成果", Page::Outputs),
             ] {
-                if ui.button(title).clicked() { action = Some(Action::Page(page)); }
-            }
-        }
-        ui.separator();
-        ui.menu_button("管理空间", |ui| {
-            if let Some(space) = &self.space_db.space {
-                ui.weak(format!("当前空间 · {}", space.name));
-                ui.separator();
-            }
-            for &page in WORKSPACE_PAGES {
-                if !matches!(page, Page::Settings | Page::Backup) && ui.button(page.name()).clicked() {
+                if ui.button(title).clicked() {
                     action = Some(Action::Page(page));
                 }
             }
-            ui.separator();
-            for kind in [DialogKind::NewSpace, DialogKind::OpenSpace, DialogKind::Register, DialogKind::Migrate] {
-                if ui.button(kind.title()).clicked() { action = Some(Action::Dialog(kind)); }
-            }
-        });
+        }
         if action.is_some() {
             ui.close();
         }
         action
     }
 
-    fn project_picker(&mut self, ui:&mut Ui) {
-        let name = self.project.as_ref().and_then(|(_, db)| db.project.as_ref())
-            .map(|p| p.name.as_str()).unwrap_or("选择或创建项目").to_owned();
+    pub(super) fn project_picker(&mut self, ui: &mut Ui) {
+        let p = theme::Palette::from_ui(ui);
+        let has_project = self.project.is_some();
+        let name = self
+            .project
+            .as_ref()
+            .and_then(|(_, db)| db.project.as_ref())
+            .map(|p| p.name.as_str())
+            .unwrap_or("选择或创建项目")
+            .to_owned();
         let mut action = None;
-        ui.horizontal(|ui|{
-            let (r,hit) = ui.allocate_exact_size(vec2(30.,34.),egui::Sense::click());
-            theme::logo(ui.painter(),r.center(),29.);
-            if hit.on_hover_text("研脉 · 回到总览").clicked() && self.project.is_some() {
-                action=Some(Action::Page(Page::Overview));
-                self.desk.change(super::studio::Mode::Home);
-                self.tree.select_section(None);
+        let max_w = (ui.available_width() * 0.24).clamp(76., 210.);
+        let w = theme::crumb_width(ui, &format!("{name}  ▾"), 13.5, max_w);
+        let hit = ui
+            .add_sized(
+                vec2(w, 26.),
+                Button::new(
+                    theme::text(format!("{name} ▾"), 13.5)
+                        .strong()
+                        .color(if has_project { p.ink } else { p.flow }),
+                )
+                .frame(false)
+                .truncate(),
+            )
+            .on_hover_text(format!("{name}\n切换项目、新建项目或导出成果"));
+        onboarding::mark(ui, onboarding::Spot::Picker, hit.rect);
+        egui::Popup::menu(&hit).show(|ui| {
+            if let Some(target) = self.project_entries(ui) {
+                action = Some(target);
             }
-            ui.spacing_mut().interact_size.y=34.;
-            ui.visuals_mut().widgets.inactive.weak_bg_fill=egui::Color32::TRANSPARENT;
-            let picker=egui::ComboBox::from_id_salt("project_picker")
-                .width(ui.available_width()-1.)
-                .truncate()
-                .selected_text(theme::text(&name,13.5).strong())
-                .show_ui(ui, |ui| if let Some(target)=self.project_entries(ui) {action=Some(target);})
-                .response.on_hover_text(format!("{name}\n切换项目、管理空间"));
-            onboarding::mark(ui,onboarding::Spot::Picker,picker.rect);
         });
-        if let Some(action) = action {self.dispatch(action);}
+        if let Some(action) = action {
+            self.dispatch(action);
+        }
     }
 
     pub(super) fn tree_home(&mut self, ui: &mut Ui) {
@@ -352,59 +420,110 @@ impl App {
             ui.ctx().request_repaint();
         }
     }
-    pub(super) fn sidebar(&mut self, ui: &mut Ui) {
-        self.project_picker(ui);
-        ui.add_space(6.);
-        let catalog=self.in_studio()&&self.desk.has_catalog();
-        let side_detail=self.page==Page::Metro || catalog || self.in_notebook()&&!self.in_studio() || self.focus.is_some();
-        let mut expanded=!self.nav_folded;
-        ui.horizontal(|ui| {
-            ui.label(theme::text("导航",12.).color(theme::Palette::from_ui(ui).muted));
-            ui.with_layout(Layout::right_to_left(Align::Center),|ui| {
-                let title=if expanded {"收起导航  ∧"}else{"展开导航  ∨"};
-                if ui.add(Button::new(theme::text(title,12.)).frame(false)).clicked(){
-                    self.nav_folded=expanded;
-                    expanded=!expanded;
-                }
-            });
-        });
-        let h=(ui.available_height()-49.).max(80.);
-        if expanded {
-            let nav_height=if side_detail {self.nav_height.unwrap_or(if ui.ctx().content_rect().height()<695.{226.}else{255.}).clamp(72.,(h-100.).max(72.))}else{h};
-            egui::ScrollArea::vertical().id_salt(("workspace_rail",self.tour.is_some()))
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-                .max_height(nav_height).auto_shrink([false,!side_detail]).show(ui,|ui|self.rail(ui));
-            if side_detail {
-                let (r,drag)=ui.allocate_exact_size(vec2(ui.available_width(),9.),egui::Sense::click_and_drag());
-                let drag=drag.on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text("拖动调整导航高度，双击收起导航");
-                let p=theme::Palette::from_ui(ui);
-                ui.painter().hline(r.x_range(),r.center().y,Stroke::new(1.,p.line));
-                ui.painter().rect_filled(egui::Rect::from_center_size(r.center(),vec2(38.,3.)),2,if drag.hovered()||drag.dragged(){p.flow}else{p.border_strong});
-                if drag.dragged(){self.nav_height=Some((nav_height+drag.drag_delta().y).clamp(72.,(h-100.).max(72.)));}
-                if drag.double_clicked(){self.nav_folded=true;}
-            }
+    pub(super) fn has_side_detail(&self) -> bool {
+        if self.project.is_none() {
+            return true;
         }
-        if side_detail {
-            let size=egui::vec2(ui.available_width(), (ui.available_height()-49.).max(40.));
-            ui.allocate_ui_with_layout(size,egui::Layout::top_down(Align::Min),|ui|{
-            if self.in_studio() && self.desk.has_catalog() {self.studio_side(ui);}
-            else if self.in_notebook() && !self.in_studio(){self.book_side(ui);}
-            else if self.page == Page::Metro {
-                if let Some((_,db)) = &self.project { self.reasoning.relations_sidebar(ui,db,&self.space_db); }
-            } else if self.page==Page::MethodMaps && self.choices.framework.is_some() && matches!(self.focus,Some(Focus::Map{..})) {
-                if let (Some((_,db)),Some(browser),Some(Focus::Map{id,..}))=(&self.project,&mut self.choices.framework,&self.focus){
-                    let selected=self.method_maps.selected_node.as_ref().or(self.method_maps.current_parent.as_ref());
-                    if let Some((map,node))=browser.sidebar(ui,db,&self.space_db,id,selected){
-                        self.method_maps.focus(&map,&node);
-                        self.focus=Some(Focus::Map{id:map,node});
+        let catalog = self.in_studio() && self.desk.has_catalog();
+        self.page == Page::Metro
+            || catalog
+            || (self.in_notebook() && !self.in_studio())
+            || (self.page == Page::MethodMaps
+                && self.choices.framework.is_some()
+                && matches!(self.focus, Some(Focus::Map { .. })))
+            || self.focus.is_some()
+    }
+
+    pub(super) fn sidebar_is_open(&self) -> bool {
+        if self.tour.is_some() {
+            return !self.rail_hidden;
+        }
+        if self.has_side_detail() {
+            self.prefs.sidebar_detail_open.unwrap_or(true)
+        } else {
+            self.prefs.sidebar_list_open.unwrap_or(false)
+        }
+    }
+
+    pub(super) fn set_sidebar_open(&mut self, open: bool) {
+        if self.has_side_detail() {
+            self.prefs.sidebar_detail_open = Some(open);
+        } else {
+            self.prefs.sidebar_list_open = Some(open);
+        }
+        self.rail_hidden = !open;
+        if let Err(e) = self.save_prefs() {
+            self.error = Some(e);
+        }
+    }
+
+    pub(super) fn toggle_sidebar(&mut self) {
+        let next = !self.sidebar_is_open();
+        self.set_sidebar_open(next);
+    }
+
+    pub(super) fn sidebar_width(&self) -> f32 {
+        self.prefs.sidebar_width.unwrap_or(252.).clamp(215., 395.)
+    }
+
+    pub(super) fn remember_sidebar_width(&mut self, width: f32) {
+        let clamped = width.clamp(215., 395.);
+        if self
+            .prefs
+            .sidebar_width
+            .is_none_or(|prev| (prev - clamped).abs() >= 2.)
+        {
+            self.prefs.sidebar_width = Some(clamped);
+            let _ = self.save_prefs();
+        }
+    }
+
+    pub(super) fn sidebar(&mut self, ui: &mut Ui) {
+        let content_h = (ui.available_height() - 38.).max(60.);
+        let size = egui::vec2(ui.available_width(), content_h);
+        ui.allocate_ui_with_layout(size, egui::Layout::top_down(Align::Min), |ui| {
+            if self.project.is_none() {
+                egui::ScrollArea::vertical()
+                    .id_salt("space_sidebar")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.rail(ui));
+            } else if self.in_studio() && self.desk.has_catalog() {
+                self.studio_side(ui);
+            } else if self.in_notebook() && !self.in_studio() {
+                self.book_side(ui);
+            } else if self.page == Page::Metro {
+                if let Some((_, db)) = &self.project {
+                    self.reasoning.relations_sidebar(ui, db, &self.space_db);
+                }
+            } else if self.page == Page::MethodMaps
+                && self.choices.framework.is_some()
+                && matches!(self.focus, Some(Focus::Map { .. }))
+            {
+                if let (Some((_, db)), Some(browser), Some(Focus::Map { id, .. })) =
+                    (&self.project, &mut self.choices.framework, &self.focus)
+                {
+                    let selected = self
+                        .method_maps
+                        .selected_node
+                        .as_ref()
+                        .or(self.method_maps.current_parent.as_ref());
+                    if let Some((map, node)) = browser.sidebar(ui, db, &self.space_db, id, selected)
+                    {
+                        self.method_maps.focus(&map, &node);
+                        self.focus = Some(Focus::Map { id: map, node });
                     }
                 }
             } else if self.focus.is_some() {
                 self.mini_tree(ui);
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt(("workspace_rail", self.tour.is_some()))
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.rail(ui));
             }
-            });
-        }
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui|self.rail_footer(ui));
+        });
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| self.rail_footer(ui));
     }
 
     pub(super) fn clear_focus(&mut self) {

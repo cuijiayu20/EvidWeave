@@ -27,6 +27,7 @@ pub enum Section {
     Pending,
     Pinned,
     Computations,
+    ExternalCards,
 }
 impl Default for Dashboard {
     fn default() -> Self {
@@ -90,6 +91,11 @@ impl Panel {
                 .filter(|c| g.graph.computations.contains_key(&c.id))
                 .map(|c| c.id.clone())
                 .collect(),
+            Section::ExternalCards => db
+                .project
+                .as_ref()
+                .map(|p| p.studio.external_instances.keys().cloned().collect())
+                .unwrap_or_default(),
         };
         list.truncate(
             self.limit

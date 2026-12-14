@@ -9,6 +9,7 @@ pub(crate) mod tree_names;
 pub(crate) mod cross_analysis;
 pub(crate) mod evaluation_tools;
 pub(crate) mod error_image_io;
+pub(crate) mod external_result;
 pub(crate) mod image_anomaly;
 pub(crate) mod errors;
 pub mod experiment_scope;

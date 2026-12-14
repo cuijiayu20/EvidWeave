@@ -16,6 +16,7 @@ pub use article::ReportLine;
 pub mod dashboard;
 mod explorer;
 pub use explorer::experiment_view;
+pub mod external;
 pub mod flow;
 mod functions;
 mod layers;
@@ -59,6 +60,13 @@ pub struct Studio {
     pub functions: BTreeMap<Id, Vec<Id>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub kinds: BTreeMap<Id, Tool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub external_defs: BTreeMap<String, external::ExternalDefinition>,
+    // Instances stay on the reviewed implementation until explicitly upgraded.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub external_versions: BTreeMap<String, BTreeMap<String, external::ExternalDefinition>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub external_instances: BTreeMap<Id, external::ExternalInstance>,
     pub names: BTreeMap<Id, String>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -149,6 +157,27 @@ pub enum Edit {
         doc: Document,
         title: Option<String>,
     },
+    ImportExternalDef(external::ExternalDefinition),
+    NewExternal {
+        id: Id,
+        title: String,
+        definition_id: String,
+        inputs: Vec<Id>,
+        params: BTreeMap<String, serde_json::Value>,
+        at: Point,
+    },
+    SetExternalParams {
+        id: Id,
+        params: BTreeMap<String, serde_json::Value>,
+    },
+    UpgradeExternal {
+        id: Id,
+        to_version: String,
+    },
+    ApplyExternalResult {
+        id: Id,
+        result: external::ExternalResult,
+    },
 }
 impl Edit {
     pub fn synthesize(category:String,title:String,children:Vec<Id>,archive:bool) -> Self {
@@ -166,7 +195,7 @@ pub fn fresh() -> Id {
 }
 impl Studio {
     pub fn is_sample_set(&self, id:&str) -> bool {
-        self.functions.contains_key(id) && self.tool(id)==Tool::Issues
+        self.is_builtin(id, Tool::Issues)
     }
     fn source_keys<'a>(&'a self,id:&'a str)->BTreeSet<&'a str> {
         let mut seen = BTreeSet::new();
@@ -209,6 +238,7 @@ impl Studio {
             || self.connections.values().any(|s|s.contains(key))
             || self.layers.values().any(|l|l.members.contains_key(key) || l.offsets.contains_key(key))
             || self.functions.values().chain(self.sources.values()).any(|ids|ids.iter().any(|k|k==key))
+            || self.external_instances.contains_key(key)
             || self.documents.values().any(|d|d.blocks.iter().any(|v|matches!(v,Content::Mention(k) if k==key)))
     }
 
@@ -824,6 +854,95 @@ impl Studio {
                 next.documents.insert(id, doc);
                 "保存卡片文章"
             }
+            Edit::ImportExternalDef(def) => {
+                def.validate()?;
+                if let Some(known) = self.definition_at(&def.definition_id, &def.version) {
+                    if known != &def {
+                        return Err("该版本已注册。修改定义后请使用新的版本号".into());
+                    }
+                    return Err("该定义版本已存在，无需重复导入".into());
+                }
+                if let Some(previous) = next.external_defs.insert(def.definition_id.clone(), def) {
+                    next.external_versions.entry(previous.definition_id.clone()).or_default()
+                        .insert(previous.version.clone(), previous);
+                }
+                "导入外部功能卡定义"
+            }
+            Edit::NewExternal {
+                id,
+                title,
+                definition_id,
+                inputs,
+                params,
+                at,
+            } => {
+                if !id.starts_with("note_") || known(&id) || title.trim().is_empty() || !point(at) {
+                    return Err("请填写有效的外部功能卡 ID 与标题".into());
+                }
+                let def = self
+                    .external_defs
+                    .get(&definition_id)
+                    .ok_or_else(|| format!("未注册的外部功能卡定义 `{definition_id}`"))?;
+                if inputs
+                    .iter()
+                    .any(|i| !known(i) || self.functions.contains_key(i) || !map.contains_key(i))
+                    || inputs.iter().collect::<BTreeSet<_>>().len() != inputs.len()
+                {
+                    return Err("请选择画布上不同的内容卡作为输入".into());
+                }
+                let mut merged = def.default_params();
+                for (k, v) in params {
+                    merged.insert(k, v);
+                }
+                next.names.insert(id.clone(), title.trim().into());
+                next.functions.insert(id.clone(), inputs);
+                next.external_instances.insert(
+                    id.clone(),
+                    external::ExternalInstance {
+                        definition_id,
+                        definition_version: def.version.clone(),
+                        parameters: merged,
+                        result: None,
+                    },
+                );
+                next.place(scene, parent, id, at, tree)?;
+                "新建外部功能卡"
+            }
+            Edit::SetExternalParams { id, params } => {
+                let Some(inst) = next.external_instances.get_mut(&id) else {
+                    return Err("找不到目标外部功能卡实例".into());
+                };
+                inst.parameters = params;
+                "修改外部功能卡参数"
+            }
+            Edit::UpgradeExternal { id, to_version } => {
+                let Some(inst) = next.external_instances.get_mut(&id) else {
+                    return Err("找不到目标外部功能卡实例".into());
+                };
+                let def = self
+                    .external_defs
+                    .get(&inst.definition_id)
+                    .ok_or_else(|| "找不到该功能卡的最新定义".to_owned())?;
+                if def.version != to_version {
+                    return Err(format!(
+                        "目标版本 v{to_version} 与当前已注册定义 v{} 不一致",
+                        def.version
+                    ));
+                }
+                inst.definition_version = def.version.clone();
+                for (k, v) in def.default_params() {
+                    inst.parameters.entry(k).or_insert(v);
+                }
+                "升级外部功能卡定义版本"
+            }
+            Edit::ApplyExternalResult { id, result } => {
+                external::validate_result(db, self, &id, &result)?;
+                let Some(inst) = next.external_instances.get_mut(&id) else {
+                    return Err("找不到目标外部功能卡实例".into());
+                };
+                inst.result = Some(result);
+                "采纳外部功能卡计算结果"
+            }
         };
         changes.push(Change::Studio { before: self.clone(), after: next });
         Ok(Command::new(db, label, changes))
@@ -1093,6 +1212,37 @@ impl Library {
             });
         }
         for (id, name) in &st.names {
+            if let Some(inst) = st.external_instances.get(id) {
+                let def_name = inst.definition(st)
+                    .map(|d| d.name.as_str())
+                    .unwrap_or(inst.definition_id.as_str());
+                let current_digest = external::compute_input_digest(db, st, id);
+                let (status, body) = match &inst.result {
+                    Some(res) => {
+                        let status = if res.input_digest != current_digest {
+                            format!("待重算 · v{}", inst.definition_version)
+                        } else {
+                            format!("已确认 · v{}", inst.definition_version)
+                        };
+                        (status, res.summary.clone())
+                    }
+                    None => (
+                        format!("待计算 · v{}", inst.definition_version),
+                        "连接输入卡后复制计算任务".into(),
+                    ),
+                };
+                cards.push(Face {
+                    id: id.clone(),
+                    label: def_name.to_owned(),
+                    title: name.clone(),
+                    body,
+                    meta: format!("外部功能卡 · {def_name}"),
+                    experiment: false,
+                    function: true,
+                    status,
+                });
+                continue;
+            }
             let function = st.functions.contains_key(id);
             cards.push(Face {
                 id: id.clone(),
@@ -1158,7 +1308,9 @@ impl Library {
             for i in inputs {
                 links.insert(
                     (i.clone(), id.clone()),
-                    format!("{}输入", st.tool(id).label()),
+                    format!("{}输入", st.external_instances.get(id)
+                        .map(|inst| inst.definition(st).map_or(inst.definition_id.as_str(), |d| d.name.as_str()))
+                        .unwrap_or_else(|| st.tool(id).label())),
                 );
             }
         }

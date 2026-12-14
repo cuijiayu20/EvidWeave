@@ -22,6 +22,7 @@ impl Desk {
                                 Observations => "最近观察",
                                 Computations => "计算图",
                                 Pinned => "置顶卡片",
+                                ExternalCards => "外部自定义功能卡",
                             }
                         };
                         if !title.is_empty() {
@@ -101,7 +102,7 @@ impl Desk {
                                         });
                                     }
                                 }
-                                if matches!(block.kind, Pinned | Recent) {
+                                if matches!(block.kind, Pinned | Recent | ExternalCards) {
                                     let cols = ((ui.available_width() / 250.) as usize)
                                         .clamp(1, 3)
                                         .min(ids.len().max(1));
