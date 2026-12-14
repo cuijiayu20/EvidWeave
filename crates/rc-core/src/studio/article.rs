@@ -75,6 +75,19 @@ fn conditions(db: &Db, e: &EvalRecord) -> String {
         .join(" · ")
 }
 
+// A run summary is not a second evaluation. Preserve conflicts and extra keys.
+fn summary_metrics(db:&Db, run:&Run) -> BTreeMap<String,String> {
+    let mut result=BTreeMap::new();
+    for (k,v) in &run.metrics {
+        let evals=run.evals.iter().filter(|e|&e.metric==k).collect::<Vec<_>>();
+        if !evals.is_empty() && evals.iter().all(|e| e.value==*v) { continue; }
+        let unit=evals.first().and_then(|e|raw_unit(db,e))
+            .filter(|u|evals.iter().all(|e|raw_unit(db,e)==Some(*u)));
+        result.insert(k.clone(),unit.map_or_else(||v.to_string(),|u|number(*v,u)));
+    }
+    result
+}
+
 // Group only identical contexts, never overwrite a repeated measurement.
 fn measured_tables(db: &Db, runs: &[&Run]) -> Vec<ReportLine> {
     let mut lines = Vec::new();
@@ -149,15 +162,12 @@ fn measured_tables(db: &Db, runs: &[&Run]) -> Vec<ReportLine> {
             };
             rows[at].1.insert(metric.clone(), value);
         }
-        if !r.metrics.is_empty() {
-            let mut vals = BTreeMap::new();
-            for (k, v) in &r.metrics {
-                if !columns.contains(k) {
-                    columns.push(k.clone());
-                }
-                vals.insert(k.clone(), v.to_string());
+        let vals=summary_metrics(db,r);
+        if !vals.is_empty() {
+            for k in vals.keys() {
+                if !columns.contains(k) {columns.push(k.clone());}
             }
-            rows.push((label, vals));
+            rows.push((format!("{label} · 运行摘要"),vals));
         }
     }
     if rows.is_empty() {
@@ -213,8 +223,8 @@ impl Library {
             lines.push(Result(measurement(db, ev, raw_unit(db, ev).unwrap_or(""))));
         }
         if only.is_none() {
-            for (k, v) in &r.metrics {
-                lines.push(Result(format!("{k}　{v}")));
+            for (k, v) in summary_metrics(db,r) {
+                lines.push(Result(format!("运行摘要 · {k}　{v}")));
             }
             if evals.is_empty() && r.metrics.is_empty() {
                 lines.push(Text("尚未记录实测值。".into()));

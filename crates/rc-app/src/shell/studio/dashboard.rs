@@ -17,7 +17,7 @@ impl Desk {
                                 Stats => "",
                                 Progress => "实验进度",
                                 Recent => "最近实验",
-                                Pending => "尚未实测",
+                                Pending => "待测与待补测",
                                 Observations => "最近观察",
                                 Computations => "计算图",
                                 Pinned => "置顶卡片",
@@ -65,7 +65,7 @@ impl Desk {
                                                 .clicked()
                                             {
                                                 self.action = Some(match n * cols + j {
-                                                    0 => Go::Tree(View::Questions),
+                                                    0 => Go::Mode(Mode::Study),
                                                     1 => Go::Mode(Mode::Results),
                                                     2 => Go::Tree(View::Versions),
                                                     _ => Go::Page(Page::Phenomena),
@@ -76,37 +76,40 @@ impl Desk {
                                 }
                             }
                             Progress => {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        text(
-                                            format!("已实测 {} / {}", o.measured, o.experiments),
-                                            15.,
-                                        )
-                                        .strong(),
-                                    );
-                                    ui.weak(format!(
-                                        "{} 项待测   ·   {} 组比较",
-                                        o.todo, o.comparisons
-                                    ));
+                                let t=&o.progress;
+                                let items=[
+                                    ("实验实测",t.complete,o.experiments,"完成的非参考运行有评测，且所有计划版本都有实测"),
+                                    ("计划基线",t.covered,t.planned,"按实验分别统计，至少一个计划版本已实测的基线"),
+                                    ("对照与消融",t.paired,t.controls,"对照组和实验组均有评测，消融实验还需同方案、同基线的完整与消融版本。仍需研究员检查控制变量。"),
+                                    ("已作判定",t.judged,db.hypotheses.len(),"所有关联检验均有人工作出判定的假设，含暂时无法区分"),
+                                ];
+                                let cols=if ui.available_width()<600. {2} else {4};
+                                for chunk in items.chunks(cols) {
+                                    ui.columns(cols,|cells|{
+                                        for (u,&(name,n,total,help)) in cells.iter_mut().zip(chunk) {
+                                            u.horizontal_wrapped(|ui|{
+                                                ui.label(text(name,14.).color(p.muted)).on_hover_text(help);
+                                                ui.strong(if total==0 {"—".into()}else{format!("{n} / {total}")});
+                                            });
+                                            let (r,_)=u.allocate_exact_size(vec2(u.available_width(),5.),Sense::hover());
+                                            u.painter().rect_filled(r,3,p.track);
+                                            if n>0 {u.painter().rect_filled(Rect::from_min_size(r.min,vec2(r.width()*n as f32/total.max(1) as f32,5.)),3,if n==total {p.ok}else{p.flow});}
+                                        }
+                                    });
+                                }
+                                ui.add_space(6.);
+                                ui.horizontal_wrapped(|ui|{
+                                    if link(ui,"打开问题工作台  →"){self.action=Some(Go::Mode(Mode::Study));}
+                                    ui.weak(format!("{} 项待补测   ·   {} 个假设未安排检验",o.todo,db.hypotheses.len().saturating_sub(t.tested)));
                                 });
-                                let (r, _) = ui.allocate_exact_size(
-                                    vec2(ui.available_width(), 6.),
-                                    Sense::hover(),
-                                );
-                                ui.painter().rect_filled(r, 3, p.track);
-                                if o.measured > 0 {
-                                    ui.painter().rect_filled(
-                                        Rect::from_min_size(
-                                            r.min,
-                                            vec2(
-                                                r.width() * o.measured as f32
-                                                    / o.experiments.max(1) as f32,
-                                                6.,
-                                            ),
-                                        ),
-                                        3,
-                                        p.flow,
-                                    );
+                                for (id,missing) in t.missing.iter().take(3) {
+                                    ui.horizontal_wrapped(|ui|{
+                                        ui.label(text("待补测",13.).color(p.warn));
+                                        if link(ui,&db.experiments[id].title){self.action=Some(Go::Open(id.clone()));}
+                                        for v in missing {
+                                            ui.weak(rc_core::card_library::version_name(db,v));
+                                        }
+                                    });
                                 }
                             }
                             _ => {

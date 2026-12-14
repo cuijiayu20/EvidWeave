@@ -1130,7 +1130,7 @@ pub(super) fn destinations(ui:&mut Ui,current:Destination)->Option<Destination>{
     ui.set_min_width(176.);
     let mut target=None;
     let groups=[
-        ("视图",&[D::Mode(Mode::Home),D::Results,D::Mode(Mode::Samples),D::Mode(Mode::Phenomena),D::Mode(Mode::Hypotheses),D::Mode(Mode::Methods),D::Mode(Mode::Collections),D::Progress,D::Page(Page::Statistics),D::Page(Page::Metro)][..]),
+        ("视图",&[D::Mode(Mode::Home),D::Mode(Mode::Study),D::Results,D::Mode(Mode::Samples),D::Mode(Mode::Phenomena),D::Mode(Mode::Hypotheses),D::Mode(Mode::Methods),D::Mode(Mode::Collections),D::Progress,D::Page(Page::Statistics),D::Page(Page::Metro)][..]),
         ("画布",&[D::Mode(Mode::Mixed),D::Mode(Mode::Reasoning),D::Mode(Mode::Lab)][..]),
         ("追踪",&[D::Section(Some(View::Versions)),D::Section(Some(View::Questions)),D::Section(Some(View::Experiments)),D::Section(Some(View::Components))][..]),
         ("工具",&[D::Page(Page::Submissions),D::Page(Page::Outputs),D::Search][..]),

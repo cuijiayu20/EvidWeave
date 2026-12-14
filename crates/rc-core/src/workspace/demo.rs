@@ -1741,6 +1741,7 @@ pub fn create_demo(space: &Store) -> Result<(Store, Db), StoreError> {
             ],
         };
         db.put(Decision {
+            review: None,
             id: "dec_1".into(),
             chose: "保留方案 S1 的语义边界分段与跨段重排主线，并优先对 DenseRAG 重排阶段做剪枝降延迟".into(),
             rejected: vec![

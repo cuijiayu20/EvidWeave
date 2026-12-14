@@ -421,9 +421,10 @@ pub fn report(db: &Db, g: &Library, st: &Studio, id: &str) -> Table {
                     let evals: usize = crate::derive::experiment_measurements(db, key)
                         .map(|r| r.evals.len())
                         .sum();
-                    measured += usize::from(evals > 0);
+                    let coverage = crate::workbench::Coverage::of(db,key);
+                    measured += usize::from(coverage.complete());
                     stats.push(crate::derive::experiment_status(db, key).label().into());
-                    details.push(format!("{evals} 条评测"));
+                    details.push(format!("{evals} 条评测 · {} 个计划版本待测",coverage.missing.len()));
                 } else {
                     let rows = st.samples(db,key);
                     for a in &rows {
@@ -448,7 +449,7 @@ pub fn report(db: &Db, g: &Library, st: &Studio, id: &str) -> Table {
                 "请连接实验卡".into()
             } else if kind == Tool::Progress {
                 format!(
-                    "{measured} / {total} 项实验有实测 · {} 项待测",
+                    "{measured} / {total} 项实验实测齐全 · {} 项待补测",
                     total - measured
                 )
             } else {

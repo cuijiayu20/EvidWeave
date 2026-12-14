@@ -352,6 +352,7 @@ impl Topic {
                 .extend(db.links.targets(&h, Role::CompetesWith).cloned());
         }
         for h in &t.hypotheses {
+            t.phenomena.extend(db.links.targets(h, Role::Explains).filter(|p| db.phenomena.contains_key(*p)).cloned());
             t.experiments
                 .extend(db.links.sources(h, Role::Tests).cloned());
         }

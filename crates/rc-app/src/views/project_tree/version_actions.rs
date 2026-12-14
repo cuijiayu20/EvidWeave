@@ -31,6 +31,7 @@ pub(super) struct Actions {
     implementation: Option<Jump>,
     reused: bool,
     pub(super) change: String,
+    pub(super) decisions: Vec<String>,
 }
 
 impl Actions {
@@ -51,7 +52,9 @@ impl Actions {
         });
         let change=version.changes_summary.iter().find(|s|!s.trim().is_empty())
             .unwrap_or(&version.note).trim().to_owned();
-        Self { version: id.into(), maps, role: None, implementation, reused, change }
+        let decisions=rc_core::workbench::decisions_for(db,&[id.to_string()].into_iter().collect()).iter()
+            .map(|d|format!("{}\n{}",d.chose,d.reason)).collect();
+        Self { version: id.into(), maps, role: None, implementation, reused, change, decisions }
     }
 
     pub(super) fn has_map(&self, map: &str) -> bool {
@@ -64,6 +67,12 @@ impl Actions {
 
     pub(super) fn menu(&self, ui: &mut Ui, dest: &mut Option<Jump>) {
         let vid = &self.version;
+        if !self.decisions.is_empty() {
+            ui.menu_button(format!("决策历史 · {}",self.decisions.len()),|ui|{
+                ui.set_max_width(380.);
+                for d in &self.decisions {ui.label(d);ui.separator();}
+            });
+        }
         if ui.button("查看详情").clicked(){*dest=Some(Jump::VersionDetails(vid.clone()));ui.close();}
         if ui.button("查看实验").clicked(){*dest=Some(Jump::VersionExperiments(vid.clone()));ui.close();}
         self.drawings(ui,dest);

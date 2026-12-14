@@ -309,7 +309,10 @@ fn project_navigation_opens_the_experiment_desk_and_results() {
             rect.is_positive().then(|| (t.galley.text(), rect))
         })
         .collect();
-    for label in ["版本树","推理画布","工作画布","实验画布","实验视图","现象视图","假设视图","错误视图","分类视图","方法与架构"] {
+    for label in [
+        "版本树", "推理画布", "工作画布", "实验画布", "实验记录", "问题工作台",
+        "领域与理想模型", "异常样本", "全部视图", "方法与架构", "结论与决策",
+    ] {
         assert!(
             labels.iter().any(|(text, _)| text.trim().starts_with(label)),
             "首页缺少入口「{label}」"

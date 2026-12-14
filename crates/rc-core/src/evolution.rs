@@ -445,6 +445,7 @@ mod tests {
         ] {
             let id = new_id(Kind::Decision);
             db.put(crate::Decision {
+                review: None,
                 id: id.clone(),
                 chose: title.into(),
                 reason: reason.into(),

@@ -294,6 +294,10 @@ impl App {
                 Page::Metro if opts.tab == 1 => {
                     if let Some((_,db))=&app.project {app.reasoning.methods(db,&app.space_db);}
                 }
+                Page::Overview if (10..=14).contains(&opts.tab) => {
+                    app.initial_canvas(studio::Mode::Study);
+                    app.desk.study.tab=opts.tab-10;
+                }
                 Page::Overview if opts.tab == 1 => app.tree.show_versions(),
                 Page::Overview if opts.tab == 2 => app.tree.show_experiments(),
                 Page::Overview if opts.tab == 3 => app.tree.show_components(None),
@@ -316,7 +320,9 @@ impl App {
         if let Some(id) = opts.focus {
             let expand=opts.tab==2 && app.page==Page::Overview
                 && app.project.as_ref().is_some_and(|(_,db)|db.experiments.contains_key(&id));
-            if app.in_studio()&&app.project.as_ref().is_some_and(|(_,db)|db.contains(&id)||db.project.as_ref().is_some_and(|p|p.studio.names.contains_key(&id))){
+            if (10..=14).contains(&opts.tab) && app.project.as_ref().is_some_and(|(_,db)|db.questions.contains_key(&id)) {
+                app.desk.study.selected=id;
+            } else if app.in_studio()&&app.project.as_ref().is_some_and(|(_,db)|db.contains(&id)||db.project.as_ref().is_some_and(|p|p.studio.names.contains_key(&id))){
                 if opts.tab==9{app.desk.descend(id);}else{app.desk.reader=Some(id);}
             }else if app.in_notebook() && app.project.as_ref().is_some_and(|(_,db)|db.experiments.contains_key(&id)){
                 app.book.select(id);
@@ -620,6 +626,13 @@ impl App {
     }
 
     fn jump_from_tree(&mut self, target: JumpTarget) {
+        if let JumpTarget::Question(id)=&target {
+            if self.project.as_ref().is_some_and(|(_,db)|db.questions.contains_key(id)) {
+                self.studio_mode(studio::Mode::Study);
+                self.desk.study.select(id);
+                return;
+            }
+        }
         if self.page==Page::Overview && !self.in_notebook() {
             let card=match &target {
                 JumpTarget::LibraryCard(id)|JumpTarget::Question(id)|JumpTarget::Hypothesis(id)

@@ -102,6 +102,7 @@ impl OutputsState {
                                 .map(str::to_owned)
                                 .collect();
                             let dec = Decision {
+                                review: None,
                                 id: new_id(Kind::Decision),
                                 chose: self.new_chose.trim().to_owned(),
                                 rejected,

@@ -10,15 +10,15 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cuijiayu20/EvidWeave/releases/tag/v2.0.10"><img alt="2.0.10" src="https://img.shields.io/badge/release-2.0.10-3955CC"></a>
+  <a href="https://github.com/cuijiayu20/EvidWeave/releases/tag/v2.0.11"><img alt="2.0.11" src="https://img.shields.io/badge/release-2.0.11-3955CC"></a>
   <a href="#macos--apple-silicon"><img alt="macOS Apple Silicon" src="https://img.shields.io/badge/macOS-Apple%20Silicon-303744?logo=apple"></a>
   <a href="#windows--x64"><img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-0078D4?logo=windows"></a>
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-158366"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.10/EvidWeave-2.0.10-macOS-arm64.zip"><strong>下载 Mac 版</strong></a> ·
-  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.10/EvidWeave-2.0.10-Windows-x64.zip"><strong>下载 Windows 版</strong></a> ·
+  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.11/EvidWeave-2.0.11-macOS-arm64.zip"><strong>下载 Mac 版</strong></a> ·
+  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.11/EvidWeave-2.0.11-Windows-x64.zip"><strong>下载 Windows 版</strong></a> ·
   <a href="#快速上手">快速上手</a> · <a href="#命令行">CLI</a> ·
   <a href="skills/evidweave-cli/SKILL.md">AI 技能</a> ·
   <a href="CHANGELOG.md">更新记录</a> · <a href="https://github.com/cuijiayu20/EvidWeave/issues">反馈</a>
@@ -50,15 +50,15 @@
 
 ### macOS · Apple Silicon
 
-1. 下载 [EvidWeave 2.0.10 (macOS arm64)](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.10/EvidWeave-2.0.10-macOS-arm64.zip)，解压并将「研脉.app」拖入「应用程序」。
+1. 下载 [EvidWeave 2.0.11 (macOS arm64)](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.11/EvidWeave-2.0.11-macOS-arm64.zip)，解压并将「研脉.app」拖入「应用程序」。
 2. 升级时先用旧版导出空间备份，退出旧应用后替换应用包。项目和偏好保存在应用包之外。
-3. 打开研脉，选择原来的空间或新建项目。该包采用本地签名，未经 Apple 公证。如系统限制运行，请先核对[发布页](https://github.com/cuijiayu20/EvidWeave/releases/tag/v2.0.10)的 `SHA256SUMS.txt` 和来源，或自行构建。
+3. 打开研脉，选择原来的空间或新建项目。该包采用本地签名，未经 Apple 公证。如系统限制运行，请先核对[发布页](https://github.com/cuijiayu20/EvidWeave/releases/tag/v2.0.11)的 `SHA256SUMS.txt` 和来源，或自行构建。
 
 ### Windows · x64
 
-1. 下载 [EvidWeave 2.0.10 (Windows x64)](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.10/EvidWeave-2.0.10-Windows-x64.zip)，解压到任意目录，双击运行 `EvidWeave.exe`（便携目录内同时附带 `rc-cli.exe` 与配套 AI 技能）。
+1. 下载 [EvidWeave 2.0.11 (Windows x64)](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.11/EvidWeave-2.0.11-Windows-x64.zip)，解压到任意目录，双击运行 `EvidWeave.exe`（便携目录内同时附带 `rc-cli.exe` 与配套 AI 技能）。
 2. 升级时先用旧版导出空间备份，关闭应用后替换目录即可。偏好与默认空间保存在 `%LOCALAPPDATA%\EvidWeave`。
-3. 该包未经商业代码签名。如 Windows Defender SmartScreen 提示未知发布者，请先用 `Get-FileHash .\EvidWeave-2.0.10-Windows-x64.zip -Algorithm SHA256` 核对[发布页](https://github.com/cuijiayu20/EvidWeave/releases/tag/v2.0.10)的 `SHA256SUMS.txt`，确认无误后再运行，或自行从源码构建。
+3. 该包未经商业代码签名。如 Windows Defender SmartScreen 提示未知发布者，请先用 `Get-FileHash .\EvidWeave-2.0.11-Windows-x64.zip -Algorithm SHA256` 核对[发布页](https://github.com/cuijiayu20/EvidWeave/releases/tag/v2.0.11)的 `SHA256SUMS.txt`，确认无误后再运行，或自行从源码构建。
 
 ### 从源码构建
 
@@ -81,16 +81,27 @@ open target/release/EvidWeave.app
 git clone --branch main https://github.com/cuijiayu20/EvidWeave.git
 cd EvidWeave
 powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 release
-.\target\release\EvidWeave-2.0.10-Windows-x64\EvidWeave.exe
+.\target\release\EvidWeave-2.0.11-Windows-x64\EvidWeave.exe
 ```
 
 > 提示：Windows 下快捷键将 `⌘` 对应为 `Ctrl`、`⌥` 对应为 `Alt`（如 `Ctrl+K` 搜索、`Ctrl+,` 设置、`Ctrl+Z` 撤销、`Ctrl+Y` / `Ctrl+Shift+Z` 重做、`Ctrl+O` 打开空间）。应用数据默认保存在 `%LOCALAPPDATA%\EvidWeave`。安装 AI 技能可执行 `powershell -ExecutionPolicy Bypass -File scripts/install-skill.ps1`。
 
 也可单独构建 CLI，执行 `cargo build --locked --release -p rc-cli`。仓库中的命令行程序和桌面应用共用同一个 Rust 后端。
 
+## 从研究问题开始（2.0.11）
+
+打开项目后，在左栏点「问题工作台」。新建研究问题，或从问题树选一条已有问题。以下操作都在本机项目里完成。
+
+1. 在「研究概览」添加假设或关联已有现象、实验。勾选需要区分的几种解释，点「检验勾选的假设」，在实验计划中选择模型版本。
+2. 在「预测矩阵」的实验行和假设列交叉处填写预测。结果回来后关联本实验的观察，逐条选择符合、相反或无法判断。已有结果后补写的预测会标记为事后补记。旧预测只有在对应观察能定位到具体实验时才进入表格。
+3. 在「条件与证据」筛选版本、切片和指标，查看每条判定的边界。点「据此记录决策」保留理由及适用条件，也可以在「决策历史」关联版本。局部排除不会全局隐藏其他解释。
+4. 有运行轨迹时，打开「实测计算图」。点算子查看节点统计与代码位置。动画演示依赖方向，真实梯度由轨迹提供。跨版本对照限于同一基线、组件、样本和计算目标，按算子 ID 和操作类型对齐。
+
+首页的「实验实测」要求该实验已有评测且全部计划版本都有已完成的非参考运行及评测。「计划基线」按每项实验分别统计。「对照与消融」检查是否有两组实测，消融还检查同一方案及基线的完整与消融版本。「已作判定」要求假设的每个关联实验都已有判定。仍需由研究员检查控制变量和结论是否成立。
+
 ## 从一张实验卡开始
 
-以下示例对应 2.0.10。请先从发布包获取 `rc-cli` 或从源码构建，再运行下列命令。命令创建一个全新的演示空间，不修改已有项目。
+以下示例对应 2.0.11。请先从发布包获取 `rc-cli` 或从源码构建，再运行下列命令。命令创建一个全新的演示空间，不修改已有项目。
 
 ```sh
 RC="$PWD/target/release/rc-cli"
@@ -173,7 +184,7 @@ PLAN="$(mktemp)"
 
 ## AI 技能
 
-[下载独立技能包](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.10/evidweave-cli-2.0.10.zip)，把解压后的 `evidweave-cli` 目录放入客户端的技能目录。也可以在源码仓库中执行 `sh scripts/install-skill.sh`（macOS / Linux）或 `powershell -ExecutionPolicy Bypass -File scripts/install-skill.ps1`（Windows）安装到 Codex。重新打开客户端会话后，可直接提出研究需求。
+[下载独立技能包](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.0.11/evidweave-cli-2.0.11.zip)，把解压后的 `evidweave-cli` 目录放入客户端的技能目录。也可以在源码仓库中执行 `sh scripts/install-skill.sh`（macOS / Linux）或 `powershell -ExecutionPolicy Bypass -File scripts/install-skill.ps1`（Windows）安装到 Codex。重新打开客户端会话后，可直接提出研究需求。
 
 > 用 $evidweave-cli 把本周待测实验放到总览顶部，保留已有置顶卡。根据我给的模型说明创建一张计算图，讲清楚哪条路径阻断了梯度。先给我看预览。
 

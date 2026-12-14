@@ -208,13 +208,6 @@ pub(super) fn row(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> egui::Respo
     res.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-const SECTIONS: &[(Option<View>, &str, Icon)] = &[
-    (Some(View::Versions), "版本树", Icon::Branch),
-    (Some(View::Questions), "问题树", Icon::Question),
-    (Some(View::Experiments), "实验树", Icon::Lab),
-    (Some(View::Components), "组件目录", Icon::Grid),
-];
-
 impl App {
     pub(super) fn go_section(&mut self, section: Option<View>) {
         self.tree.select_section(section);
@@ -282,57 +275,42 @@ impl App {
         ui.spacing_mut().item_spacing.y = 1.;
         use super::notebook::Destination as D;
         let current_view = self.current_destination();
-        for (dest, icon) in [
-            (D::Mode(Mode::Home), Icon::Pulse),
-            (D::Results, Icon::Lab),
-            (D::Mode(Mode::Samples), Icon::Inbox),
-            (D::Mode(Mode::Phenomena), Icon::Pulse),
-            (D::Mode(Mode::Hypotheses), Icon::Question),
-            (D::Mode(Mode::Methods), Icon::Branch),
-            (D::Mode(Mode::Collections), Icon::Folder),
-            (D::Page(Page::Metro), Icon::Branch),
-            (D::Mode(Mode::Mixed), Icon::Grid),
-            (D::Mode(Mode::Reasoning), Icon::Canvas),
-            (D::Mode(Mode::Lab), Icon::Lab),
+        let mut go = None;
+        for (label, items) in [
+            ("",&[(D::Mode(Mode::Home),Icon::Pulse)][..]),
+            ("研究",&[(D::Mode(Mode::Study),Icon::Question),(D::Page(Page::Compare),Icon::Book),(D::Mode(Mode::Mixed),Icon::Grid),(D::Mode(Mode::Reasoning),Icon::Canvas)][..]),
+            ("实验",&[(D::Section(Some(View::Versions)),Icon::Branch),(D::Mode(Mode::Methods),Icon::Grid),(D::Results,Icon::Lab),(D::Mode(Mode::Lab),Icon::Canvas),(D::Mode(Mode::Samples),Icon::Inbox),(D::Page(Page::Statistics),Icon::Chart)][..]),
+            ("成果",&[(D::Progress,Icon::Pulse),(D::Page(Page::Claims),Icon::Book)][..]),
         ] {
-            if dest == D::Mode(Mode::Mixed) {
-                ui.separator();
+            if !label.is_empty() {
+                ui.add_space(5.);
+                ui.label(theme::text(format!("   {label}"),12.).color(theme::Palette::from_ui(ui).muted));
             }
-            if row(ui, icon, dest.title(), current_view == dest).clicked() {
-                self.show_place(dest);
-                ui.ctx().request_repaint();
-            }
-        }
-        ui.separator();
-        for &(section, label, icon) in SECTIONS {
-            if row(
-                ui,
-                icon,
-                label,
-                self.page == Page::Overview && current == Some(section) && !self.tree.analysis,
-            )
-            .clicked()
-            {
-                self.sheet = None;
-                self.go_section(section);
+            for &(dest, icon) in items {
+                let name = match dest {
+                    D::Page(Page::Compare)=>"领域与理想模型",
+                    D::Page(Page::Claims)=>"结论与决策",
+                    D::Mode(Mode::Samples)=>"异常样本",
+                    D::Results=>"实验记录",
+                    _=>dest.title(),
+                };
+                if row(ui,icon,name,current_view==dest).clicked() {go=Some(dest);}
             }
         }
         ui.separator();
-        if row(
-            ui,
-            Icon::Pulse,
-            "研究进展",
-            self.page == Page::Overview && self.tree.progress.open && self.tree.analysis,
-        )
-        .clicked()
-        {
-            self.go_section(None);
-            self.tree.analysis = true;
-        }
-        if row(ui, Icon::Chart, "统计分析", self.page == Page::Statistics).clicked() {
-            self.statistics.path = false;
-            self.dispatch(Action::Page(Page::Statistics));
-        }
+        let secondary=[
+            D::Section(Some(View::Questions)),D::Section(Some(View::Experiments)),D::Section(Some(View::Components)),
+            D::Mode(Mode::Hypotheses),D::Mode(Mode::Phenomena),D::Mode(Mode::Collections),D::Page(Page::Metro),
+            D::Page(Page::Research),D::Page(Page::Domain),D::Page(Page::Ideal),D::Page(Page::Today)
+        ];
+        let menu=row(ui,Icon::Folder,"全部视图",secondary.contains(&current_view));
+        egui::Popup::menu(&menu).show(|ui|{
+            ui.set_min_width(170.);
+            for dest in secondary {
+                if ui.selectable_label(current_view==dest,dest.title()).clicked(){go=Some(dest);ui.close();}
+            }
+        });
+        if let Some(dest)=go {self.show_place(dest);ui.ctx().request_repaint();}
         let res = row(ui, Icon::More, "更多", false);
         egui::Popup::menu(&res).show(|ui| self.tools(ui));
     }

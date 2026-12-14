@@ -27,7 +27,7 @@ impl HypothesisStatus {
             HypothesisStatus::Planned => "已计划",
             HypothesisStatus::Testing => "检验中",
             HypothesisStatus::Judged(k) => k.label(),
-            HypothesisStatus::Contested(_) => "有争议",
+            HypothesisStatus::Contested(_) => "支持与削弱并存",
         }
     }
 }
@@ -163,6 +163,9 @@ pub fn verdict_runs<'a>(db: &'a Db, verdict: &Verdict) -> Vec<&'a Run> {
     for id in &verdict.evidence {
         if let Some(r) = evidence_to_run(db, id) {
             add(r);
+        }
+        if let Some(cmp) = db.comparisons.get(id) {
+            for (r, _) in cmp.eval_ids().filter_map(|id| db.find_eval(id)) { add(r); }
         }
         if let Some(o) = db.observations.get(id) {
             for r in o.direct_runs(db) {
@@ -554,7 +557,7 @@ impl BaselineCoverageStatus {
             Self::Planned => format!("已在 {baseline_name} 计划实验（未运行）"),
             Self::Running => format!("在 {baseline_name} 有运行（待判定）"),
             Self::Judged(k) => format!("在 {baseline_name}：{}", k.label()),
-            Self::Contested => format!("在 {baseline_name}：有争议"),
+            Self::Contested => format!("在 {baseline_name}：支持与削弱并存"),
         }
     }
 }
@@ -613,14 +616,9 @@ pub fn hypothesis_baseline_coverage(db: &Db, hypothesis_id: &str) -> Vec<Baselin
             let mut weak = false;
             let mut last_kind = None;
             for v in verdicts_where(db, |v| v.hypothesis_id == hypothesis_id) {
-                let covers_bl = v.evidence.iter().any(|ev| {
-                    evidence_to_run(db, ev).is_some_and(|r| {
-                        db.versions
-                            .get(&r.version_id)
-                            .and_then(|mv| mv.baseline_id.as_deref())
-                            == Some(bl.id.as_str())
-                    })
-                });
+                let covers_bl = verdict_runs(db, v).iter().any(|r|
+                    db.versions.get(&r.version_id).and_then(|mv| mv.baseline_id.as_ref()) == Some(&bl.id)
+                );
                 if covers_bl {
                     verdict_ids.push(v.id.clone());
                     if v.verdict == VerdictKind::Supports {
@@ -766,7 +764,7 @@ pub fn is_ablation_version(db: &Db, version_id: &str) -> bool {
 
 // ---------- M2c：科学问题竞争成因未排除提示（V5.2 S6）----------
 
-/// 返回同现象下仍处于「未检验 / 检验中 / 暂时无法区分」的竞争成因假设。
+/// 竞争解释按问题跟踪。判定方向和局部排除均不能全局关闭一个解释。
 pub fn unexcluded_competing_hypotheses<'a>(db: &'a Db, question_id: &str) -> Vec<&'a Hypothesis> {
     let mut cited_hyps: BTreeSet<&str> = BTreeSet::new();
     for src in db.links.targets(question_id, Role::SourcedFrom) {
@@ -798,15 +796,7 @@ pub fn unexcluded_competing_hypotheses<'a>(db: &'a Db, question_id: &str) -> Vec
             if h.kind != HypothesisKind::Cause {
                 continue;
             }
-            match hypothesis_status(db, &h.id) {
-                HypothesisStatus::Untested
-                | HypothesisStatus::Planned
-                | HypothesisStatus::Testing
-                | HypothesisStatus::Judged(VerdictKind::Indistinct) => {
-                    out.insert(h.id.clone(), h);
-                }
-                _ => {}
-            }
+            out.insert(h.id.clone(), h);
         }
     }
     out.into_values().collect()

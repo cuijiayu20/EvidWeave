@@ -13,6 +13,7 @@ use theme::{text, Palette};
 mod article;
 mod canvas;
 mod dashboard;
+mod workbench;
 mod depth;
 mod explorer;
 mod library;
@@ -23,6 +24,7 @@ mod sheet;
 pub(super) enum Mode {
     #[default]
     Home,
+    Study,
     Results,
     Samples,
     Collections,
@@ -40,6 +42,7 @@ impl Mode {
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Home => "项目总览",
+            Self::Study => "问题工作台",
             Self::Results => "实验视图",
             Self::Lab => "实验画布",
             Self::Compare | Self::Mixed => "工作画布",
@@ -67,6 +70,7 @@ impl Mode {
 #[derive(Default)]
 pub(super) struct Desk {
     pub mode: Mode,
+    pub(super) study: workbench::State,
     pub(super) compare_scope: Option<(Id, Id)>,
     pub(super) view_model: Option<Id>,
     pub(super) view_version: Option<Id>,
@@ -114,6 +118,7 @@ pub(super) struct Desk {
     reveal: Option<Id>,
 }
 enum Go {
+    CommitStudy(Box<rc_core::history::Command>, Option<Id>),
     Sample(Id,Option<Id>),
     Dive(Id),
     Explore(Id),
@@ -416,12 +421,13 @@ impl App {
                         }
                     });
                 });
-            } else if desk.mode != Mode::Results && !desk.mode.collection() {
+            } else if !matches!(desk.mode,Mode::Results|Mode::Study) && !desk.mode.collection() {
                 ui.horizontal(|ui| desk.canvas_bar(ui, db, &graph, st));
             }
             ui.add_space(6.);
             match desk.mode {
                 Mode::Home => desk.home(ui, db, &graph, st),
+                    Mode::Study => desk.study.show(ui, db, self.prefs.source_root(store.root()), &mut desk.action),
                 Mode::Results => desk.experiment_view(ui, db, &graph),
                 Mode::Samples | Mode::Collections | Mode::Phenomena | Mode::Hypotheses | Mode::Methods => desk.collection(ui,db,&graph),
                 Mode::Lab | Mode::Mixed | Mode::Compare | Mode::Reasoning => {
@@ -481,6 +487,16 @@ impl App {
         ui.ctx().request_repaint();
         let mut edit = None;
         match action {
+            Go::CommitStudy(command,focus) => {
+                match self.history.submit(store, db, *command) {
+                    Ok(()) => {
+                        desk.study.saved(focus);
+                        desk.notify(ui,"已保存到当前项目");
+                    }
+                    Err(message) => self.error=Some(message)
+                }
+                return;
+            }
             Go::Sample(key,v) => {
                 let scope=v.or_else(||(desk.mode==Mode::Results).then(||desk.view_version.clone()).flatten());
                 desk.begin_sample(st,key,scope);
@@ -1509,14 +1525,7 @@ mod tests {
         frame(&mut a, event(tab,true));
         frame(&mut a, event(tab,false));
         let texts = frame(&mut a, vec![]);
-        for label in [
-            "实验树",
-            "版本树",
-            "问题树",
-            "组件目录",
-            "实验进度",
-            "分类视图",
-        ] {
+        for label in ["版本树", "问题工作台", "实验进度", "全部视图"] {
             assert!(texts.contains_key(label), "{label} {:?}", texts.keys());
         }
         let pos = texts["实验进度"];
@@ -1553,6 +1562,26 @@ mod tests {
         frame(&mut a,event(blank,true));
         frame(&mut a,event(blank,false));
         assert!(a.desk.selection.is_empty());
+
+        // The canvas shares the lower sidebar with the catalog. Return to
+        // the full-height rail before interacting with the lower menu.
+        let home = frame(&mut a, vec![])["项目总览"];
+        frame(&mut a, event(home, true));
+        frame(&mut a, event(home, false));
+        assert_eq!(a.desk.mode, Mode::Home);
+        frame(&mut a, vec![]);
+        let menu = frame(&mut a, vec![])["全部视图"];
+        frame(&mut a, event(menu, true));
+        frame(&mut a, event(menu, false));
+        frame(&mut a, vec![]);
+        let expanded = frame(&mut a, vec![]);
+        for label in ["实验树", "问题树", "组件目录", "分类视图", "假设视图", "现象视图"] {
+            assert!(expanded.contains_key(label), "全部视图缺少「{label}」");
+        }
+        let target = expanded["假设视图"];
+        frame(&mut a, event(target, true));
+        frame(&mut a, event(target, false));
+        assert_eq!(a.desk.mode, Mode::Hypotheses);
     }
     #[test]
     fn ctrl_marquee_moves_and_removes_only_the_intersecting_cards() {

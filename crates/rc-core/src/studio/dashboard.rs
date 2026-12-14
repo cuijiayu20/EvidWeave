@@ -80,7 +80,7 @@ impl Panel {
             Section::Observations => o.notes.clone(),
             Section::Pending => crate::notebook::index(db, "")
                 .into_iter()
-                .filter(|e| !e.measured)
+                .filter(|e| o.progress.missing.contains_key(&e.id))
                 .map(|e| e.id)
                 .collect(),
             Section::Pinned => self.ids.clone(),

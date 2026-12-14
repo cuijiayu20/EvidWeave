@@ -140,7 +140,11 @@ impl ProjectTree {
                 cell(ui, span(r, name_end, end - 6.), &item.note, 13., p.muted);
             } else {
                 if name_end + 20. < links {
-                    let change = if model { &item.note } else { &tools.change };
+                    let brief;
+                    let change = if !tools.decisions.is_empty() {
+                        brief=format!("{} 条决策 · {}",tools.decisions.len(),tools.decisions.join("\n"));
+                        &brief
+                    } else if model { &item.note } else { &tools.change };
                     let col = span(r, name_end, links - 12.);
                     cell(ui, col, change, 13.5, p.muted);
                     if !change.is_empty() {

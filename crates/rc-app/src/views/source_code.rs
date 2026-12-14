@@ -184,7 +184,7 @@ fn snippet(path: &Path, line: u32) -> Result<String, &'static str> {
     }
     Ok(out)
 }
-pub(super) fn show(ui: &mut Ui, root: Option<&Path>, cr: &CodeRef) {
+pub(crate) fn show(ui: &mut Ui, root: Option<&Path>, cr: &CodeRef) {
     let location = resolve(root, &cr.file);
     let label = match &location {
         Ok((relative, _)) => format!("相对路径 · {relative}"),

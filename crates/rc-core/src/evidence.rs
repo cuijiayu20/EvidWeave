@@ -109,6 +109,9 @@ pub struct Observation {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prediction {
+    /// Optional prospective assignment. A shared hypothesis alone never assigns an experiment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub experiment_id: Option<Id>,
     pub id: Id,
     pub hypothesis_id: Id,
     pub conditions: String,
@@ -158,6 +161,11 @@ impl Prediction {
     pub fn validate(&self, db: &Db) -> Result<(), String> {
         if !db.hypotheses.contains_key(&self.hypothesis_id) {
             return Err("预测缺少对应假设".into());
+        }
+        if let Some(e) = &self.experiment_id {
+            if !db.experiments.contains_key(e) || db.links.find(e, Role::Tests, &self.hypothesis_id).is_none() {
+                return Err("预测需要关联检验该假设的实验".into());
+            }
         }
         if self.expected.trim().is_empty() {
             return Err("请填写预期出现的结果".into());

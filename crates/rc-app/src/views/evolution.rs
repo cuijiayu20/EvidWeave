@@ -76,6 +76,7 @@ impl Draft {
             next.put(c);
         } else {
             let d = Decision {
+                review: None,
                 id: id.clone(),
                 chose: self.text.trim().to_owned(),
                 reason: self.reason.trim().to_owned(),
@@ -697,7 +698,7 @@ impl EvolutionState {
                         ui.set_min_width((ui.available_width()-4.0).max(80.0));
                         let is_claim=db.claims.contains_key(id);
                         ui.horizontal_wrapped(|ui|{
-                            let action=r.map(|v|v.action.label()).unwrap_or(if is_claim {"结论"}else{"决策"});
+                            let action=db.decisions.get(id).and_then(|d|d.review.as_ref()).map(|review|review.stance.label()).or_else(||r.map(|v|v.action.label())).unwrap_or(if is_claim {"结论"}else{"决策"});
                             badge(ui,action,palette.flow,palette.flow_bg);
                             ui.small(time(pin.created_at));
                             if ui.selectable_label(show,RichText::new(&pin.text).strong()).clicked(){self.selected=id.clone();}

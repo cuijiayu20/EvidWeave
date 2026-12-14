@@ -1522,6 +1522,8 @@ pub const FIVE_QUESTIONS: [&str; 5] = [
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Decision {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<crate::workbench::Review>,
     pub id: Id,
     pub chose: String,
     #[serde(default)]

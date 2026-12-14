@@ -24,7 +24,7 @@ pub mod run_context;
 mod data_scope;
 pub mod solutions;
 pub mod graph_canvas;
-mod source_code;
+pub(crate) mod source_code;
 pub mod method_maps;
 pub(crate) mod framework;
 pub mod metro;

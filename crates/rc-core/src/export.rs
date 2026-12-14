@@ -261,7 +261,7 @@ pub fn export_weekly_report_md(db: &Db, space_db: Option<&Db>) -> String {
                 .collect::<Vec<_>>()
                 .join("；");
             out.push_str(&format!(
-                "- **[未排除竞争解释]** Q{} {}：尚待检验 {names}\n",
+                "- **[未排除竞争解释]** Q{} {}：仍需核对适用范围 {names}\n",
                 q.seq, q.title
             ));
         }

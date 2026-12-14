@@ -75,6 +75,10 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
                     Some("version_path") => {result.tab=1; StartPage::Work(shell::Page::Statistics)}
                     Some("statistics") => StartPage::Work(shell::Page::Statistics),
                     Some("overview") => StartPage::Work(shell::Page::Overview),
+                    Some(p @ ("workbench" | "matrix" | "conditions" | "decisions" | "traces")) => {
+                        result.tab=match p { "matrix"=>11, "conditions"=>12, "decisions"=>13, "traces"=>14, _=>10 };
+                        StartPage::Work(shell::Page::Overview)
+                    }
                     Some("notebook") => {result.tab=5; StartPage::Work(shell::Page::Overview)}
                     Some("subcards") => {result.tab=9; StartPage::Work(shell::Page::Overview)}
                     Some("experiment_canvas") => {result.tab=6; StartPage::Work(shell::Page::Overview)}
@@ -116,7 +120,7 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
                     Some("splash") => StartPage::Splash,
                     _ => {
                         return Err(
-                            "--page 需要 overview|notebook|subcards|experiment_canvas|comparison_canvas|mixed_canvas|version_tree|experiment_tree|components|organize_maps|statistics|version_path|guide|settings|backup|today|board|space_domain|inbox|compare|domain|ideal|reasoning|metro|methods|method_maps|baselines|phenomena|observations|error_images|retests|research|predictions|solutions|experiments|comparisons|run_context|claims|evolution|runs_compare|cli|submissions|outputs|splash"
+                            "--page 需要 overview|workbench|matrix|conditions|decisions|traces|notebook|subcards|experiment_canvas|comparison_canvas|mixed_canvas|version_tree|experiment_tree|components|organize_maps|statistics|version_path|guide|settings|backup|today|board|space_domain|inbox|compare|domain|ideal|reasoning|metro|methods|method_maps|baselines|phenomena|observations|error_images|retests|research|predictions|solutions|experiments|comparisons|run_context|claims|evolution|runs_compare|cli|submissions|outputs|splash"
                                 .into(),
                         )
                     }
@@ -131,7 +135,7 @@ fn parse_options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<O
             }
             Some("--demo") => result.demo = true,
             Some("-h" | "--help") => {
-                println!("rc-app [--space <目录>] [--demo] [--page overview|statistics|guide|settings|backup|cli|board|compare|domain|ideal|…] [--focus <版本、实验、运行、评测或方法流程 ID>] [--comparison <比较 ID>] [--compare-experiment <实验 ID>] [--appearance light|dark] [--screenshot <PNG>]");
+                println!("rc-app [--space <目录>] [--demo] [--page overview|workbench|matrix|conditions|decisions|traces|statistics|guide|settings|backup|cli|board|compare|domain|ideal|…] [--focus <版本、实验、运行、评测或方法流程 ID>] [--comparison <比较 ID>] [--compare-experiment <实验 ID>] [--appearance light|dark] [--screenshot <PNG>]");
                 std::process::exit(0);
             }
             Some(a) if a.starts_with("-psn_") => {}

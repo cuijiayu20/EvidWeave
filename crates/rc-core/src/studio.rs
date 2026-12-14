@@ -1594,6 +1594,7 @@ pub struct Overview {
     pub questions: usize,
     pub models: usize,
     pub measured: usize,
+    pub progress: crate::workbench::Progress,
     pub comparisons: usize,
     pub todo: usize,
     pub recent: Vec<Id>,
@@ -1601,7 +1602,8 @@ pub struct Overview {
 }
 pub fn overview(db: &Db) -> Overview {
     let mut list = crate::notebook::index(db, "");
-    let measured = list.iter().filter(|e| e.measured).count();
+    let progress = crate::workbench::Progress::of(db);
+    let measured = progress.complete;
     list.sort_by_key(|e| std::cmp::Reverse((e.updated, db.experiments[&e.id].seq)));
     let mut notes = db.observations.values().collect::<Vec<_>>();
     notes.sort_by_key(|o| std::cmp::Reverse((o.created_at, &o.id)));
@@ -1616,7 +1618,8 @@ pub fn overview(db: &Db) -> Overview {
             .count(),
         measured,
         comparisons: db.comparisons.len(),
-        todo: list.len() - measured,
+        todo: progress.missing.len(),
+        progress,
         recent: list.into_iter().map(|e| e.id).take(48).collect(),
         notes: notes.iter().take(48).map(|o| o.id.clone()).collect(),
     }
