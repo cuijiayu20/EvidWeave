@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.2.1/EvidWeave-2.2.1-Windows-x64-Setup.exe"><strong>Windows x64 · EXE</strong></a> ·
-  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.2.1/EvidWeave-2.2.1-macOS-arm64.dmg"><strong>macOS Apple Silicon · DMG</strong></a> ·
+  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.2.2/EvidWeave-2.2.2-Windows-x64-Setup.exe"><strong>Windows x64 · EXE</strong></a> ·
+  <a href="https://github.com/cuijiayu20/EvidWeave/releases/download/v2.2.2/EvidWeave-2.2.2-macOS-arm64.dmg"><strong>macOS Apple Silicon · DMG</strong></a> ·
   <a href="#安装">安装</a> · <a href="#将-cli-加入-path">CLI 加入 PATH</a> · <a href="#试用示例">试用示例</a> ·
   <a href="#接入-codex">接入 Codex</a> · <a href="docs/guide.md">使用手册</a> ·
   <a href="CHANGELOG.md">更新记录</a>
@@ -94,14 +94,14 @@
 
 ## 安装
 
-- **Windows x64**　下载 [安装程序 EXE](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.2.1/EvidWeave-2.2.1-Windows-x64-Setup.exe)，退出研脉和正在运行的 rc-cli，运行安装程序，在「选择安装位置」中点「浏览」选择目录。升级默认沿用原位置，换盘安装时会更新快捷方式和已启用的 CLI。工作区和研究项目仍在原处。
-- **macOS · Apple Silicon**　打开 [磁盘映像 DMG](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.2.1/EvidWeave-2.2.1-macOS-arm64.dmg)，将研脉拖到「应用程序」，从那里启动。
+- **Windows x64**　下载 [安装程序 EXE](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.2.2/EvidWeave-2.2.2-Windows-x64-Setup.exe)，退出研脉和正在运行的 rc-cli，运行安装程序，在「选择安装位置」中点「浏览」选择目录。升级默认沿用原位置，换盘安装时会更新快捷方式和已启用的 CLI。工作区和研究项目仍在原处。
+- **macOS · Apple Silicon**　打开 [磁盘映像 DMG](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.2.2/EvidWeave-2.2.2-macOS-arm64.dmg)，将研脉拖到「应用程序」，从那里启动。
 
 首次打开时，跟随高亮区域点「下一步」。按 `Esc` 跳过，随时可从「帮助 → 重新开始新手引导」重看。按 `F1` 搜索使用手册。
 
 从「文件 → 新建空间」选择保存位置，再新建或关联项目。左上角可以切换项目。需要给项目树留出空间时，拖动左栏分隔条或点「收起导航」。进入子卡片后，点击顶部路径中的名称返回任意上级。
 
-升级前请导出空间备份，另行保存外链文件、源码仓库、原始运行目录和模型权重。Windows 包未做商业代码签名，Mac 包使用本地签名，未经 Apple 公证。[发布页](https://github.com/cuijiayu20/EvidWeave/releases/tag/v2.2.1)另提供 ZIP 包和 `SHA256SUMS.txt`。
+升级前请导出空间备份，另行保存外链文件、源码仓库、原始运行目录和模型权重。Windows 包未做商业代码签名，Mac 包使用本地签名，未经 Apple 公证。[发布页](https://github.com/cuijiayu20/EvidWeave/releases/tag/v2.2.2)另提供 ZIP 包和 `SHA256SUMS.txt`。
 
 ### 将 CLI 加入 PATH
 
@@ -122,7 +122,7 @@ rc-cli ai "$HOME/EvidWeave-Demo/projects/long-context-demo" get mv_a2 --json
 
 ## 接入 Codex
 
-1. [下载配套技能](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.2.1/evidweave-cli-2.2.1.zip)，把解压后的 `evidweave-cli` 文件夹放进 Codex 的技能目录。默认位置为 Windows 的 `%USERPROFILE%\.codex\skills` 或 macOS 的 `~/.codex/skills`。重新打开 Codex 会话。
+1. [下载配套技能](https://github.com/cuijiayu20/EvidWeave/releases/download/v2.2.2/evidweave-cli-2.2.2.zip)，把解压后的 `evidweave-cli` 文件夹放进 Codex 的技能目录。默认位置为 Windows 的 `%USERPROFILE%\.codex\skills` 或 macOS 的 `~/.codex/skills`。重新打开 Codex 会话。
 2. 从研脉「设置 → 命令行与 AI」复制项目路径。需要核对代码时，同时提供模型仓库的位置。若 Codex 找不到命令，可直接提供 `rc-cli` 的完整路径。
 3. 选择下面一段交给 Codex，把方括号内的内容替换成你的项目资料。
 
